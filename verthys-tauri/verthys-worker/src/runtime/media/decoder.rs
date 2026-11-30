@@ -11,7 +11,7 @@ use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{
-    DynamicImage, GrayImage, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage,
+    DynamicImage, GrayImage, ImageEncoder, ImageReader, Limits, RgbImage,
 };
 
 use crate::runtime::budget::PB_PHOTO_THUMB_MAX_CHARS;
@@ -174,21 +174,6 @@ pub(crate) fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     reader
         .decode()
         .map_err(|e| format!("解码图片失败: {}", e))
-}
-
-/// 原生转码为 PNG（保留原尺寸，应用 EXIF 方向）。
-pub(crate) fn encode_png_bytes(bytes: &[u8], mime_type: &str) -> Result<Vec<u8>, String> {
-    let img = decode_bytes(bytes)?;
-    let orientation = if mime_type == "image/jpeg" {
-        parse_jpeg_orientation(bytes)
-    } else {
-        1
-    };
-    let img = apply_orientation(img, orientation);
-    let mut out = Vec::new();
-    img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
-        .map_err(|e| format!("编码 PNG 失败: {}", e))?;
-    Ok(out)
 }
 
 fn encode_preview(img: &DynamicImage) -> Result<Vec<u8>, String> {

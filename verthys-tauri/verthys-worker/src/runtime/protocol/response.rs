@@ -10,7 +10,7 @@ use zeroize::Zeroize;
 use crate::runtime::budget::PB_IPC_MAX_RESPONSE_LINE_BYTES;
 
 use super::payloads::{
-    FileFinishPayload, FileNextPayload, MediaDamageScan, MediaExportPayload,
+    FileFinishPayload, FileNextPayload, MediaChildGroup, MediaDamageScan, MediaExportPayload,
     MediaFinishPayload, MediaMetaItem, MediaNextPayload, MediaPreviewRecord, MediaReadPayload,
     MediaVencPreview, StorageStatsEntry,
 };
@@ -196,12 +196,24 @@ pub(crate) struct Response {
     /// 网格展示元数据（仅 photo_meta_get 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_meta: Option<Vec<MediaMetaItem>>,
+    /// 照片派生记录归属（仅 photo_meta_children 返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_children: Option<Vec<MediaChildGroup>>,
     /// 元数据损坏扫描结果（仅 photo_meta_probe 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_damage: Option<MediaDamageScan>,
     /// VENC 清单预览（仅 photo_venc_inspect 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_previews: Option<Vec<MediaVencPreview>>,
+    /// 分类清单 JSON（仅预览或还原完成返回；已通过结构与上限校验）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_catalog: Option<String>,
+    /// 分类帧原始载荷 BLAKE3（预览与还原替换检测）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_catalog_hash: Option<String>,
+    /// 分类清单不可用时的降级原因（照片仍可还原）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_catalog_warning: Option<String>,
     /// 名称查找是否命中（仅 find_lid_by_name 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) found: Option<bool>,
@@ -245,11 +257,6 @@ impl Response {
                 preview.zeroize();
             }
         }
-        if let Some(export) = self.photo_export.as_mut() {
-            if let Some(data) = export.data_b64.as_mut() {
-                data.zeroize();
-            }
-        }
         if let Some(items) = self.photo_meta.as_mut() {
             for item in items {
                 if let Some(thumb) = item.thumb_b64.as_mut() {
@@ -261,6 +268,12 @@ impl Response {
             for preview in previews {
                 preview.thumb_b64.zeroize();
             }
+        }
+        if let Some(catalog) = self.photo_catalog.as_mut() {
+            catalog.zeroize();
+        }
+        if let Some(hash) = self.photo_catalog_hash.as_mut() {
+            hash.zeroize();
         }
     }
 
@@ -324,8 +337,12 @@ impl Response {
             photo_record: None,
             photo_export: None,
             photo_meta: None,
+            photo_children: None,
             photo_damage: None,
             photo_previews: None,
+            photo_catalog: None,
+            photo_catalog_hash: None,
+            photo_catalog_warning: None,
             found: None,
             cleanup_pending: None,
         }
@@ -470,8 +487,12 @@ impl Response {
             photo_record: None,
             photo_export: None,
             photo_meta: None,
+            photo_children: None,
             photo_damage: None,
             photo_previews: None,
+            photo_catalog: None,
+            photo_catalog_hash: None,
+            photo_catalog_warning: None,
             found: None,
             cleanup_pending: None,
         }

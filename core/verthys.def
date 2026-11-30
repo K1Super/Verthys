@@ -78,6 +78,7 @@ EXPORTS
     Verthys_BulkImportCommit
     Verthys_GetContainerInfo
     Verthys_GetStorageStats
+    Verthys_Compact
     Verthys_VerifyIntegrity
     Verthys_GetDiagnostics
     Verthys_GetSecurityStatus

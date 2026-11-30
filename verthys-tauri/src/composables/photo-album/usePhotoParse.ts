@@ -24,6 +24,7 @@ import { persistVerthysDetailed, setModuleCache } from "../../lib/util/keyManage
 import { MAX_EXPORT_SINGLE_BYTES, MIN_TOKEN_LENGTH } from "../../constants/crypto_const";
 import { pushShallowItems, replaceShallowArray } from "../../utils/codec/shallow-array";
 import type { PhotoEntry, ParsedPhotoPreview } from "./types";
+import type { RestoreCatalogOutcome } from "./usePhotoCatalogTransfer";
 import {
   formatSize, importedToPhotoEntries, nextMemoryPhotoId, sortByMetaId, toPhotoCacheEntries,
 } from "./utils";
@@ -109,11 +110,14 @@ export interface UsePhotoParseDeps {
   importTotal: Ref<number>;
   /** 解析 Worker 工厂（测试注入点；默认真实 Worker） */
   parseWorkerFactory?: () => ParseWorkerLike;
+  /** 还原结算：新照片、已存在照片与备份分类清单 */
+  onRestoreSettled?: (outcome: RestoreCatalogOutcome) => void | Promise<unknown>;
 }
 
 export function usePhotoParse(deps: UsePhotoParseDeps) {
   const {
     photos, isTauri, ensurePhotoKey, showError, showToast,
+    onRestoreSettled,
     /* Parsed Import：复用 usePhotoImport 的导入状态 refs */
     importProgress, importStatus, importElapsed,
     importCurrent, importTotal,
@@ -134,6 +138,8 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
    * 本层只整体替换数组（预览列表不可变），shallowRef 语义完全够用。
    */
   const parsedPhotos = shallowRef<ParsedPhotoPreview[]>([]);
+  /** 预览得到的分类帧指纹：还原时必须与容器内实际值一致 */
+  const parseCatalogHash = ref<string | null>(null);
   /* Parsed Import：对话框内导入进度条状态（复用 QuantumProgressFlow 组件）
      importingParsed 控制对话框内 QuantumProgressFlow 显示，与顶部的 importing ref 解耦，
      避免关闭对话框造成的视觉割裂（用户在对话框内实时看到导入进度） */
@@ -254,6 +260,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
     parseFilePath.value = null;
     parseToken.value = "";
     parsedPhotos.value = [];
+    parseCatalogHash.value = null;
     // 重置进度状态（防止上次残留）
     fileLoading.value = false;
     fileLoadingPercent.value = 0;
@@ -280,6 +287,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
     // 关闭即释放解析产物：容器可达 GB 级，不依赖下次打开时才重置
     importDoneTimer.cancel();
     parsedPhotos.value = [];
+    parseCatalogHash.value = null;
     parseFileData.value = null;
     parseFilePath.value = null;
     parseFileName.value = "";
@@ -420,6 +428,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
     parsingPercent.value = 0;
     parsingMsg.value = "正在解密加密文件";
     parsedPhotos.value = [];
+    parseCatalogHash.value = null;
     const emitter = createProgressEmitter(parsingPercent);
     parseRafId = requestAnimationFrame(emitter.tick);
 
@@ -475,9 +484,10 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
         }
         parsingMsg.value = "正在解密加密文件";
         try {
-          const previews = await photoParseStart(path, token);
+          const outcome = await photoParseStart(path, token);
           if (disposed) return;
-          parsedPhotos.value = previews.map((p) => ({
+          parseCatalogHash.value = outcome.catalogHash ?? null;
+          parsedPhotos.value = outcome.previews.map((p) => ({
             name: p.name,
             thumb: p.thumbB64 ? `url(data:image/jpeg;base64,${p.thumbB64})` : "",
             size: p.size,
@@ -486,6 +496,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
             chunkCount: p.chunkCount,
             createdAt: p.createdAt,
           }));
+          if (outcome.catalogWarning) showToast(outcome.catalogWarning);
           await finishParsing();
         } catch (e) {
           console.error("[doParse] 原生解析失败:", e);
@@ -616,6 +627,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
           path,
           parseToken.value.trim(),
           parsedPhotos.value.map((p) => p.fileHash),
+          parseCatalogHash.value ?? undefined,
           (p) => {
             if (disposed) return;
             importProgress.value = p.percent;
@@ -690,6 +702,23 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
           setModuleCache("photos", toPhotoCacheEntries(photos.value));
         }
 
+        /* 还原结算：新照片、已存在照片与分类清单一次交给分类状态层；
+         * 分类失败不影响照片结果，但必须显式告警。 */
+        const hasExisting = (result.existing?.length ?? 0) > 0;
+        if (result.imported.length > 0 || hasExisting || result.catalog) {
+          try {
+            await onRestoreSettled?.({
+              imported: result.imported,
+              existing: result.existing ?? [],
+              catalog: result.catalog,
+              catalogWarning: result.catalogWarning,
+            });
+          } catch (e) {
+            console.warn("[importParsedPhotos] 分类恢复失败", e);
+            showToast("照片已还原，但标签恢复失败");
+          }
+        }
+
         // 落盘结构性告警（partial_persisted）：数据已落盘，用非 error 的
         // 警告 toast 提示；不阻断提交，也不使用红色 error 条。
         if (persistWarning) {
@@ -741,6 +770,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
         //   必须同时执行，避免中间状态导致模板回退到结果显示
         importDoneTimer.schedule(() => {
           parsedPhotos.value = [];           // 清理解析结果（避免关闭后又复现）
+          parseCatalogHash.value = null;
           // 容器字节可能达 GB 级：成功后立即释放，不依赖下次打开对话框时重置
           parseFileData.value = null;
           parseFilePath.value = null;
@@ -813,6 +843,7 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
       showToast(`已导入 ${newPhotos.length} 张照片（浏览器模式不持久化，仅本次会话可见）`);
       // 浏览器模式：立即释放容器字节并关闭
       parsedPhotos.value = [];
+      parseCatalogHash.value = null;
       parseFileData.value = null;
       parseFilePath.value = null;
       parseFileName.value = "";

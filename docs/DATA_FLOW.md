@@ -155,7 +155,8 @@ sequenceDiagram
   "仅重放落盘"的重试入口（批量删除对缺失条目整体拒绝，删除步骤不可重放）；
   去重释放失败不改变删除结论。
 - **内存口径**：分片读取上界 4MiB/次（越界即报错），块载荷在进程间层为 base64
-  但受批量预算约束（≤11.19MiB/批）；导入/导出内存占用与文件大小无关。
+  但受批量预算约束（≤11.19MiB/批）；导入与多文件/原图导出的内存占用与文件大小
+  无关，单文件导出峰值为当前照片密文帧同阶（≤ 单张照片上限）。
 
 ## 6. 全库 DEK 轮换数据流（D9，API 版本 0x0010）
 
@@ -277,16 +278,25 @@ sequenceDiagram
     participant TC as Tauri
     participant WK as verthys-worker
     participant DLL as verthys.dll
-    FE->>TC: photo_export_start(ids, format, dest, token)
-    TC->>WK: photo_export_job_begin/next
+    FE->>TC: photo_export_start(ids, format, dest, token, catalog)
+    alt 单文件
+        TC->>TC: 创建同目录随机暂存 + FileId + 一次性写授权
+        TC->>WK: photo_export_job_begin(target=temp)
+    else 多文件 / 原图
+        WK-->>TC: file_begin
+        TC->>TC: 创建暂存 + FileId + 一次性写授权
+        TC->>WK: photo_export_job_target(temp, fileId)
+    end
     WK->>DLL: 逐块 ChunkOpen
-    WK->>WK: original / VENC / PNG 流式产出
-    WK-->>TC: segment（≤4MiB）
-    TC->>TC: 暂存 + fsync + rename
+    WK->>WK: 原图 / VENC 流式产出（v4 含加密分类帧）
+    WK->>WK: 直接写入已授权暂存 + sync_all + close
+    WK-->>TC: file_end(total_bytes)
+    TC->>TC: FileId/总长校验 + rename（WRITE_MUTEX）
     FE->>TC: photo_parse_start(path, token)
-    TC->>WK: photo_venc_inspect（流式清单）
-    WK-->>TC: 预览清单
-    FE->>TC: photo_restore_start(path, token, hashes)
-    WK->>WK: 逐帧认证 + 重封装
+    TC->>WK: photo_venc_inspect（流式清单与分类帧）
+    WK-->>TC: 预览清单 + 分类 + 分类指纹
+    FE->>TC: photo_restore_start(path, token, hashes, catalogHash)
+    WK->>WK: 逐帧认证 + 指纹比对 + 重封装
     TC->>DLL: AddRecords（经单写者）
+    FE->>FE: 分类合并一次提交（同名复用、未归类补齐、冲突不覆盖）
 ```

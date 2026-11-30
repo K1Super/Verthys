@@ -559,6 +559,35 @@ fn worker_native_read_e2e() -> Result<(), String>
             panic!("photo_preview_ids 未包含预览记录 {}", photo.preview_id);
         }
 
+        /* 删除级联的新权威入口：一次返回 meta 的全部派生记录。 */
+        let children = native_send_ok(
+            &session,
+            serde_json::json!({"op": "photo_meta_children", "ids": [photo.meta_id]}),
+        )?;
+        let groups = children
+            .get("photo_children")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "photo_meta_children 缺少 photo_children".to_string())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let group = groups
+            .iter()
+            .find(|g| g.get("meta_id").and_then(|v| v.as_u64()) == Some(photo.meta_id))
+            .unwrap_or_else(|| panic!("photo_meta_children 缺少 meta {}", photo.meta_id));
+        let child_ids = group
+            .get("child_ids")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "photo_meta_children 缺少 child_ids".to_string())
+            .unwrap_or_else(|e| panic!("{e}"));
+        if !child_ids
+            .iter()
+            .any(|v| v.as_u64() == Some(photo.preview_id))
+        {
+            panic!(
+                "photo_meta_children 未包含预览记录 {}",
+                photo.preview_id
+            );
+        }
+
         /* 原图逐块读取：每个块的明文必须与源文件对应区间完全一致。 */
         let original = std::fs::read(path).expect("读取样本文件失败");
         let chunks = read_e2e_full(

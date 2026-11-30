@@ -1,9 +1,7 @@
-//! 原生导出与备份还原端到端：original 明文、PNG、venc 容器、还原校验、
+//! 原生导出与备份还原端到端：original 明文、venc 容器、还原校验、
 //! 预览 hash 不匹配拒绝与错误令牌拒绝。
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-
-use crate::worker::budget::PB_PHOTO_CHUNK_SIZE_BYTES;
+use crate::controller::media::photo_media_controller::file_id_from_file;
 use crate::worker::WorkerSession;
 
 use super::common::{
@@ -12,11 +10,24 @@ use super::common::{
 };
 use super::read::{read_e2e_full, read_e2e_import, ReadE2ePhoto};
 
-const EXPORT_E2E_PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
 struct ExportE2eResult {
     files: Vec<Vec<u8>>,
     photos: Vec<(u32, String, String)>,
+}
+
+/// 创建导出暂存并返回（路径，授权用文本，文件身份 JSON）。
+fn create_export_target(
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<(std::path::PathBuf, String, serde_json::Value), String> {
+    let path = dir.join(name);
+    std::fs::write(&path, b"").map_err(|e| format!("创建导出暂存失败: {e}"))?;
+    let text = path.to_string_lossy().to_string();
+    let file = std::fs::File::open(&path).map_err(|e| format!("打开导出暂存失败: {e}"))?;
+    let id = file_id_from_file(&file)?;
+    let id_json = serde_json::to_value(id)
+        .map_err(|e| format!("导出暂存身份序列化失败: {e}"))?;
+    Ok((path, text, id_json))
 }
 
 /// 跑完一个导出 job；按 file_end 顺序返回每个文件的完整字节。
@@ -26,8 +37,9 @@ fn export_e2e_run(
     ids: &[u64],
     format: &str,
     token: Option<&str>,
-) -> Result<ExportE2eResult, String>
-{
+    work_dir: &std::path::Path,
+) -> Result<ExportE2eResult, String> {
+    let single = format == "venc-single";
     let mut begin = serde_json::json!({
         "op": "photo_export_job_begin",
         "job_id": job_id,
@@ -37,10 +49,24 @@ fn export_e2e_run(
     if let Some(token) = token {
         begin["token"] = serde_json::json!(token);
     }
-    native_send_ok(session, begin)?;
+    let mut single_path: Option<std::path::PathBuf> = None;
+    if single {
+        let (path, text, id) = create_export_target(work_dir, &format!("{job_id}.venc"))?;
+        session.authorize_path("photo_export", "write", &text)?;
+        begin["target_path"] = serde_json::json!(text);
+        begin["target_file_id"] = id;
+        begin["target_file_index"] = serde_json::json!(0);
+        single_path = Some(path);
+    }
+    if let Err(e) = native_send_ok(session, begin) {
+        if let Some(path) = single_path.take() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Err(e);
+    }
 
     let mut files: Vec<Vec<u8>> = Vec::new();
-    let mut current: Option<Vec<u8>> = None;
+    let mut current: Option<(u32, std::path::PathBuf)> = None;
     let mut photos: Vec<(u32, String, String)> = Vec::new();
 
     let outcome = (|| -> Result<(), String> {
@@ -54,35 +80,56 @@ fn export_e2e_run(
                 .ok_or_else(|| format!("{job_id}: next 缺少 photo_export"))?;
             match event.get("status").and_then(|v| v.as_str()).unwrap_or("") {
                 "file_begin" => {
-                    if current.is_some() {
-                        return Err(format!("{job_id}: 重复 file_begin"));
+                    if single || current.is_some() {
+                        return Err(format!("{job_id}: 非法 file_begin"));
                     }
-                    current = Some(Vec::new());
-                }
-                "segment" => {
-                    let data_b64 = event
-                        .get("data_b64")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| format!("{job_id}: segment 缺少 data_b64"))?;
-                    let bytes = STANDARD
-                        .decode(data_b64)
-                        .map_err(|e| format!("{job_id}: segment 解码失败: {e}"))?;
-                    if bytes.len() > PB_PHOTO_CHUNK_SIZE_BYTES as usize {
-                        return Err(format!("{job_id}: segment 超过 4MiB: {}", bytes.len()));
-                    }
-                    current
-                        .as_mut()
-                        .ok_or_else(|| format!("{job_id}: segment 先于 file_begin"))?
-                        .extend_from_slice(&bytes);
+                    let index = event
+                        .get("file_index")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32;
+                    let (path, text, id) =
+                        create_export_target(work_dir, &format!("{job_id}-{index}.tmp"))?;
+                    session.authorize_path("photo_export", "write", &text)?;
+                    native_send_ok(
+                        session,
+                        serde_json::json!({
+                            "op": "photo_export_job_target",
+                            "job_id": job_id,
+                            "target_path": text,
+                            "target_file_id": id,
+                            "target_file_index": index,
+                        }),
+                    )?;
+                    current = Some((index, path));
                 }
                 "file_end" => {
-                    let file = current
-                        .take()
-                        .ok_or_else(|| format!("{job_id}: file_end 缺少当前文件"))?;
                     if event.get("file_ok").and_then(|v| v.as_bool()) != Some(true) {
                         return Err(format!("{job_id}: file_ok=false"));
                     }
-                    files.push(file);
+                    let path = if single {
+                        single_path
+                            .take()
+                            .ok_or_else(|| format!("{job_id}: 单文件缺少导出暂存"))?
+                    } else {
+                        current
+                            .take()
+                            .map(|(_, path)| path)
+                            .ok_or_else(|| format!("{job_id}: file_end 缺少当前文件"))?
+                    };
+                    let expected_total = event
+                        .get("total_bytes")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| format!("{job_id}: file_end 缺少 total_bytes"))?;
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("{job_id}: 读取导出结果失败: {e}"))?;
+                    if bytes.len() as u64 != expected_total {
+                        return Err(format!(
+                            "{job_id}: 导出结果总长不符：声明 {expected_total}，实际 {}",
+                            bytes.len()
+                        ));
+                    }
+                    let _ = std::fs::remove_file(&path);
+                    files.push(bytes);
                 }
                 "photo" => {
                     let index = event
@@ -121,13 +168,17 @@ fn export_e2e_run(
         session,
         serde_json::json!({"op": "photo_export_job_end", "job_id": job_id}),
     );
+    if let Some(path) = single_path.take() {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Some((_, path)) = current.take() {
+        let _ = std::fs::remove_file(&path);
+    }
     outcome?;
     end?;
-    if let Some(file) = current {
-        return Err(format!("{job_id}: 导出结束时仍有未关闭文件（{} 字节）", file.len()));
-    }
     Ok(ExportE2eResult { files, photos })
 }
+
 
 /// 还原一个容器：写入块与 meta，随后按块读取与源文件逐字节比对。
 pub(super) fn restore_e2e_run(
@@ -377,6 +428,7 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
         &[ids[0]],
         "original",
         None,
+        dir.path(),
     )?;
     assert_eq!(original.files.len(), 1, "original 应产出 1 个文件");
     assert_eq!(original.photos.len(), 1, "original 应记录 1 张照片结果");
@@ -386,17 +438,6 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
         original.files[0].len()
     );
 
-    /* ===== PNG：签名与体积 ===== */
-    let png = export_e2e_run(&session, "export-e2e-png", &[ids[0]], "png", None)?;
-    assert_eq!(png.files.len(), 1, "png 应产出 1 个文件");
-    assert_eq!(png.photos.len(), 1, "png 应记录 1 张照片结果");
-    assert!(
-        png.files[0].starts_with(&EXPORT_E2E_PNG_SIG),
-        "PNG 签名不符"
-    );
-    assert!(png.files[0].len() > 1024, "PNG 体积异常");
-    println!("[native-export-e2e] png bytes={}", png.files[0].len());
-
     /* ===== venc-single + 还原 ===== */
     let single = export_e2e_run(
         &session,
@@ -404,6 +445,7 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
         &ids,
         "venc-single",
         Some(token),
+        dir.path(),
     )?;
     assert_eq!(single.files.len(), 1, "venc-single 应产出 1 个容器");
     assert_eq!(single.photos.len(), 2, "venc-single 应记录 2 张照片结果");
@@ -436,6 +478,7 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
         &ids,
         "venc-multiple",
         Some(token),
+        dir.path(),
     )?;
     assert_eq!(multiple.files.len(), 2, "venc-multiple 应产出 2 个容器");
     assert_eq!(multiple.photos.len(), 2, "venc-multiple 应记录 2 张照片结果");
@@ -455,6 +498,9 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
     println!("[native-export-e2e] multiple containers={}", multiple.files.len());
 
     /* ===== 取消：导出与还原在 job 边界立即收敛 ===== */
+    let (cancel_path, cancel_text, cancel_id) =
+        create_export_target(dir.path(), "export-e2e-cancel.venc")?;
+    session.authorize_path("photo_export", "write", &cancel_text)?;
     native_send_ok(
         &session,
         serde_json::json!({
@@ -463,6 +509,9 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
             "ids": [ids[0]],
             "format": "venc-single",
             "token": token,
+            "target_path": cancel_text,
+            "target_file_id": cancel_id,
+            "target_file_index": 0,
         }),
     )?;
     native_send_ok(
@@ -489,6 +538,7 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
         &session,
         serde_json::json!({"op": "photo_export_job_end", "job_id": "export-e2e-cancel"}),
     )?;
+    let _ = std::fs::remove_file(&cancel_path);
 
     native_send_ok(
         &session,

@@ -3,13 +3,19 @@
  *
  * 导入：文件读取、格式判定、缩略图/预览、动图探测、分块封装。
  * 读取：预览命中/懒生成、原图分块解密。
- * 导出：原始/.venc/PNG 字节流（宿主写盘）。
+ * 导出：original/venc 策略（export_single/export_file）直写宿主授权暂存。
  * 还原：VENC 流式解析、重封装、meta 收尾。
  * 各 job 独立状态，不共享明文缓冲。
  */
 
 pub(crate) mod animated;
+pub(crate) mod catalog;
 pub(crate) mod decoder;
+pub(crate) mod export_common;
+pub(crate) mod export_file;
+pub(crate) mod export_single;
+pub(crate) mod export_state;
+pub(crate) mod export_target;
 pub(crate) mod export_job;
 pub(crate) mod import_job;
 pub(crate) mod meta_job;
@@ -26,6 +32,7 @@ pub(crate) use export_job::{
     handle_cancel as handle_export_cancel,
     handle_end as handle_export_end,
     handle_next as handle_export_next,
+    handle_target as handle_export_target,
 };
 pub(crate) use import_job::{
     handle_begin, handle_cancel, handle_end, handle_finish, handle_next,
@@ -38,6 +45,7 @@ pub(crate) use read_job::{
     handle_begin as handle_read_begin,
     handle_cancel as handle_read_cancel,
     handle_end as handle_read_end,
+    handle_meta_children,
     handle_next as handle_read_next,
     handle_preview_ids,
 };

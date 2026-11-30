@@ -83,6 +83,13 @@
           <span class="settings-row-name">占用</span>
           <div class="settings-controls">
             <span class="settings-storage-readout">{{ storageReadout }}</span>
+            <ActionButton
+              label="整理"
+              :show-plus="false"
+              :loading="compacting"
+              :disabled="!canCompact"
+              @click="compactStorage"
+            />
           </div>
         </div>
       </section>
@@ -107,7 +114,8 @@ import CosmicOverlay from "../common/cosmic/CosmicOverlay.vue";
 import ActionButton from "../common/verthys-ui/ActionButton.vue";
 import VaultSelect from "../common/verthys-ui/VaultSelect.vue";
 import { useGlobalIdleScheduler } from "../../composables/app/useGlobalIdleScheduler";
-import { verthysStorageStats } from "../../lib/verthys";
+import { useToastCenter } from "../../composables/ui/useToastCenter";
+import { verthysCompactStorage, verthysStorageStats } from "../../lib/verthys";
 import type { StorageStats } from "../../types/verthys";
 import {
   ACTIVE_FPS_VALUES,
@@ -128,9 +136,16 @@ const props = defineProps<{ show: boolean }>();
 const emit = defineEmits<{ (e: "close"): void }>();
 
 const { resetIdle } = useGlobalIdleScheduler();
+const { showError, showStatus } = useToastCenter();
 
-/* ===== 存储统计（只读；删除后的空间由存储引擎自动回收） ===== */
+/* ===== 存储统计与压实（只读统计 + 显式整理） ===== */
 const storageStats = ref<StorageStats | null>(null);
+const compacting = ref(false);
+
+const canCompact = computed(() => {
+  const s = storageStats.value;
+  return !compacting.value && s !== null && s.reclaimable_bytes > 0;
+});
 
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0 B";
@@ -155,6 +170,27 @@ async function refreshStorage(): Promise<void> {
     storageStats.value = await verthysStorageStats();
   } catch {
     storageStats.value = null;
+  }
+}
+
+/**
+ * 整理存储：把活数据重建到紧凑容器并原子替换。
+ *
+ * 只读统计刷新失败不改变整理结果；整理失败时源库保持原状，仅提示错误。
+ */
+async function compactStorage(): Promise<void> {
+  if (!canCompact.value) return;
+  compacting.value = true;
+  showStatus("正在整理存储空间…", 600000);
+  try {
+    await verthysCompactStorage();
+    await refreshStorage();
+    showStatus("存储空间已整理");
+  } catch (e) {
+    showStatus("");
+    showError(e instanceof Error ? e.message : String(e));
+  } finally {
+    compacting.value = false;
   }
 }
 

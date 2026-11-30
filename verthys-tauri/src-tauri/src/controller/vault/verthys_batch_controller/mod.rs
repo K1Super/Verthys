@@ -27,7 +27,10 @@ mod tests;
 
 use support::*;
 
-pub(crate) use support::{submit_writer_cmd, IMPORT_SESSION_BUSY_CODE, VERTHYS_NOT_READY_CODE};
+pub(crate) use support::{
+    collect_live_record_ids, submit_writer_cmd, IMPORT_SESSION_BUSY_CODE,
+    VERTHYS_NOT_READY_CODE,
+};
 pub use gc::verthys_gc_orphan_chunks;
 pub use keys::verthys_forget_import_keys;
 pub use session::{

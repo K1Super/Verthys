@@ -3,6 +3,9 @@
  *
  * 与后端 Rust 结构体严格对齐，字段名保持 snake_case（Tauri 自动映射）
  */
+import type { PhotoCatalog, PhotoCatalogInput } from "../lib/photo/photo_catalog";
+
+export type { PhotoCatalog, PhotoCatalogInput };
 
 /** 回退锚点条目（与宿主 AnchorInfo / worker AnchorEntry 对齐） */
 export interface AnchorInfo {
@@ -756,8 +759,17 @@ export interface PhotoImportItem {
   size: number;
   /** MIME 类型 */
   mime: string;
+  /** 照片明文 BLAKE3（分类恢复的内容身份） */
+  fileHash: string;
   /** 动图标记（候选格式携带 true/false；其他格式缺省） */
   animated?: boolean;
+}
+
+/** 去重跳过但已存在的照片（分类可补到现有记录） */
+export interface PhotoExistingRef {
+  metaId: number;
+  fileHash: string;
+  displayName: string;
 }
 
 /** 单张失败照片 */
@@ -821,6 +833,14 @@ export interface PhotoParsePreviewResult {
   createdAt: number;
 }
 
+/** 备份预览结果（照片清单 + 可选分类清单与指纹） */
+export interface PhotoParseOutcome {
+  previews: PhotoParsePreviewResult[];
+  catalog?: PhotoCatalog;
+  catalogHash?: string;
+  catalogWarning?: string;
+}
+
 /** 原图读取 job 起始信息（photo_full_begin） */
 export interface PhotoFullBegin {
   jobId: string;
@@ -850,6 +870,12 @@ export interface PhotoImportResult {
   errorCode?: string;
   /** 是否被用户取消 */
   cancelled: boolean;
+  /** 去重跳过的已存在照片（仅还原返回） */
+  existing?: PhotoExistingRef[];
+  /** 备份分类清单（仅还原返回） */
+  catalog?: PhotoCatalog;
+  /** 分类清单不可用时的降级原因 */
+  catalogWarning?: string;
 }
 
 /* ------------------------------------------------------------------ *
@@ -961,9 +987,7 @@ export type PhotoExportFailureReason =
   | "data-missing"
   | "pack-failed"
   | "decrypt-failed"
-  | "convert-failed"
   | "write-failed"
-  | "animated-unsupported"
   | "unknown";
 
 /** 单张导出失败明细 */

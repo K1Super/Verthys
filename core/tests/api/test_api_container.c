@@ -525,6 +525,135 @@ TEST(api_delete_reclaims_space)
     return 0;
 }
 
+#define COMPACT_API_PATH "api_compact.vty"
+#define COMPACT_API_REC_BYTES (64u * 1024u)
+#define COMPACT_API_RECORDS 20u
+
+/* 压实：中间删除留下的空洞必须被物理回收，且记录 ID/内容保持不变。 */
+TEST(api_compact_preserves_ids_and_shrinks)
+{
+    VerthysHandle h = NULL;
+    VerthysStorageStats st;
+    VerthysRecord rec;
+    uint8_t *payload = NULL;
+    char code[VTY_RECOVERY_TEXT_BUF];
+    char names[COMPACT_API_RECORDS][32];
+    uint64_t ids[COMPACT_API_RECORDS];
+    uint64_t before_size = 0, deleted_size = 0, compacted_size = 0;
+    uint64_t live_count = 0;
+    uint64_t i;
+
+    remove(COMPACT_API_PATH);
+    payload = (uint8_t *)malloc(COMPACT_API_REC_BYTES);
+    CHECK(payload != NULL);
+    memset(payload, 0x5A, COMPACT_API_REC_BYTES);
+
+    CHECK_EQ(Verthys_Init(&h), VERTHYS_OK);
+    CHECK_EQ(Verthys_V4Create(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW),
+                              code, sizeof(code)), VERTHYS_OK);
+
+    for (i = 0; i < COMPACT_API_RECORDS; i++) {
+        snprintf(names[i], sizeof(names[i]), "compact-%02llu",
+                 (unsigned long long)i);
+        memset(&rec, 0, sizeof(rec));
+        rec.type = VERTHYS_RECORD_ACCOUNT;
+        rec.name = names[i];
+        rec.name_len = strlen(names[i]);
+        rec.data = payload;
+        rec.data_len = COMPACT_API_REC_BYTES;
+        CHECK_EQ(Verthys_AddRecord(h, &rec, &ids[i]), VERTHYS_OK);
+    }
+    before_size = api_reclaim_file_size(COMPACT_API_PATH);
+    CHECK(before_size > 0u);
+
+    /* 删除前半段：尾部仍有活记录，普通删除不会做物理压实。 */
+    for (i = 0; i < COMPACT_API_RECORDS / 2u; i++) {
+        CHECK_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
+    }
+    deleted_size = api_reclaim_file_size(COMPACT_API_PATH);
+    CHECK(deleted_size > 0u);
+
+    CHECK_EQ(Verthys_Compact(h), VERTHYS_OK);
+    compacted_size = api_reclaim_file_size(COMPACT_API_PATH);
+    CHECK(compacted_size > 0u);
+    CHECK(compacted_size + (COMPACT_API_RECORDS / 2u) * COMPACT_API_REC_BYTES / 2u <
+          deleted_size);
+
+    memset(&st, 0, sizeof(st));
+    CHECK_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
+    CHECK(st.record_count == COMPACT_API_RECORDS / 2u);
+    CHECK(st.reclaimable_bytes < st.file_size / 4u);
+    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    CHECK(live_count == COMPACT_API_RECORDS / 2u);
+
+    /* ID 与内容保真：压实不允许重排 ID，否则块引用与台账全部失配。 */
+    for (i = COMPACT_API_RECORDS / 2u; i < COMPACT_API_RECORDS; i++) {
+        memset(&rec, 0, sizeof(rec));
+        CHECK_EQ(Verthys_GetRecord(h, ids[i], &rec), VERTHYS_OK);
+        CHECK(rec.type == VERTHYS_RECORD_ACCOUNT);
+        CHECK(rec.name_len == strlen(names[i]));
+        CHECK(memcmp(rec.name, names[i], rec.name_len) == 0);
+        CHECK(rec.data_len == COMPACT_API_REC_BYTES);
+        CHECK(memcmp(rec.data, payload, COMPACT_API_REC_BYTES) == 0);
+    }
+    CHECK_EQ(Verthys_ClearRecordCache(h), VERTHYS_OK);
+
+    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
+    CHECK_EQ(Verthys_V4Unlock(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW)),
+             VERTHYS_OK);
+    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    CHECK(live_count == COMPACT_API_RECORDS / 2u);
+    CHECK_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u], &rec),
+             VERTHYS_OK);
+    CHECK(rec.data_len == COMPACT_API_REC_BYTES);
+    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
+    CHECK_EQ(Verthys_Deinit(h), VERTHYS_OK);
+
+    free(payload);
+    remove(COMPACT_API_PATH);
+    return 0;
+}
+
+/* 压实不得要求已销毁模块的密钥：文件模块删除后仍必须可压实/解锁。 */
+TEST(api_compact_deleted_file_module)
+{
+    VerthysHandle h = NULL;
+    VerthysStorageStats st;
+    VerthysRecord rec;
+    char code[VTY_RECOVERY_TEXT_BUF];
+    uint64_t id = 0;
+
+    remove(COMPACT_API_PATH);
+    CHECK_EQ(Verthys_Init(&h), VERTHYS_OK);
+    CHECK_EQ(Verthys_V4Create(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW),
+                              code, sizeof(code)), VERTHYS_OK);
+    CHECK_EQ(Verthys_V4ModuleDelete(h, VERTHYS_MODULE_FILEVERTHYS,
+                                    REC_PW, strlen(REC_PW), "DELETE"),
+             VERTHYS_OK);
+    memset(&rec, 0, sizeof(rec));
+    rec.type = VERTHYS_RECORD_ACCOUNT;
+    rec.name = "after-module-delete";
+    rec.name_len = strlen(rec.name);
+    rec.data = "payload";
+    rec.data_len = strlen(rec.data);
+    CHECK_EQ(Verthys_AddRecord(h, &rec, &id), VERTHYS_OK);
+
+    CHECK_EQ(Verthys_Compact(h), VERTHYS_OK);
+    memset(&st, 0, sizeof(st));
+    CHECK_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
+    CHECK(st.record_count >= 1u);
+    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
+    CHECK_EQ(Verthys_V4Unlock(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW)),
+             VERTHYS_OK);
+    memset(&rec, 0, sizeof(rec));
+    CHECK_EQ(Verthys_GetRecord(h, id, &rec), VERTHYS_OK);
+    CHECK(rec.data_len == strlen("payload"));
+    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
+    CHECK_EQ(Verthys_Deinit(h), VERTHYS_OK);
+    remove(COMPACT_API_PATH);
+    return 0;
+}
+
 /* 批量新增：单次提交、ID 单调、逐条可读、重开持久，参数边界整批拒绝。 */
 TEST(api_add_records_batch_roundtrip)
 {

@@ -48,7 +48,7 @@
 | chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT | VENC 帧 XChaCha20-Poly1305 | `runtime/media/venc.rs` |
 | blake3 | 1.8.7 | CC0-1.0 OR Apache-2.0 | 文件哈希、导入去重与完整性 | `runtime/media/*` |
 | hkdf | 0.12.4 | MIT OR Apache-2.0 | 既有内容层派生链 | `runtime/content_crypto.rs` |
-| image | 0.25.10 | MIT OR Apache-2.0 | 缩略图/预览/PNG 原生编解码（jpeg/png/gif/webp） | `runtime/media/decoder.rs` |
+| image | 0.25.10 | MIT OR Apache-2.0 | 缩略图/预览解码与 JPEG 编码（jpeg/png/gif/webp） | `runtime/media/decoder.rs` |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 | VENC 令牌 KDF（PBKDF2-SHA256）与文件块 v2 | `runtime/media/venc.rs`、`runtime/content_crypto.rs` |
 | rand | 0.8.6 | MIT OR Apache-2.0 | 令牌/盐/内容密钥随机源封装 | `runtime/content_crypto.rs` |
 | libloading | 0.8.9 | ISC | 运行时解析 `verthys.dll` 导出符号 | `runtime/worker.rs` |

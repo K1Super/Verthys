@@ -113,6 +113,8 @@ set(VERTHYS_SHARED_SOURCES
     src/crypto/rotate/vty_rotate_begin.c
     src/crypto/rotate/vty_rotate_copy.c
     src/crypto/rotate/vty_rotate_commit.c
+    # 存储压实（同密钥全量重建，复用轮换原子提交）
+    src/crypto/rotate/vty_compact.c
     # 代际文件安全删除：零写 + 刷盘 + 删除
     src/container/maintenance/vty_secure_delete.c
     src/container/vty_format.c
@@ -199,6 +201,7 @@ set(VERTHYS_SHARED_SOURCES
     src/api/container/verthys_api_container_module.c
     src/api/container/verthys_api_container_rotate.c
     src/api/container/verthys_api_container_storage.c
+    src/api/container/verthys_api_container_compact.c
     src/api/container/verthys_api_container_inspect.c
     src/api/lifecycle/dllmain.c
 )

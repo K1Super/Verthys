@@ -68,6 +68,49 @@ export function usePhotoData() {
   const photos = shallowRef<PhotoEntry[]>([]);
   const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+  /* ===== 视图筛选（分类 / 最近） =====
+   *
+   * photos 始终是全量列表；视图筛选只维护“photos 下标表”，不复制列表。
+   * 索引只在筛选切换或照片结构变化时重建，逐张解密不触发重建：
+   *   - 存下标而非对象引用，解密替换条目后下一个可视窗口自然取到新对象；
+   *   - visible-window 按视图位置缓存，源条目引用变化时只重建该位置。
+   */
+  /** 当前照片 metaId 集合（结构变化时整体替换；供分类统计） */
+  const photoMetaIds = shallowRef<ReadonlySet<number>>(new Set<number>());
+  /** 当前筛选谓词（null = 全部） */
+  let viewPredicate: ((metaId: number) => boolean) | null = null;
+  let viewIndices: number[] = [];
+  let viewIdsCache: number[] = [];
+  let viewDirty = true;
+  let viewSource: PhotoEntry[] | null = null;
+  const viewVersion = shallowRef(0);
+
+  /** 确保视图索引与当前照片列表/筛选一致（惰性重建） */
+  const ensureViewIndices = (): number[] => {
+    // 显式依赖版本号：筛选/结构变化时强制重建
+    viewVersion.value;
+    if (!viewDirty && viewSource === photos.value) return viewIndices;
+
+    const list = photos.value;
+    const predicate = viewPredicate;
+    const indices: number[] = [];
+    const ids: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      if (predicate) {
+        const metaId = entry.metaId;
+        if (typeof metaId !== "number" || !predicate(metaId)) continue;
+      }
+      indices.push(i);
+      ids.push(entry.id);
+    }
+    viewIndices = indices;
+    viewIdsCache = ids;
+    viewSource = list;
+    viewDirty = false;
+    return viewIndices;
+  };
+
   /* ===== 模块独立密钥（由 keyManager 会话状态提供，用户登录模块时输入） =====
    *   模块密钥随全局会话空闲锁定统一失效，本层不维护独立计时；
    *   密钥只交付 worker 托管，本组合式不保留副本；
@@ -138,9 +181,17 @@ export function usePhotoData() {
   /** 行高 = 列宽 + gap（最后一行多算一个 gap 不影响滚动体验，误差 < 12px） */
   const rowHeight = computed(() => itemWidth.value + GAP);
 
-  /** 总行数 */
+  /** 当前视图照片数（筛选后的数量） */
+  const viewCount = computed(() => ensureViewIndices().length);
+  /** 当前视图条目 id 列表（选择/全选按视图收敛；Tauri 下与 metaId 同值） */
+  const viewIds = computed<readonly number[]>(() => {
+    ensureViewIndices();
+    return viewIdsCache;
+  });
+
+  /** 总行数（按当前视图计算） */
   const totalRows = computed(() =>
-    columns.value > 0 ? Math.ceil(photos.value.length / columns.value) : 0
+    columns.value > 0 ? Math.ceil(viewCount.value / columns.value) : 0
   );
 
   /** 容器总高度（撑出滚动条） */
@@ -173,7 +224,8 @@ export function usePhotoData() {
     const cols = columns.value;
     const iw = itemWidth.value;
     const rh = rowHeight.value;
-    if (list.length === 0 || winStart.value < 0 || winEnd.value <= winStart.value
+    const indices = ensureViewIndices();
+    if (indices.length === 0 || winStart.value < 0 || winEnd.value <= winStart.value
       || cols <= 0 || iw <= 0 || rh <= 0) {
       visibleCacheMap = new Map();
       return EMPTY_VISIBLE;
@@ -181,7 +233,7 @@ export function usePhotoData() {
     const { items, cache } = buildVisibleWindow(
       visibleCacheMap, list,
       { startRow: winStart.value, endRow: winEnd.value },
-      cols, iw, rh, GAP,
+      cols, iw, rh, GAP, indices,
     );
     visibleCacheMap = cache;
     if (items.length === lastVisible.length && items.every((it, k) => it === lastVisible[k])) {
@@ -300,6 +352,57 @@ export function usePhotoData() {
     }
   };
 
+  /* ===== 视图筛选入口（分类 / 最近） ===== */
+
+  /** 清除可视窗口与缓存（切换筛选时调用） */
+  const resetVisibleWindow = (): void => {
+    visibleCacheMap = new Map();
+    lastVisible = [];
+    winStart.value = -1;
+    winEnd.value = -1;
+  };
+
+  /**
+   * 设置视图筛选。
+   *
+   * @param predicate 照片 metaId 谓词；null 表示全部
+   * @param options.resetScroll 是否回到顶部（分类切换为 true；归属变化为 false）
+   */
+  const setViewFilter = (
+    predicate: ((metaId: number) => boolean) | null,
+    options: { resetScroll?: boolean } = {},
+  ): void => {
+    viewPredicate = predicate;
+    viewDirty = true;
+    viewSource = null;
+    viewVersion.value++;
+    if (options.resetScroll) {
+      resetVisibleWindow();
+      const el = scrollRef.value;
+      if (el) el.scrollTop = 0;
+      lastScrollPos = 0;
+    }
+    syncWindow();
+  };
+
+  /** 照片结构变化（加载/导入/删除）后同步身份集合与视图索引 */
+  const markViewStructureChanged = (): void => {
+    const ids = new Set<number>();
+    for (const entry of photos.value) {
+      if (typeof entry.metaId === "number" && entry.metaId > 0) ids.add(entry.metaId);
+    }
+    photoMetaIds.value = ids;
+    viewDirty = true;
+    viewSource = null;
+    viewVersion.value++;
+    syncWindow();
+  };
+
+  /** 显式重置视图（保留当前筛选，回到顶部） */
+  const resetView = (): void => {
+    setViewFilter(viewPredicate, { resetScroll: true });
+  };
+
   /** 销毁虚拟滚动：释放 ResizeObserver / 静默态定时器与 DOM 标记
    *  入口文件 onUnmounted 调用，防止内存泄漏与遗留全局类 */
   const destroyVirtualScroll = () => {
@@ -370,6 +473,7 @@ export function usePhotoData() {
       // 动图标记是格式属性、不涉密：锁定后保留，重进模块时角标无需二次探测
       animated: p.animated,
     })));
+    markViewStructureChanged();
     setModuleCache("photos", toPhotoCacheEntries(photos.value));
     failedCount.value = 0;
     decryptPaused.value = false;
@@ -492,12 +596,13 @@ export function usePhotoData() {
       PREFETCH_AHEAD_ROWS, PREFETCH_TRAIL_ROWS,
     );
     const ids: number[] = [];
-    const total = photos.value.length;
+    const indices = ensureViewIndices();
+    const total = indices.length;
     for (const r of rows) {
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
         if (idx >= total) break;
-        const ph = photos.value[idx];
+        const ph = photos.value[indices[idx]];
         if (ph?.metaId && !ph.loaded && !decryptingMetaIds.has(ph.metaId)) ids.push(ph.metaId);
       }
     }
@@ -563,8 +668,12 @@ export function usePhotoData() {
     if (cols <= 0 || winStart.value < 0) return;
     const row = scrollDir.value === "down" ? winEnd.value : winStart.value - 1;
     if (row < 0 || row >= totalRows.value) return;
+    const indices = ensureViewIndices();
+    const total = indices.length;
     for (let c = 0; c < cols; c++) {
-      const ph = photos.value[row * cols + c];
+      const pos = row * cols + c;
+      if (pos >= total) break;
+      const ph = photos.value[indices[pos]];
       if (ph?.loaded && ph.thumb) warmThumbDecode(ph.thumb);
     }
   };
@@ -686,6 +795,7 @@ export function usePhotoData() {
       pushShallowItems(photos, newIds.map(id => buildPlaceholder(id)));
       // 保持按记录 ID 升序（增量项可能插入到中间：ID 复用场景）
       replaceShallowArray(photos, sortByMetaId(photos.value));
+      markViewStructureChanged();
     }
   };
 
@@ -707,9 +817,11 @@ export function usePhotoData() {
       // 缩略图按 meta 内的数据重建（上一会话的 Blob URL 已在卸载时释放）。
       releaseThumbUrls();
       replaceShallowArray(photos, rehydrateEntries(cached.data, makeThumbCssValue));
+      markViewStructureChanged();
       photosLoading.value = false;
     } else {
       clearShallowArray(photos);
+      markViewStructureChanged();
       photosLoading.value = true;
     }
 
@@ -845,6 +957,19 @@ export function usePhotoData() {
     /** 生命周期收敛至数据层：入口文件 onMounted/onUnmounted 调用 */
     initVirtualScroll,
     destroyVirtualScroll,
+    // ===== 视图筛选（分类 / 最近） =====
+    /** 当前照片 metaId 集合（分类统计的唯一来源，结构变化时整体替换） */
+    photoMetaIds,
+    /** 当前视图照片数（筛选后） */
+    viewCount,
+    /** 当前视图条目 id 列表（选择/全选按视图收敛） */
+    viewIds,
+    /** 设置视图筛选；resetScroll=true 用于分类切换 */
+    setViewFilter,
+    /** 照片结构变化（导入/删除）后由入口调用 */
+    markViewStructureChanged,
+    /** 保留当前筛选并回到顶部 */
+    resetView,
     // ===== 按需解密 =====
     decryptPhotoMeta,
     cancelPendingDecrypt,

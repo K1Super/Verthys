@@ -4,6 +4,7 @@ Verthys_BulkImportBegin
 Verthys_BulkImportCommit
 Verthys_ChangePassword
 Verthys_ClearRecordCache
+Verthys_Compact
 Verthys_Deinit
 Verthys_DeleteRecord
 Verthys_DeleteRecords

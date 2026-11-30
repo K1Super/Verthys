@@ -6,8 +6,11 @@
  */
 
 use crate::controller::types::VerthysResponse;
-use crate::controller::vault::verthys_controller::{delete_batch_timeout, require_unlocked};
+use crate::controller::vault::verthys_controller::{
+    delete_batch_timeout, load_or_rebuild_ledger, require_unlocked,
+};
 use crate::constants::command_names::cmd;
+use crate::repository::verthys_chunks;
 use crate::state::AppState;
 use tauri::{Manager, State};
 
@@ -90,7 +93,15 @@ pub async fn verthys_gc_orphan_chunks(
                 );
             }
 
-            let mut ledger = crate::repository::verthys_chunks::load_chunk_ledger(&gc_vpath)?;
+            /* 台账缺失/损坏时先从容器记录重建；随后用存活记录集合对账。
+             * 这一步是 GC 幂等性的前提：已删块 ID 必须先移出台账，否则
+             * “删除成功但台账落盘失败”后下一次 GC 会因 NOTFOUND 永久卡死。 */
+            let (mut ledger, _source, _rebuilt) = load_or_rebuild_ledger(&gc_app, &gc_vpath)?;
+            let live = super::collect_live_record_ids(&gc_app)?;
+            let reconcile = verthys_chunks::reconcile_chunk_ledger(&mut ledger, &live);
+            if reconcile.removed > 0 || reconcile.orphaned > 0 {
+                verthys_chunks::save_chunk_ledger(&gc_vpath, &ledger)?;
+            }
             let garbage = ledger.garbage_ids();
             if garbage.is_empty() {
                 return Ok(0);

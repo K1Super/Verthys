@@ -46,7 +46,7 @@ export interface DecryptedPhotoMeta {
 }
 
 /** 导出格式 */
-export type ExportFormat = "single" | "multiple" | "original" | "png";
+export type ExportFormat = "single" | "multiple" | "original";
 
 /** 解析预览项（只含清单字段，不携带块载荷） */
 export interface ParsedPhotoPreview {

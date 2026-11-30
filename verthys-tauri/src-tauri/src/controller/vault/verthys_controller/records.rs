@@ -9,11 +9,101 @@
 use super::*;
 use crate::constants::import_writer as wconst;
 use crate::controller::types::{EnumerateBatch, VerthysResponse};
-use crate::repository::verthys_chunks;
+use crate::controller::vault::verthys_batch_controller::collect_live_record_ids;
 use crate::state::AppState;
 use std::collections::HashSet;
 use tauri::State;
 use zeroize::Zeroizing;
+
+const OP_PHOTO_META_CHILDREN: &str = "photo_meta_children";
+/// 单批派生记录查询照片数：限制单行响应中块 ID 总量，避免超长 meta 撑爆协议行
+const PHOTO_CHILD_BATCH: usize = 8;
+
+#[derive(serde::Deserialize)]
+struct PhotoChildGroup {
+    meta_id: u64,
+    child_ids: Vec<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct PhotoChildrenReply {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    photo_children: Option<Vec<PhotoChildGroup>>,
+    #[serde(default)]
+    failed_ids: Option<Vec<u64>>,
+}
+
+/// 查询照片 meta 的全部派生记录 ID（块/缩略图/块集/预览）。
+///
+/// 这是删除级联的第一权威来源：不依赖块台账，因此台账缺失时仍能完整
+/// 删除可解密照片；不可解密的 meta 进入 failed 集合，由调用方决定是否
+/// 用台账兜底或 fail-closed。
+fn collect_photo_children(
+    state: &AppState,
+    ids: &[u64],
+) -> Result<(Vec<PhotoChildGroup>, HashSet<u64>), String> {
+    let mut groups = Vec::new();
+    let mut failed = HashSet::new();
+    for batch in ids.chunks(PHOTO_CHILD_BATCH) {
+        let req = serde_json::json!({
+            "op": OP_PHOTO_META_CHILDREN,
+            "ids": batch,
+        });
+        let raw = state.send(&req.to_string())?;
+        let resp: PhotoChildrenReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("照片派生记录响应解析失败: {}", e))?;
+        if !resp.ok {
+            return Err(resp
+                .error
+                .unwrap_or_else(|| "照片派生记录查询失败".to_string()));
+        }
+        groups.extend(resp.photo_children.unwrap_or_default());
+        failed.extend(resp.failed_ids.unwrap_or_default());
+    }
+    Ok((groups, failed))
+}
+
+/// 兼容兜底：对无法一次返回全部派生记录的照片，再按名称索引定位预览。
+///
+/// 与 photo_meta_children 同源读取 meta；正常路径不会产生额外 ID，仅在
+/// 该批响应失败/被截断时补漏，避免预览记录脱离删除级联。
+fn collect_fallback_preview_ids(state: &AppState, ids: &[u64]) -> HashSet<u64> {
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    let req = serde_json::json!({ "op": "photo_preview_ids", "ids": ids });
+    match state.send(&req.to_string()) {
+        Ok(raw) => match serde_json::from_str::<VerthysResponse>(&raw) {
+            Ok(resp) if resp.ok => resp.ids.unwrap_or_default().into_iter().collect(),
+            Ok(resp) => {
+                log::warn!(
+                    "[verthys_delete_records] 预览兜底定位失败（继续删除）: {:?}",
+                    resp.error
+                );
+                HashSet::new()
+            }
+            Err(e) => {
+                log::warn!(
+                    "[verthys_delete_records] 预览兜底响应解析失败（继续删除）: {}",
+                    e
+                );
+                HashSet::new()
+            }
+        },
+        Err(e) => {
+            log::warn!(
+                "[verthys_delete_records] 预览兜底 worker 通信失败（继续删除）: {}",
+                e
+            );
+            HashSet::new()
+        }
+    }
+}
+
+
 /// add_record 请求体（name 与 data 为用户记录明文，一并借用序列化）
 #[derive(serde::Serialize)]
 struct AddRecordReq<'a> {
@@ -342,10 +432,12 @@ pub async fn verthys_delete_record(
 
 /// 批量删除记录，一次性传递 ID 列表，worker 在单次事务内完成删除。
 ///
-/// 级联展开：输入通常是索引记录 ID（照片/文件 meta）。其外置块记录
-/// （含瘦身布局的缩略图/块集）由外置块台账按 owner 反查补齐，前端无需
-/// 为删除逐条解密 meta。台账不可用时拒绝本次删除：只删输入 ID 会让
-/// 外置块变成无主活记录，物理字节与逻辑记录都无法再回收。
+/// 级联展开：输入通常是索引记录 ID（照片/文件 meta）。删除面由三路取并集：
+///   1. 照片 meta 自带引用（块/缩略图/块集/预览，worker 解密后返回）；
+///   2. 外置块台账（缺失/损坏时先从容器记录重建）；
+///   3. 存活记录集合过滤，避免残留 ID 让整批删除回滚。
+/// 三路都无法证明某 meta 的子记录归属时 fail-closed，绝不以“只删 meta”
+/// 换取表面成功。
 #[tauri::command]
 pub async fn verthys_delete_records(
     app: tauri::AppHandle,
@@ -358,83 +450,130 @@ pub async fn verthys_delete_records(
         return Ok(VerthysResponse::err("delete_records", &msg));
     }
 
-    let mut all_ids: Vec<u64> = ids.into_iter().filter(|id| *id != 0).collect();
-    all_ids.sort_unstable();
-    all_ids.dedup();
-    if all_ids.is_empty() {
+    let mut input_ids: Vec<u64> = ids.into_iter().filter(|id| *id != 0).collect();
+    input_ids.sort_unstable();
+    input_ids.dedup();
+    if input_ids.is_empty() {
         return Ok(VerthysResponse::ok("delete_records"));
     }
 
-    /* 级联展开：索引记录 → 其外置块。活跃导入会话的台账在写者内存中，
-     * 优先读取会话视图；否则加载磁盘台账（spawn_blocking 隔离同步 IO）。 */
-    let mut ledger_for_cleanup: Option<verthys_chunks::ChunkLedger> = None;
-    if let Some(vpath) = state.verthys_session_path() {
-        let owners: HashSet<u64> = all_ids.iter().copied().collect();
-        if state.has_import_session() {
-            let guard = state.lock_import_session();
-            if let Some(session) = guard.as_ref() {
-                all_ids.extend(session.chunk_ledger.chunk_ids_for_owners(&owners));
-            }
-        } else {
-            let load_path = vpath.clone();
-            match tauri::async_runtime::spawn_blocking(move || {
-                verthys_chunks::load_chunk_ledger(&load_path)
-            })
-            .await
-            {
-                Ok(Ok(ledger)) => {
-                    all_ids.extend(ledger.chunk_ids_for_owners(&owners));
-                    ledger_for_cleanup = Some(ledger);
-                }
-                Ok(Err(e)) => {
-                    log::warn!(
-                        "[verthys_delete_records] 块台账不可用，已取消删除以避免无主外置块: {}",
-                        e
-                    );
-                    return Ok(VerthysResponse::err(
-                        "delete_records",
-                        "块台账不可用，已取消删除以避免残留外置块；请重试",
-                    ));
-                }
-                Err(e) => {
-                    log::warn!(
-                        "[verthys_delete_records] 块台账加载任务异常，已取消删除: {}",
-                        e
-                    );
-                    return Ok(VerthysResponse::err(
-                        "delete_records",
-                        "块台账加载异常，已取消删除以避免残留外置块；请重试",
-                    ));
-                }
-            }
+    let Some(vpath) = state.verthys_session_path() else {
+        return Ok(VerthysResponse::err(
+            "delete_records",
+            "无法确定加密库路径，请先解锁",
+        ));
+    };
+
+    /* 存活 ID 是删除面的硬边界：meta 已被删除但台账仍有残留时，按存活
+     * 集合过滤可避免“任一 ID 不存在整批回滚”，同时保留其仍存活的块。 */
+    let live = match collect_live_record_ids(&app) {
+        Ok(live) => live,
+        Err(e) => {
+            log::warn!("[verthys_delete_records] 存活记录枚举失败: {}", e);
+            return Ok(VerthysResponse::err(
+                "delete_records",
+                "无法确认记录存活状态，已取消删除；请重试",
+            ));
         }
-        all_ids.sort_unstable();
-        all_ids.dedup();
+    };
+    let input_set: HashSet<u64> = input_ids.iter().copied().collect();
+
+    /* 第一权威：照片 meta 自带的派生记录引用（不依赖台账）。 */
+    let (photo_groups, failed_photo_ids) = match collect_photo_children(&state, &input_ids) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("[verthys_delete_records] 照片派生记录查询失败: {}", e);
+            return Ok(VerthysResponse::err(
+                "delete_records",
+                "照片派生记录查询失败，已取消删除；请重试",
+            ));
+        }
+    };
+    let mut all_ids = input_ids.clone();
+    for group in &photo_groups {
+        all_ids.extend(group.child_ids.iter().copied());
+    }
+    if !failed_photo_ids.is_empty() {
+        let fallback_ids: Vec<u64> = failed_photo_ids
+            .iter()
+            .copied()
+            .filter(|id| input_set.contains(id))
+            .collect();
+        all_ids.extend(collect_fallback_preview_ids(&state, &fallback_ids));
     }
 
-    /* 预览记录不进块台账：按 meta 名称索引定位后并入同一次删除事务。
-     * 查找失败只影响派生缓存，不阻断照片删除。 */
-    if !all_ids.is_empty() {
-        let req = serde_json::json!({"op": "photo_preview_ids", "ids": all_ids});
-        match state.send(&req.to_string()) {
-            Ok(raw) => match serde_json::from_str::<VerthysResponse>(&raw) {
-                Ok(resp) if resp.ok => all_ids.extend(resp.ids.unwrap_or_default()),
-                Ok(resp) => log::warn!(
-                    "[verthys_delete_records] 预览记录定位失败（继续删除）: {:?}",
-                    resp.error
-                ),
-                Err(e) => log::warn!(
-                    "[verthys_delete_records] 预览定位响应解析失败（继续删除）: {}",
-                    e
-                ),
-            },
-            Err(e) => log::warn!(
-                "[verthys_delete_records] 预览定位 worker 通信失败（继续删除）: {}",
-                e
-            ),
+    /* 第二权威：块台账（缺失/损坏时先从容器记录重建）。
+     * 重建可能遍历大量 meta 并解密，必须离开异步执行线程。 */
+    let ledger_app = app.clone();
+    let ledger_vpath = vpath.clone();
+    let (mut ledger, ledger_source, _rebuilt) = match tauri::async_runtime::spawn_blocking(move || {
+        load_or_rebuild_ledger(&ledger_app, &ledger_vpath)
+    })
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            log::warn!("[verthys_delete_records] 块台账不可用且重建失败: {}", e);
+            return Ok(VerthysResponse::err(
+                "delete_records",
+                "块归属台账不可用且重建失败，已取消删除以避免残留外置块；请重试",
+            ));
         }
-        all_ids.sort_unstable();
-        all_ids.dedup();
+        Err(e) => {
+            log::warn!("[verthys_delete_records] 台账重建任务异常: {}", e);
+            return Ok(VerthysResponse::err(
+                "delete_records",
+                "块归属台账加载异常，已取消删除；请重试",
+            ));
+        }
+    };
+    all_ids.extend(ledger.chunk_ids_for_owners(&input_set));
+    all_ids.retain(|id| live.contains(id));
+    all_ids.sort_unstable();
+    all_ids.dedup();
+
+    /* 无法解密的照片 meta 必须由台账证明其派生记录归属：台账为空时只删
+     * meta 会留下无主块。该检查不依赖“本次是否重建”，避免首次重建报错后
+     * 第二次重试绕过拦截。 */
+    let mut unproven: Vec<u64> = Vec::new();
+    for id in failed_photo_ids.iter().copied() {
+        if !input_set.contains(&id) || !live.contains(&id) {
+            continue;
+        }
+        let owners: HashSet<u64> = std::iter::once(id).collect();
+        if ledger.chunk_ids_for_owners(&owners).is_empty() {
+            unproven.push(id);
+        }
+    }
+    /* 台账含冻结条目说明容器内存在不可解密 meta：非照片输入（文件 meta）
+     * 同样必须有台账归属证明，否则只删 meta 会把块永久留在冻结区。 */
+    if ledger.has_unverifiable() {
+        let expanded: HashSet<u64> =
+            photo_groups.iter().map(|group| group.meta_id).collect();
+        for id in input_ids.iter().copied() {
+            if !live.contains(&id) || expanded.contains(&id) {
+                continue;
+            }
+            let owners: HashSet<u64> = std::iter::once(id).collect();
+            if ledger.chunk_ids_for_owners(&owners).is_empty() {
+                unproven.push(id);
+            }
+        }
+    }
+    if !unproven.is_empty() {
+        log::warn!(
+            "[verthys_delete_records] 元数据不可解密且台账无法证明归属: {:?}",
+            unproven
+        );
+        return Ok(VerthysResponse::err(
+            "delete_records",
+            "记录元数据不可解密且块归属无法证明，已拒绝删除；请先解锁对应模块或修复数据",
+        ));
+    }
+
+    if all_ids.is_empty() {
+        log::info!("[verthys_delete_records] 输入记录均已不存在，删除幂等完成");
+        return Ok(VerthysResponse::ok("delete_records"));
     }
 
     let timeout = delete_batch_timeout(all_ids.len());
@@ -452,28 +591,16 @@ pub async fn verthys_delete_records(
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
     if resp.ok {
         resp.processed_count = Some(all_ids.len() as u64);
-        /* 删除成功后收敛台账：移除已删除块条目，避免台账随删除无限增长。
-         * 落盘失败不改变删除结论（残留条目只影响后续 GC 判定面）。 */
-        if let Some(mut ledger) = ledger_for_cleanup {
-            if let Some(vpath) = state.verthys_session_path() {
-                let removed = ledger.remove_many(&all_ids);
-                if removed > 0 {
-                    match tauri::async_runtime::spawn_blocking(move || {
-                        verthys_chunks::save_chunk_ledger(&vpath, &ledger)
-                    })
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => log::warn!(
-                            "[verthys_delete_records] 块台账收敛落盘失败（删除已生效）: {}",
-                            e
-                        ),
-                        Err(e) => log::warn!(
-                            "[verthys_delete_records] 块台账收敛任务异常（删除已生效）: {}",
-                            e
-                        ),
-                    }
-                }
+        /* 删除成功后对账台账：移除已删条目，把失主块标为孤儿候选。
+         * 落盘失败只记日志，下一次删除/GC 会再次对账并收敛。 */
+        if matches!(ledger_source, super::ledger::LedgerSource::Disk) {
+            ledger.remove_many(&all_ids);
+            reconcile_and_save(&app, &vpath, &mut ledger);
+        } else {
+            /* 活跃导入会话：同步内存台账，避免会话结束时把已删块写回磁盘 */
+            let mut guard = state.lock_import_session();
+            if let Some(session) = guard.as_mut() {
+                session.chunk_ledger.remove_many(&all_ids);
             }
         }
     }

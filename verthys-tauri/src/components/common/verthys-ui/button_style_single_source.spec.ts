@@ -24,7 +24,7 @@ const PHOTO_BAR_KEYS = [
   "privacy-btn",
   "export-top-btn",
   "import-top-btn",
-  "del-top-btn",
+  "select-top-btn",
 ];
 
 /** 几何声明：按钮盒模型只允许来自全局单源，不得出现在组件本地样式块 */
@@ -152,9 +152,12 @@ describe("星野键族：赤势 / 中性色相单源", () => {
     expect(styleBlock).not.toContain("danger");
   });
 
-  it("拾光删除键走 destructive、取消键走 neutral，本地不声明键面肤色", () => {
+  it("拾光选择入口走主键，删除键走 destructive、取消键走 neutral，本地不声明键面肤色", () => {
+    const selectTags =
+      photoAlbum.match(/<ActionButton[^>]*class="select-top-btn"[^>]*>/g) ?? [];
+    expect(selectTags.length).toBe(1);
+    expect(selectTags[0]).toContain("primary");
     const keys: Array<[string, string]> = [
-      ["del-top-btn", "destructive"],
       ["select-delete-btn", "destructive"],
       ["select-cancel-btn", "neutral"],
     ];
@@ -234,13 +237,42 @@ describe("旧按钮族：全项目清除", () => {
 describe("回退锚点管理弹窗：按钮族装配", () => {
   const anchorDialog = read("../../management/anchors/AnchorManagerDialog.vue");
 
-  it("动作按钮全部使用星野键族色相，并统一紧凑规格", () => {
+  /**
+   * 已登记豁免：扫描覆盖行内的微缩动作键。
+   *
+   * 该键位于 22px 行高的覆盖列表中，属行内次要动作；沿用星野键族微缩规格
+   * （与卡片动作行同口径），避免 btn-compact 撑开行高、破坏列表密度。
+   * 除名单内的键外，弹窗动作仍必须统一 btn-compact。
+   */
+  const MICRO_ACTION_KEYS = ["anchor-root-remove"];
+
+  /** 取按钮开标签的 class 词元（无 class 属性返回空数组） */
+  const classesOf = (tag: string): string[] =>
+    tag.match(/class="([^"]*)"/)?.[1]?.split(/\s+/) ?? [];
+
+  it("动作按钮全部使用星野键族色相，主操作统一紧凑规格", () => {
     const tags = anchorDialog.match(/<button[^>]*>/g) ?? [];
     expect(tags.length).toBeGreaterThan(0);
     for (const tag of tags) {
       expect(tag).toMatch(/class="[^"]*btn-(primary|destructive|neutral)/);
-      expect(tag).toContain("btn-compact");
       expect(tag).not.toMatch(/kv-danger|kv-confirm|kv-cancel/);
+
+      const classes = classesOf(tag);
+      const microAllowed =
+        classes.includes("btn-mini") &&
+        MICRO_ACTION_KEYS.some((key) => classes.includes(key));
+      expect(
+        classes.includes("btn-compact") || microAllowed,
+        tag,
+      ).toBe(true);
+    }
+  });
+
+  it("微缩动作键豁免已登记且实际存在（名单失效时不留空转豁免）", () => {
+    const tags = anchorDialog.match(/<button[^>]*>/g) ?? [];
+    for (const key of MICRO_ACTION_KEYS) {
+      const occurrences = tags.filter((tag) => classesOf(tag).includes(key)).length;
+      expect(occurrences, key).toBe(1);
     }
   });
 });

@@ -1,7 +1,7 @@
 <!--
-  ImportProgressOverlay.vue — 模块导入进度悬浮覆盖层（全局复用）
+  ImportProgressOverlay.vue — 模块导入/导出进度悬浮覆盖层（全局复用）
 
-  用途：模块执行导入类阻塞任务时的统一进度呈现。
+  用途：模块执行导入、导出等阻塞任务时的统一进度呈现。
   语义：绝对定位悬浮于模块内容区中央，不挤占下方列表/网格布局；
        导入期间遮挡底层交互。
 
@@ -63,7 +63,7 @@
 
 <script setup lang="ts">
 /**
- * ImportProgressOverlay — 导入进度悬浮覆盖层（全局复用组件）
+ * ImportProgressOverlay — 导入/导出进度悬浮覆盖层（全局复用组件）
  *
  * 职责：仅为 QuantumProgressFlow 提供居中悬浮容器与遮罩，
  * 纯展示、单向数据流、零业务逻辑；动画仅走 opacity/transform。

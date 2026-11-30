@@ -23,6 +23,24 @@ impl Worker {
         }
     }
 
+    /// 存储压实：同密钥重建容器并原子替换。耗时随活数据量增长。
+    pub(crate) fn call_compact(&self) -> Result<(), u32> {
+        unsafe {
+            let lib = &self._lib;
+            let func: Symbol<VerthysCompactFn> =
+                match lib.get(b"Verthys_Compact") {
+                    Ok(f) => f,
+                    Err(_) => return Err(0xFFFFFFFFu32),
+                };
+            let rc = ffi_call(|| func(self.handle)).unwrap_or(0xFFFFFFFF);
+            if rc == VERTHYS_OK {
+                Ok(())
+            } else {
+                Err(rc)
+            }
+        }
+    }
+
     /* ----------------------------------------------------------------
      * 落盘自查（Verthys_VerifyPersist）
      *

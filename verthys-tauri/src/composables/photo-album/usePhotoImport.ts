@@ -72,10 +72,15 @@ export interface UsePhotoImportDeps {
   showError: (msg: string) => void;
   /** 显示非错误警告提示（可选；缺省回退 showError）。用于落盘结构自查告警 */
   showToast?: (msg: string) => void;
+  /** 导入成功后的新照片 metaId 回调（用于“最近”批次；不参与归类） */
+  onPhotosImported?: (metaIds: number[]) => void | Promise<void>;
 }
 
 export function usePhotoImport(deps: UsePhotoImportDeps) {
-  const { photos, isTauri, ensurePhotoKey, showError, showToast } = deps;
+  const {
+    photos, isTauri, ensurePhotoKey, showError, showToast,
+    onPhotosImported,
+  } = deps;
 
   /* ===== 导入状态（保持 ref 兼容） ===== */
   const importing = ref(false);
@@ -357,6 +362,22 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
 
           // 同步模块缓存：导入后立即更新缓存，防止切走再切回时 loadPhotos 用旧缓存覆盖
           setModuleCache("photos", toPhotoCacheEntries(photos.value));
+
+          /* 最近批次：只记录本次真正新增的照片，不参与归类。
+           * 回调失败不影响导入结果；分类层会给出可见告警。 */
+          if (onPhotosImported && result.imported.length > 0) {
+            const newMetaIds = result.imported
+              .map((item) => item.metaId)
+              .filter((id): id is number => typeof id === "number" && id > 0);
+            if (newMetaIds.length > 0) {
+              // 用微任务隔离：回调同步异常不得反向影响已完成的导入结果
+              void Promise.resolve()
+                .then(() => onPhotosImported(newMetaIds))
+                .catch((e) => {
+                  console.warn("[onImport] 最近批次回调失败", e);
+                });
+            }
+          }
         } catch (e) {
           console.error("[onImport] 原生导入异常", e);
           if (!disposed) showError("导入失败，请重试");

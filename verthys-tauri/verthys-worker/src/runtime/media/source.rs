@@ -10,7 +10,7 @@
  */
 
 use serde::Deserialize;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use crate::runtime::budget::PB_PHOTO_MAX_BYTES;
 use crate::runtime::module_keys;
@@ -102,6 +102,18 @@ impl PhotoMetaIn {
 ///
 /// 既有布局与索引瘦身布局使用不同的内容种类标签，任一解封成功即可；
 /// 两种标签都失败时返回既有布局的错误，保持调用方错误分类不变。
+pub(crate) fn read_meta_from_bytes(
+    worker: &Worker,
+    data: &[u8],
+) -> Result<PhotoMetaIn, String> {
+    let plain = match module_keys::open_photo_record(worker, "meta", data) {
+        Ok(plain) => plain,
+        Err(first) => module_keys::open_photo_record(worker, "slim_meta", data)
+            .map_err(|_| format!("解密照片索引失败: {:?}", first))?,
+    };
+    serde_json::from_slice(&plain).map_err(|e| format!("解析照片索引失败: {}", e))
+}
+
 pub(crate) fn read_meta(worker: &Worker, meta_id: u64) -> Result<PhotoMetaIn, String> {
     let (rtype, _name, data) = worker
         .call_get_record(meta_id)
@@ -109,12 +121,7 @@ pub(crate) fn read_meta(worker: &Worker, meta_id: u64) -> Result<PhotoMetaIn, St
     if rtype != 0x01 {
         return Err("目标记录不是照片索引".to_string());
     }
-    let plain = match module_keys::open_photo_record(worker, "meta", &data) {
-        Ok(plain) => plain,
-        Err(first) => module_keys::open_photo_record(worker, "slim_meta", &data)
-            .map_err(|_| format!("解密照片索引失败: {:?}", first))?,
-    };
-    serde_json::from_slice(&plain).map_err(|e| format!("解析照片索引失败: {}", e))
+    read_meta_from_bytes(worker, &data)
 }
 
 /// 解析索引瘦身布局的块集记录，补齐逐块记录 ID。
@@ -209,16 +216,17 @@ pub(crate) fn load_chunk_cipher(
     Ok(data)
 }
 
-/// 逐块解密全部明文；校验块序号/总数。
-///
-/// 返回的明文总字节仍由调用方核对 `meta.size` 与整图 BLAKE3。
-pub(crate) fn load_plain_chunks(
+/// 逐块解密并回调，不保留整图明文；供导出流式校验/加密使用。
+pub(crate) fn for_each_plain_chunk<F>(
     worker: &Worker,
     meta: &mut PhotoMetaIn,
-) -> Result<Vec<Zeroizing<Vec<u8>>>, String> {
+    mut visit: F,
+) -> Result<u64, String>
+where
+    F: FnMut(u32, &[u8]) -> Result<(), String>,
+{
     resolve_chunk_refs(worker, meta)?;
     let total = meta.chunk_total()?;
-    let mut chunks = Vec::with_capacity(total as usize);
     let mut total_bytes = 0u64;
     for seq in 0..total {
         let cipher = load_chunk_cipher(worker, meta, seq)?;
@@ -231,28 +239,9 @@ pub(crate) fn load_plain_chunks(
         if total_bytes > PB_PHOTO_MAX_BYTES {
             return Err("照片明文字节超出上限".to_string());
         }
-        chunks.push(plain);
+        visit(seq, &plain)?;
     }
-    Ok(chunks)
-}
-
-/// 校验块字节数与整图 BLAKE3；两者任一不符即拒绝。
-pub(crate) fn verify_plain(meta: &PhotoMetaIn, chunks: &[Zeroizing<Vec<u8>>]) -> Result<(), String> {
-    let total: u64 = chunks.iter().map(|c| c.len() as u64).sum();
-    if total != meta.size {
-        return Err(format!(
-            "照片明文字节与索引声明不一致: {} ≠ {}",
-            total, meta.size
-        ));
-    }
-    let mut hasher = blake3::Hasher::new();
-    for chunk in chunks {
-        hasher.update(chunk);
-    }
-    if hasher.finalize().to_hex().to_string() != meta.file_hash {
-        return Err("照片完整性校验失败".to_string());
-    }
-    Ok(())
+    Ok(total_bytes)
 }
 
 #[cfg(test)]

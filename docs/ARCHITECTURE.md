@@ -173,7 +173,7 @@ verthys-tauri/verthys-worker/
 |---|---|---|
 | L4 Vue | 选路径、进度、网格渲染、预览/原图展示、导出参数 | 不读照片字节、不做哈希/加密/解码、不持有密钥 |
 | L3a Tauri 主进程 | `photo_*` 命令编排、路径授权、导入会话、单写者/WAL/台账、原子写盘 | 不做照片解码、不做块/meta 加解密 |
-| L3b verthys-worker | 流式读盘、BLAKE3、缩略图/预览、块封装、记录读取与解密、VENC 打包/解析 | 不直接写用户目标文件、不决定 UI |
+| L3b verthys-worker | 流式读盘、BLAKE3、缩略图/预览、块封装、记录读取与解密、VENC 打包/解析（含加密分类清单帧） | 不直接写用户目标文件、不决定 UI |
 | L2 verthys.dll | 容器事务、块/记录 AEAD、名称/类型盲索引、扫描 | 文件调度与 UI |
 
 ### 8.2 命令面
@@ -189,7 +189,7 @@ verthys-tauri/verthys-worker/
 `importPipeline`、`photoWorkerPool`、`photo-crypto.worker`、`container-import.worker`、
 `photo-decrypt-bridge`、`chunk-refs`、照片 `module_crypto` 逐记录调用与运行时
 `photo.native*` 开关均已删除。浏览器开发模式保留独立回退：内存导入、
-`parse-crypto.worker` 的 VENC 预览、`lib/crypto.ts` 的 VENC 打包/解析与 Canvas PNG。
+`parse-crypto.worker` 的 VENC 预览与 `lib/crypto.ts` 的 VENC 打包/解析。
 
 ### 8.4 回滚边界
 

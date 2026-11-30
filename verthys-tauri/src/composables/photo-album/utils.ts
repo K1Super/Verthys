@@ -116,39 +116,6 @@ export const generateThumbnail = async (dataB64: string, mime: string): Promise<
   });
 };
 
-/**
- * 将图片字节转换为 PNG 格式（使用 Canvas 解码 → 重绘 → toBlob）
- * 支持所有浏览器原生支持的图片格式（JPEG/PNG/WebP/BMP/GIF 等）
- */
-export const convertToPngBytes = (bytes: Uint8Array, mime: string): Promise<Uint8Array> => {
-  return new Promise((resolve, reject) => {
-    const blob = new Blob([toArrayBuffer(bytes)], { type: mime || "image/png" });
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) { reject(new Error("Canvas 2D context 不可用")); return; }
-      ctx.drawImage(img, 0, 0);
-      canvas.toBlob((pngBlob) => {
-        if (!pngBlob) { reject(new Error("PNG 转换失败")); return; }
-        const reader = new FileReader();
-        reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-        reader.onerror = () => reject(new Error("PNG 读取失败"));
-        reader.readAsArrayBuffer(pngBlob);
-      }, "image/png");
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("图片解码失败"));
-    };
-    img.src = url;
-  });
-};
-
 /** 浏览器模式：隐藏文件输入打开文件选择对话框 */
 export const openBrowserFileDialog = (): Promise<File[]> => {
   return new Promise((resolve) => {

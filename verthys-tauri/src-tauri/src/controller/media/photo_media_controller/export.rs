@@ -1,57 +1,43 @@
 /*
  * 原生导出流水线
  *
- * 职责边界：导出命令入口、扫描与导出阶段、流式原子写盘、失败隔离与取消。
- * worker 产出字节，宿主只负责命名、去重与落盘；导出结果逐文件汇报。
+ * 职责边界：导出命令入口、运行编排、失败隔离、取消与结果汇总。
+ * 暂存目标生命周期见 export_target；命名规则见 export_naming；
+ * 进度载荷见 export_progress。worker 按一次性写授权直接写入暂存，
+ * 宿主只负责命名、创建暂存、校验总长并原子替换目标。
  */
 
-use crate::controller::files::file_controller::{
-    audit_export_event, stream_abort_blocking, stream_append_blocking, stream_create_blocking,
-    stream_finalize_blocking,
-};
+use crate::controller::files::file_controller::audit_export_event;
 use crate::controller::vault::verthys_controller::require_unlocked;
-use crate::state::file_streams::FileStreamState;
 use crate::state::AppState;
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::State;
 
+use super::export_naming::export_file_name;
+use super::export_progress::{
+    emit_export_progress, ExportCounts, PhotoExportProgress, EXPORT_PHASE_CANCELLED,
+    EXPORT_PHASE_EXPORTING, EXPORT_PHASE_FINISHING, EXPORT_PHASE_SCANNING,
+};
+use super::export_target::{
+    abort_export_temp, authorize_export_target_async, cleanup_stale_export_temps,
+    create_export_temp_async, submit_export_target, ActiveExportFile, ExportFileId, ExportTemp,
+};
 use super::*;
+
 /* ------------------------------------------------------------------ *
  * Phase 3：原生导出                                                   *
  * ------------------------------------------------------------------ */
 
 const EXPORT_BEGIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// 单次 next 可能读取并解密整张照片（100MiB 上限）
+/// 单次 next 可能读取、校验并写入整张照片（100MiB 上限）
 const EXPORT_NEXT_TIMEOUT: Duration = Duration::from_secs(300);
 const EXPORT_END_TIMEOUT: Duration = Duration::from_secs(15);
-/// 导出文件名 UTF-8 字节上限（含扩展名，与前端 MAX_EXPORT_FILENAME_BYTES 一致）
-const MAX_EXPORT_FILENAME_BYTES: usize = 200;
-
-const EXPORT_PHASE_SCANNING: &str = "scanning";
-const EXPORT_PHASE_EXPORTING: &str = "exporting";
-const EXPORT_PHASE_FINISHING: &str = "finishing";
-const EXPORT_PHASE_DONE: &str = "done";
-const EXPORT_PHASE_CANCELLED: &str = "cancelled";
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PhotoExportProgress {
-    pub total_files: u64,
-    pub done_files: u64,
-    pub failed: u64,
-    pub exported: u64,
-    pub current_name: String,
-    pub percent: u8,
-    pub elapsed_ms: u64,
-    pub phase: String,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,230 +62,33 @@ pub struct PhotoExportResult {
     pub error_code: Option<String>,
 }
 
-struct ActiveExportFile {
-    entry: Arc<Mutex<FileStreamState>>,
-    file_index: u32,
-    target: String,
-    name: String,
-}
-
-async fn stream_create_async(target: PathBuf) -> Result<(String, Arc<Mutex<FileStreamState>>), String> {
-    let target = target.to_string_lossy().to_string();
-    match tokio::time::timeout(
-        Duration::from_secs(120),
-        tauri::async_runtime::spawn_blocking(move || stream_create_blocking(&target)),
-    )
-    .await
-    {
-        Ok(Ok(result)) => result,
-        Ok(Err(e)) => Err(format!("写入会话任务异常: {}", e)),
-        Err(_) => Err("创建写入会话超时".to_string()),
-    }
-}
-
-async fn stream_append_async(
-    entry: Arc<Mutex<FileStreamState>>,
-    data: Vec<u8>,
-) -> Result<(), String> {
-    match tokio::time::timeout(
-        Duration::from_secs(60),
-        tauri::async_runtime::spawn_blocking(move || stream_append_blocking(&entry, &data)),
-    )
-    .await
-    {
-        Ok(Ok(result)) => result,
-        Ok(Err(e)) => Err(format!("写入任务异常: {}", e)),
-        Err(_) => Err("写入数据超时".to_string()),
-    }
-}
-
-async fn stream_finalize_async(entry: Arc<Mutex<FileStreamState>>) -> Result<u64, String> {
-    /* 超时只放弃等待；取消标志确保阻塞任务不会在返回失败后继续 rename。 */
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_for_task = cancel.clone();
-    match tokio::time::timeout(
-        Duration::from_secs(120),
-        tauri::async_runtime::spawn_blocking(move || {
-            stream_finalize_blocking(entry, Some(cancel_for_task.as_ref()))
-        }),
-    )
-    .await
-    {
-        Ok(Ok(result)) => result,
-        Ok(Err(e)) => Err(format!("落盘任务异常: {}", e)),
-        Err(_) => {
-            cancel.store(true, Ordering::SeqCst);
-            Err("落盘结果未确认，请核对导出文件".to_string())
-        }
-    }
-}
-
-async fn stream_abort_async(entry: Arc<Mutex<FileStreamState>>) {
-    let _ = tokio::time::timeout(
-        Duration::from_secs(60),
-        tauri::async_runtime::spawn_blocking(move || stream_abort_blocking(entry)),
-    )
-    .await;
-}
-
-#[derive(Clone, Copy)]
-struct ExportCounts {
-    total: u64,
-    done: u64,
-    failed: u64,
-    exported: u64,
-}
-
-fn emit_export_progress(
-    channel: &Channel<PhotoExportProgress>,
-    counts: ExportCounts,
-    current_name: &str,
-    phase: &str,
-    started: Instant,
-) {
-    let ExportCounts {
+fn early_failure(total: u64, started: Instant, error: String) -> PhotoExportResult {
+    PhotoExportResult {
+        ok: false,
+        exported: 0,
+        failed: Vec::new(),
         total,
-        done,
-        failed,
-        exported,
-    } = counts;
-    let percent = if matches!(phase, EXPORT_PHASE_FINISHING | EXPORT_PHASE_DONE) {
-        100
-    } else {
-        done
-            .saturating_mul(100)
-            .checked_div(total)
-            .map_or(0, |value| value.min(99) as u8)
-    };
-    let _ = channel.send(PhotoExportProgress {
-        total_files: total,
-        done_files: done,
-        failed,
-        exported,
-        current_name: current_name.to_string(),
-        percent,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        phase: phase.to_string(),
-    });
-}
-
-/// 文件名净化：与前端 `sanitizeFileName` 同规则。
-fn sanitize_file_name(name: &str, max_utf8_bytes: usize) -> String {
-    let mut cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    cleaned = cleaned
-        .trim_matches(|c: char| c.is_whitespace() || c == '.')
-        .trim()
-        .to_string();
-    if cleaned.is_empty() {
-        return "photo".to_string();
-    }
-    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_lowercase();
-    if matches!(
-        stem.as_str(),
-        "con" | "prn" | "aux" | "nul" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6"
-            | "com7" | "com8" | "com9" | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6"
-            | "lpt7" | "lpt8" | "lpt9"
-    ) {
-        cleaned = format!("_{}", cleaned);
-    }
-    if cleaned.len() <= max_utf8_bytes {
-        return cleaned;
-    }
-    let mut out = String::new();
-    for ch in cleaned.chars() {
-        let mut candidate = out.clone();
-        candidate.push(ch);
-        if candidate.len() > max_utf8_bytes {
-            break;
-        }
-        out = candidate;
-    }
-    if out.is_empty() {
-        "photo".to_string()
-    } else {
-        out
+        cancelled: false,
+        error: Some(error),
+        error_code: None,
     }
 }
 
-/// 批次内大小写不敏感唯一化；与前端 `uniqueFileName` 同规则。
-fn unique_file_name(base: &str, used: &mut HashSet<String>) -> String {
-    let (stem, ext) = match base.rfind('.') {
-        Some(idx) if idx > 0 => (&base[..idx], &base[idx..]),
-        _ => (base, ""),
-    };
-    let mut candidate = base.to_string();
-    let mut n = 0u32;
-    while used.contains(&candidate.to_lowercase()) {
-        n += 1;
-        candidate = format!("{}_{}{}", stem, n, ext);
-    }
-    used.insert(candidate.to_lowercase());
-    candidate
-}
-
-fn mime_extension(mime: &str) -> &'static str {
-    match mime {
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        "image/bmp" => "bmp",
-        "image/apng" => "apng",
-        _ => "bin",
-    }
-}
-
-fn strip_image_extension(name: &str) -> &str {
-    let lower = name.to_ascii_lowercase();
-    for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".apng"] {
-        if lower.ends_with(ext) {
-            return &name[..name.len() - ext.len()];
-        }
-    }
-    name
-}
-
-fn export_file_name(
-    format: &str,
-    raw_name: &str,
-    mime: &str,
-    index: u32,
-    used: &mut HashSet<String>,
-) -> String {
-    match format {
-        "png" => {
-            let stem = strip_image_extension(raw_name);
-            let cleaned = sanitize_file_name(stem, MAX_EXPORT_FILENAME_BYTES - 4);
-            let stem = if cleaned == "photo" {
-                format!("photo_{}", index)
-            } else {
-                cleaned
-            };
-            unique_file_name(&format!("{}.png", stem), used)
-        }
-        "venc-multiple" => {
-            let cleaned = sanitize_file_name(raw_name, MAX_EXPORT_FILENAME_BYTES - 5);
-            unique_file_name(&format!("{}.venc", cleaned), used)
-        }
-        _ => {
-            if Path::new(raw_name).extension().is_some() {
-                let cleaned = sanitize_file_name(raw_name, MAX_EXPORT_FILENAME_BYTES);
-                unique_file_name(&cleaned, used)
-            } else {
-                let ext = mime_extension(mime);
-                let budget = MAX_EXPORT_FILENAME_BYTES.saturating_sub(ext.len() + 1);
-                let cleaned = sanitize_file_name(raw_name, budget);
-                unique_file_name(&format!("{}.{}", cleaned, ext), used)
-            }
+fn rollback_single(
+    exported: &mut u64,
+    single_ok_photos: &mut Vec<(u32, String)>,
+    failed_indices: &mut HashSet<u32>,
+    failures: &mut Vec<PhotoExportFailure>,
+) {
+    *exported = 0;
+    for (index, name) in single_ok_photos.drain(..) {
+        if failed_indices.insert(index) {
+            failures.push(PhotoExportFailure {
+                index,
+                name,
+                reason: "write-failed".to_string(),
+            });
         }
     }
 }
@@ -312,6 +101,7 @@ pub async fn photo_export_start(
     format: String,
     dest: String,
     token: Option<String>,
+    catalog: Option<super::catalog::CatalogInput>,
     on_progress: Channel<PhotoExportProgress>,
 ) -> Result<PhotoExportResult, String> {
     let started = Instant::now();
@@ -330,7 +120,7 @@ pub async fn photo_export_start(
     }
     if !matches!(
         format.as_str(),
-        "original" | "venc-single" | "venc-multiple" | "png"
+        "original" | "venc-single" | "venc-multiple"
     ) {
         return Ok(PhotoExportResult {
             ok: false,
@@ -344,6 +134,21 @@ pub async fn photo_export_start(
         });
     }
     let needs_token = matches!(format.as_str(), "venc-single" | "venc-multiple");
+    let catalog = match super::catalog::validate_for_export(catalog, &ids, &format) {
+        Ok(catalog) => catalog,
+        Err(message) => {
+            return Ok(PhotoExportResult {
+                ok: false,
+                exported: 0,
+                failed: Vec::new(),
+                total,
+                elapsed_ms: 0,
+                cancelled: false,
+                error: Some(message),
+                error_code: None,
+            })
+        }
+    };
     let token = token.unwrap_or_default().trim().to_string();
     if needs_token && token.len() < 8 {
         return Ok(PhotoExportResult {
@@ -400,7 +205,7 @@ pub async fn photo_export_start(
     };
 
     let result = run_export(
-        &app, &job_id, cancel, ids, format, dest, token, on_progress, started,
+        &app, &job_id, cancel, ids, format, dest, token, catalog, on_progress, started,
     )
     .await;
     state.finish_data_plane_job(&job_id);
@@ -416,6 +221,7 @@ async fn run_export(
     format: String,
     dest: String,
     token: String,
+    catalog: Option<super::catalog::CatalogInput>,
     channel: Channel<PhotoExportProgress>,
     started: Instant,
 ) -> PhotoExportResult {
@@ -435,11 +241,12 @@ async fn run_export(
     };
     let mut used_names: HashSet<String> = HashSet::new();
     let mut active: Option<ActiveExportFile> = None;
-    let mut discarding_file = false;
     // venc-single 只有一个目标文件：任一写盘失败都必须回滚整批成功计数
+    let mut single_temp: Option<ExportTemp> = None;
+    let mut single_begin_target: Option<(String, ExportFileId)> = None;
     let mut single_write_failed = false;
     let mut single_ok_photos: Vec<(u32, String)> = Vec::new();
-    // 只有 finalize 成功（目标文件已原子替换）才允许保留成功计数
+    // 只有 finish 成功（目标文件已原子替换）才允许保留成功计数
     let mut single_finalized = false;
 
     emit_export_progress(
@@ -455,60 +262,98 @@ async fn run_export(
         started,
     );
 
-    let begin_reply = match send_worker(
-        app,
-        serde_json::json!({
-            "op": "photo_export_job_begin",
-            "job_id": job_id,
-            "ids": ids,
-            "format": format,
-            "token": token,
-        }),
-        EXPORT_BEGIN_TIMEOUT,
-    )
-    .await
-    {
+    /* 暂存残留清理每个 job 每目录执行一次：多文件导出不得逐文件全目录枚举。 */
+    let cleanup_dir = if single {
+        Path::new(&dest).parent().map(|parent| parent.to_path_buf())
+    } else {
+        dest_dir.clone()
+    };
+    if let Some(dir) = cleanup_dir {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            cleanup_stale_export_temps(&dir);
+        })
+        .await;
+    }
+
+    /* venc-single：目标在 begin 前创建并授权，worker 在 begin 时写入容器前缀。 */
+    if single {
+        match create_export_temp_async(dest.clone(), job_id.to_string(), 0).await {
+            Ok(temp) => {
+                let temp_path = temp.temp_path().to_string_lossy().to_string();
+                if let Err(e) = authorize_export_target_async(app, &temp_path).await {
+                    audit_export_event(app, &dest, false, None, Some(e.clone()));
+                    abort_export_temp(temp);
+                    return early_failure(total, started, format!("导出目标授权失败: {}", e));
+                }
+                single_begin_target = Some((temp_path, temp.file_id()));
+                single_temp = Some(temp);
+            }
+            Err(e) => {
+                audit_export_event(app, &dest, false, None, Some(e.clone()));
+                return early_failure(total, started, format!("创建导出目标失败: {}", e));
+            }
+        }
+    }
+
+    let mut begin_payload = serde_json::json!({
+        "op": "photo_export_job_begin",
+        "job_id": job_id,
+        "ids": ids,
+        "format": format,
+        "token": token,
+        "catalog": catalog,
+    });
+    if let Some((path, file_id)) = single_begin_target.as_ref() {
+        let file_id = match serde_json::to_value(file_id) {
+            Ok(value) => value,
+            Err(e) => {
+                if let Some(temp) = single_temp.take() {
+                    abort_export_temp(temp);
+                }
+                return early_failure(
+                    total,
+                    started,
+                    format!("导出目标身份序列化失败: {}", e),
+                );
+            }
+        };
+        begin_payload["target_path"] = serde_json::Value::String(path.clone());
+        begin_payload["target_file_id"] = file_id;
+        begin_payload["target_file_index"] = serde_json::json!(0);
+    }
+
+    let begin_reply = match send_worker(app, begin_payload, EXPORT_BEGIN_TIMEOUT).await {
         Ok(raw) => match parse_reply("photo_export_job_begin", &raw) {
             Ok(reply) => reply,
             Err(e) => {
-                return PhotoExportResult {
-                    ok: false,
-                    exported: 0,
-                    failed: failures,
-                    total,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    cancelled: false,
-                    error: Some(e),
-                    error_code: None,
+                if let Some(temp) = single_temp.take() {
+                    abort_export_temp(temp);
                 }
+                audit_export_event(app, &dest, false, None, Some(e.clone()));
+                let _ = end_export_job(app, job_id).await;
+                return early_failure(total, started, e);
             }
         },
         Err(e) => {
-            return PhotoExportResult {
-                ok: false,
-                exported: 0,
-                failed: failures,
-                total,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                cancelled: false,
-                error: Some(e),
-                error_code: None,
+            if let Some(temp) = single_temp.take() {
+                abort_export_temp(temp);
             }
+            audit_export_event(app, &dest, false, None, Some(e.clone()));
+            let _ = end_export_job(app, job_id).await;
+            return early_failure(total, started, e);
         }
     };
     if !begin_reply.ok {
-        let result = PhotoExportResult {
-            ok: false,
-            exported: 0,
-            failed: failures,
-            total,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            cancelled: false,
-            error: begin_reply.error.clone(),
-            error_code: None,
-        };
+        let message = begin_reply
+            .error
+            .clone()
+            .unwrap_or_else(|| "导出任务建立失败".to_string());
+        if let Some(temp) = single_temp.take() {
+            abort_export_temp(temp);
+        }
+        audit_export_event(app, &dest, false, None, Some(message.clone()));
         let _ = end_export_job(app, job_id).await;
-        return result;
+        return early_failure(total, started, message);
     }
 
     loop {
@@ -548,141 +393,215 @@ async fn run_export(
 
         match event.status.as_str() {
             "file_begin" => {
+                if single {
+                    continue;
+                }
+                if active.is_some() {
+                    session_error = Some("导出事件顺序非法".to_string());
+                    break;
+                }
                 let index = event.file_index.unwrap_or(0);
                 let raw_name = event.file_name.unwrap_or_default();
                 let mime = event.mime.unwrap_or_default();
-                let target = if single {
-                    PathBuf::from(&dest)
-                } else {
-                    let dir = dest_dir.as_ref().expect("非单文件模式必须有目录");
-                    let file_name = export_file_name(&format, &raw_name, &mime, index, &mut used_names);
-                    dir.join(file_name)
-                };
+                let dir = dest_dir.as_ref().expect("非单文件模式必须有目录");
+                let file_name = export_file_name(&format, &raw_name, &mime, &mut used_names);
+                let target = dir.join(file_name);
                 let target_text = target.to_string_lossy().to_string();
-                match stream_create_async(target).await {
-                    Ok((_stream_id, entry)) => {
-                        audit_export_event(app, &target_text, true, None, None);
+                match create_export_temp_async(target_text.clone(), job_id.to_string(), index)
+                    .await
+                {
+                    Ok(temp) => {
+                        let temp_path = temp.temp_path().to_string_lossy().to_string();
+                        let file_id = temp.file_id();
+                        if let Err(e) = authorize_export_target_async(app, &temp_path).await {
+                            log::warn!("[photo_export] 导出目标授权失败: {}", e);
+                            audit_export_event(
+                                app,
+                                &target_text,
+                                false,
+                                None,
+                                Some(e.clone()),
+                            );
+                            abort_export_temp(temp);
+                            session_error = Some(format!("导出目标授权失败: {}", e));
+                            break;
+                        }
+                        if let Err(e) =
+                            submit_export_target(app, job_id, index, Some((&temp_path, file_id)))
+                                .await
+                        {
+                            log::warn!("[photo_export] 导出目标提交失败: {}", e);
+                            audit_export_event(
+                                app,
+                                &target_text,
+                                false,
+                                None,
+                                Some(e.clone()),
+                            );
+                            abort_export_temp(temp);
+                            session_error = Some(e);
+                            break;
+                        }
                         active = Some(ActiveExportFile {
-                            entry,
+                            temp,
                             file_index: index,
                             target: target_text,
-                            name: raw_name.clone(),
+                            name: raw_name,
                         });
-                        discarding_file = false;
                     }
                     Err(e) => {
                         log::warn!("[photo_export] 创建目标文件失败: {}", e);
                         audit_export_event(app, &target_text, false, None, Some(e.clone()));
-                        if single {
-                            single_write_failed = true;
-                            session_error = Some(format!("创建目标文件失败: {}", e));
-                        } else if failed_indices.insert(index) {
-                            failures.push(PhotoExportFailure {
-                                index,
-                                name: raw_name,
-                                reason: "write-failed".to_string(),
-                            });
+                        if let Err(send_err) =
+                            submit_export_target(app, job_id, index, None).await
+                        {
+                            log::warn!("[photo_export] 跳过目标提交失败: {}", send_err);
+                            session_error = Some(send_err);
+                            break;
                         }
-                        discarding_file = true;
-                    }
-                }
-            }
-            "segment" => {
-                if discarding_file {
-                    continue;
-                }
-                let Some(active_file) = active.as_ref() else {
-                    continue;
-                };
-                let Some(data_b64) = event.data_b64 else {
-                    session_error = Some("导出段缺少数据".to_string());
-                    break;
-                };
-                let data = match BASE64.decode(data_b64.as_bytes()) {
-                    Ok(data) => data,
-                    Err(_) => {
-                        session_error = Some("导出段编码非法".to_string());
-                        break;
-                    }
-                };
-                if let Err(e) =
-                    stream_append_async(Arc::clone(&active_file.entry), data).await
-                {
-                    log::warn!("[photo_export] 写入目标文件失败: {}", e);
-                    let index = active_file.file_index;
-                    let name = active_file.name.clone();
-                    if let Some(file) = active.take() {
-                        audit_export_event(app, &file.target, false, None, Some(e.clone()));
-                        stream_abort_async(file.entry).await;
-                    }
-                    discarding_file = true;
-                    if single {
-                        single_write_failed = true;
-                        session_error = Some(format!("写入目标文件失败: {}", e));
-                        exported = 0;
-                        for (idx, name) in single_ok_photos.drain(..) {
-                            if failed_indices.insert(idx) {
-                                failures.push(PhotoExportFailure {
-                                    index: idx,
-                                    name,
-                                    reason: "write-failed".to_string(),
-                                });
-                            }
-                        }
-                    } else if failed_indices.insert(index) {
-                        failures.push(PhotoExportFailure {
-                            index,
-                            name,
-                            reason: "write-failed".to_string(),
-                        });
                     }
                 }
             }
             "file_end" => {
-                if discarding_file {
-                    discarding_file = false;
+                if single {
+                    let Some(temp) = single_temp.take() else {
+                        session_error = Some("导出事件顺序非法".to_string());
+                        break;
+                    };
+                    let file_ok = event.file_ok.unwrap_or(false);
+                    if file_ok {
+                        let Some(expected_total) = event.total_bytes else {
+                            audit_export_event(
+                                app,
+                                &dest,
+                                false,
+                                None,
+                                Some("导出结果缺少总长".to_string()),
+                            );
+                            abort_export_temp(temp);
+                            single_write_failed = true;
+                            session_error = Some("导出结果缺少总长".to_string());
+                            rollback_single(
+                                &mut exported,
+                                &mut single_ok_photos,
+                                &mut failed_indices,
+                                &mut failures,
+                            );
+                            continue;
+                        };
+                        match temp.finish(expected_total) {
+                            Ok(size) => {
+                                audit_export_event(app, &dest, true, Some(size), None);
+                                single_finalized = true;
+                            }
+                            Err(e) => {
+                                log::warn!("[photo_export] 落盘失败: {}", e);
+                                audit_export_event(
+                                    app,
+                                    &dest,
+                                    false,
+                                    None,
+                                    Some(e.clone()),
+                                );
+                                single_write_failed = true;
+                                session_error = Some(e);
+                                rollback_single(
+                                    &mut exported,
+                                    &mut single_ok_photos,
+                                    &mut failed_indices,
+                                    &mut failures,
+                                );
+                            }
+                        }
+                    } else {
+                        audit_export_event(
+                            app,
+                            &dest,
+                            false,
+                            None,
+                            Some("file_ok=false".to_string()),
+                        );
+                        abort_export_temp(temp);
+                        single_write_failed = true;
+                        session_error = Some("导出文件写入失败".to_string());
+                        rollback_single(
+                            &mut exported,
+                            &mut single_ok_photos,
+                            &mut failed_indices,
+                            &mut failures,
+                        );
+                    }
                     continue;
                 }
                 let Some(file) = active.take() else {
-                    continue;
+                    session_error = Some("导出事件顺序非法".to_string());
+                    break;
                 };
                 let file_ok = event.file_ok.unwrap_or(false);
                 if file_ok {
-                    match stream_finalize_async(file.entry).await {
+                    let Some(expected_total) = event.total_bytes else {
+                        audit_export_event(
+                            app,
+                            &file.target,
+                            false,
+                            None,
+                            Some("导出结果缺少总长".to_string()),
+                        );
+                        abort_export_temp(file.temp);
+                        if failed_indices.insert(file.file_index) {
+                            failures.push(PhotoExportFailure {
+                                index: file.file_index,
+                                name: file.name,
+                                reason: "write-failed".to_string(),
+                            });
+                        }
+                        continue;
+                    };
+                    match file.temp.finish(expected_total) {
                         Ok(size) => {
                             audit_export_event(app, &file.target, true, Some(size), None);
-                            if single {
-                                single_finalized = true;
+                            /* 文件已原子替换：以 rename 成功作为导出成功口径，
+                             * 不依赖后续 photo 事件的到达时机（取消窗口）。 */
+                            if !failed_indices.contains(&file.file_index) {
+                                exported += 1;
                             }
                         }
                         Err(e) => {
                             log::warn!("[photo_export] 落盘失败: {}", e);
-                            audit_export_event(app, &file.target, false, None, Some(e.clone()));
-                            if single {
-                                single_write_failed = true;
-                                session_error = Some(e);
-                                exported = 0;
-                                for (idx, name) in single_ok_photos.drain(..) {
-                                    if failed_indices.insert(idx) {
-                                        failures.push(PhotoExportFailure {
-                                            index: idx,
-                                            name,
-                                            reason: "write-failed".to_string(),
-                                        });
-                                    }
-                                }
-                            } else if failed_indices.insert(file.file_index) {
+                            audit_export_event(
+                                app,
+                                &file.target,
+                                false,
+                                None,
+                                Some(e.clone()),
+                            );
+                            if failed_indices.insert(file.file_index) {
                                 failures.push(PhotoExportFailure {
                                     index: file.file_index,
-                                    name: file.name.clone(),
+                                    name: file.name,
                                     reason: "write-failed".to_string(),
                                 });
                             }
                         }
                     }
                 } else {
-                    audit_export_event(app, &file.target, false, None, Some("file_ok=false".to_string()));
-                    stream_abort_async(file.entry).await;
+                    audit_export_event(
+                        app,
+                        &file.target,
+                        false,
+                        None,
+                        Some("file_ok=false".to_string()),
+                    );
+                    abort_export_temp(file.temp);
+                    if failed_indices.insert(file.file_index) {
+                        failures.push(PhotoExportFailure {
+                            index: file.file_index,
+                            name: file.name,
+                            reason: event
+                                .reason
+                                .unwrap_or_else(|| "write-failed".to_string()),
+                        });
+                    }
                 }
             }
             "photo" => {
@@ -703,9 +622,9 @@ async fn run_export(
                                 exported += 1;
                                 single_ok_photos.push((index, name.clone()));
                             }
-                        } else if !failed_indices.contains(&index) {
-                            exported += 1;
                         }
+                        /* 多文件/原图的成功计数已在 file_end rename 成功时完成；
+                         * photo ok 只推进进度，防止重复计数或未落盘却计为成功。 */
                     }
                     Some("failed") if failed_indices.insert(index) => {
                         failures.push(PhotoExportFailure {
@@ -742,25 +661,37 @@ async fn run_export(
         }
     }
 
+    /* 先结束 worker job 释放暂存句柄，再清理宿主暂存：
+     * 句柄仍打开时 deny-delete 共享会让删除失败。 */
+    let _ = end_export_job(app, job_id).await;
     if let Some(file) = active.take() {
         audit_export_event(app, &file.target, false, None, Some("导出中止".to_string()));
-        stream_abort_async(file.entry).await;
+        abort_export_temp(file.temp);
+    }
+    if let Some(temp) = single_temp.take() {
+        audit_export_event(app, &dest, false, None, Some("导出中止".to_string()));
+        abort_export_temp(temp);
     }
     /* 单文件容器未 finalize（取消/会话错误）时目标文件不存在：
      * 不得保留 exported 计数，已通过的照片按 write-failed 记账。 */
     if single && !single_finalized {
-        exported = 0;
-        for (index, name) in single_ok_photos.drain(..) {
-            if failed_indices.insert(index) {
-                failures.push(PhotoExportFailure {
-                    index,
-                    name,
-                    reason: "write-failed".to_string(),
-                });
-            }
+        rollback_single(
+            &mut exported,
+            &mut single_ok_photos,
+            &mut failed_indices,
+            &mut failures,
+        );
+    }
+
+    /* 成功收尾必须覆盖全部选中照片：done 统计 worker 事件，exported 只统计
+     * 已原子替换的文件/已计入单文件容器的照片。任一不一致即拒绝假成功。 */
+    if !cancelled && session_error.is_none() {
+        if done != total {
+            session_error = Some("导出结果数量不一致".to_string());
+        } else if exported + failures.len() as u64 != total {
+            session_error = Some("导出结果计数不一致".to_string());
         }
     }
-    let _ = end_export_job(app, job_id).await;
 
     emit_export_progress(
         &channel,
@@ -824,65 +755,4 @@ pub async fn photo_export_cancel(
         .await;
     });
     Ok(())
-}
-
-#[cfg(test)]
-mod phase3_tests {
-    use super::*;
-
-    #[test]
-    fn sanitize_matches_frontend_rules() {
-        assert_eq!(sanitize_file_name("a/b:c?.jpg", 200), "a b c .jpg");
-        assert_eq!(sanitize_file_name("  ...jpg...  ", 200), "jpg");
-        assert_eq!(sanitize_file_name("", 200), "photo");
-        assert_eq!(sanitize_file_name("CON.venc", 200), "_CON.venc");
-        assert_eq!(sanitize_file_name("con", 200), "_con");
-        assert_eq!(sanitize_file_name("console.txt", 200), "console.txt");
-
-        let long = format!("{}.jpg", "a".repeat(300));
-        let cleaned = sanitize_file_name(&long, 200);
-        assert_eq!(cleaned.len(), 200, "必须按 UTF-8 字节截断");
-        assert!(cleaned.chars().all(|c| c == 'a'));
-
-        // 多字节字符不得被截断成半个码点
-        let cjk = "照".repeat(100);
-        let cleaned = sanitize_file_name(&cjk, 199);
-        assert!(cleaned.len() <= 199);
-        assert!(cleaned.is_char_boundary(cleaned.len()));
-    }
-
-    #[test]
-    fn unique_names_are_case_insensitive_and_keep_extension() {
-        let mut used = HashSet::new();
-        assert_eq!(unique_file_name("A.jpg", &mut used), "A.jpg");
-        assert_eq!(unique_file_name("a.jpg", &mut used), "a_1.jpg");
-        assert_eq!(unique_file_name("a.jpg", &mut used), "a_2.jpg");
-        assert_eq!(unique_file_name("noext", &mut used), "noext");
-        assert_eq!(unique_file_name("noext", &mut used), "noext_1");
-    }
-
-    #[test]
-    fn export_file_names_follow_format_rules() {
-        let mut used = HashSet::new();
-        assert_eq!(
-            export_file_name("png", "a/b.JPG", "image/jpeg", 7, &mut used),
-            "a b.png"
-        );
-        assert_eq!(
-            export_file_name("png", "a/b.JPG", "image/jpeg", 8, &mut used),
-            "a b_1.png"
-        );
-        assert_eq!(
-            export_file_name("venc-multiple", "x.jpg", "image/jpeg", 0, &mut used),
-            "x.jpg.venc"
-        );
-        assert_eq!(
-            export_file_name("original", "noext", "image/jpeg", 0, &mut used),
-            "noext.jpg"
-        );
-        let long = "a".repeat(300);
-        let file = export_file_name("original", &long, "image/jpeg", 0, &mut used);
-        assert!(file.len() <= MAX_EXPORT_FILENAME_BYTES);
-        assert!(file.ends_with(".jpg"));
-    }
 }

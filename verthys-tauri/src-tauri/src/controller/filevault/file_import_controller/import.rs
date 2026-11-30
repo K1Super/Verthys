@@ -58,7 +58,7 @@ pub(super) async fn run_import(
     );
 
     // 建立导入会话；用户已确认接管时结束上一会话（保留其断点），再重试
-    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
         Ok(resp) => resp,
         Err(e) => {
             return failure_result(totals.total, started, e, None);
@@ -69,7 +69,7 @@ pub(super) async fn run_import(
         && allow_session_takeover
     {
         let _ = verthys_import_end(app.clone(), app.state::<AppState>(), false).await;
-        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
             Ok(resp) => resp,
             Err(e) => return failure_result(totals.total, started, e, None),
         };
@@ -79,7 +79,7 @@ pub(super) async fn run_import(
                 app.state::<AppState>(),
             )
             .await;
-            begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+            begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
                 Ok(resp) => resp,
                 Err(e) => return failure_result(totals.total, started, e, None),
             };

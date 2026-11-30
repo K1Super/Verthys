@@ -79,9 +79,10 @@ pub(crate) fn consume(target_op: &str, mode: &str, raw_path: &str) -> bool {
 
     let mut grants = GRANTS.lock().unwrap_or_else(|poison| poison.into_inner());
     grants.retain(|grant| grant.expires_at > now);
-    if let Some(index) = grants.iter().position(|grant| {
-        grant.target_op == target_op && grant.mode == mode && grant.path == path
-    }) {
+    if let Some(index) = grants
+        .iter()
+        .position(|grant| grant.target_op == target_op && grant.mode == mode && grant.path == path)
+    {
         grants.remove(index);
         true
     } else {
@@ -180,13 +181,19 @@ pub(crate) fn revoke_job(job_id: &str) {
 /// 预定义操作与模式组合。
 fn is_allowed_pair(target_op: &str, mode: &str) -> bool {
     match target_op {
-        "unlock" | "import" | "v4_unlock_recovery" | "v4_unlock_keyfile"
-        | "v4_keyfile_disable" | "v4_reseal_device"
-        | "v4_rotate_attach_keyfile" | "photo_import" | "photo_restore"
-        | "photo_parse" | "file_import" => mode == MODE_READ,
-        "v4_create" | "v4_create_keyfile"
-        | "v4_keyfile_enable" | "export"
-        | "v4_rotate_begin" => mode == MODE_WRITE,
+        "unlock"
+        | "import"
+        | "v4_unlock_recovery"
+        | "v4_unlock_keyfile"
+        | "v4_keyfile_disable"
+        | "v4_reseal_device"
+        | "v4_rotate_attach_keyfile"
+        | "photo_import"
+        | "photo_restore"
+        | "photo_parse"
+        | "file_import" => mode == MODE_READ,
+        "v4_create" | "v4_create_keyfile" | "v4_keyfile_enable" | "export" | "v4_rotate_begin"
+        | "photo_export" => mode == MODE_WRITE,
         _ => false,
     }
 }
@@ -212,9 +219,7 @@ fn normalize_path(raw: &str) -> Result<String, String> {
         return Ok(canonical.to_string_lossy().to_string());
     }
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| "路径缺少父目录".to_string())?;
+    let parent = path.parent().ok_or_else(|| "路径缺少父目录".to_string())?;
     let name = path
         .file_name()
         .ok_or_else(|| "路径缺少文件名".to_string())?;
@@ -232,7 +237,16 @@ mod tests {
         dir.join(name).to_string_lossy().to_string()
     }
 
-    /// 全库轮换临时库路径只允许写授权；读授权必须被拒绝。
+    /// 照片导出暂存只允许写授权；消费一次即失效。
+    #[test]
+    fn photo_export_grant_is_write_only_and_consumed() {
+        let path = temp_target("verthys-photo-export.tmp");
+        assert!(authorize("photo_export", MODE_READ, &path).is_err());
+        authorize("photo_export", MODE_WRITE, &path).unwrap();
+        assert!(consume("photo_export", MODE_WRITE, &path));
+        assert!(!consume("photo_export", MODE_WRITE, &path));
+    }
+
     #[test]
     fn grant_rotate_begin_only_accepts_write() {
         let path = temp_target("verthys-rotate-grant.tmp");
@@ -313,8 +327,14 @@ mod tests {
 
         authorize_job_target("photo_parse", "job-parse", std::slice::from_ref(&path)).unwrap();
         assert!(job_contains("job-parse", &path));
-        assert!(!job_contains_for("photo_restore", "job-parse", &path), "跨操作不得复用授权");
-        assert!(!job_contains_for("photo_import", "job-parse", &path), "跨操作不得复用授权");
+        assert!(
+            !job_contains_for("photo_restore", "job-parse", &path),
+            "跨操作不得复用授权"
+        );
+        assert!(
+            !job_contains_for("photo_import", "job-parse", &path),
+            "跨操作不得复用授权"
+        );
         assert!(authorize_job_target("photo_parse", "job-y", &["rel.venc".to_string()]).is_err());
     }
 

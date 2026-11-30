@@ -379,6 +379,10 @@ pub(super) fn handle(worker: &mut Worker, req: &Request) -> Option<Response> {
             }
             Err(rc) => Response::err("storage_stats", rc),
         },
+        "compact_storage" => match worker.call_compact() {
+            Ok(()) => Response::ok("compact_storage"),
+            Err(rc) => Response::err("compact_storage", rc),
+        },
         _ => return None,
     };
     Some(resp)

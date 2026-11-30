@@ -7,6 +7,9 @@
  *   import  原生导入流水线（命令入口 / 分批 / 落库 / 取消）
  *   meta    网格元数据、损坏探测与备份预览
  *   reader  预览与原图分块读取协议
+ *   export_naming 导出文件名净化与唯一化
+ *   export_progress 导出进度载荷与发射
+ *   export_target 导出暂存目标、FileId 校验与原子替换
  *   export  原生导出流水线
  *   restore 原生备份还原流水线
  *
@@ -20,6 +23,12 @@
  */
 mod types;
 mod worker;
+mod catalog;
+mod export_naming;
+mod export_progress;
+mod export_target;
+#[cfg(test)]
+pub(crate) use export_target::file_id_from_file;
 mod import;
 mod meta;
 mod reader;

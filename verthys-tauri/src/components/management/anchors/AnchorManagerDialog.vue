@@ -93,7 +93,7 @@
         </button>
       </div>
       <p class="kv-hint">
-        打开时自动勾选见证缺失（DEAD）锚点；选中项全为 DEAD 时为清理，包含其它状态时为释放。扫描只读取容器固定头，不会打开或修改容器。
+        默认勾选见证缺失锚点，或选择其它状态释放。扫描仅读取容器固定头，不打开或修改容器
       </p>
 
       <section class="kv-section anchor-scan-section">

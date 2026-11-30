@@ -81,6 +81,8 @@ function layoutKeyOf(columns: number, itemWidth: number): string {
  * @param itemWidth 项宽（= 项高，1:1 缩略图）
  * @param rowHeight 行高（项宽 + gap）
  * @param gap 列间距
+ * @param indices 视图下标表（可选）：存在时按视图位置取 `photos[indices[pos]]`，
+ *   使分类筛选复用同一窗口模型，同时保持源条目引用判定不变
  */
 export function buildVisibleWindow(
   prev: ReadonlyMap<number, VisibleCacheEntry>,
@@ -90,6 +92,7 @@ export function buildVisibleWindow(
   itemWidth: number,
   rowHeight: number,
   gap: number,
+  indices?: readonly number[],
 ): { items: VisiblePhoto[]; cache: Map<number, VisibleCacheEntry> } {
   const items: VisiblePhoto[] = [];
   const cache = new Map<number, VisibleCacheEntry>();
@@ -97,10 +100,11 @@ export function buildVisibleWindow(
 
   const layoutKey = layoutKeyOf(columns, itemWidth);
   const start = win.startRow * columns;
-  const end = Math.min(photos.length, win.endRow * columns);
+  const total = indices ? indices.length : photos.length;
+  const end = Math.min(total, win.endRow * columns);
 
   for (let i = start; i < end; i++) {
-    const src = photos[i];
+    const src = indices ? photos[indices[i]] : photos[i];
     const hit = prev.get(i);
     if (hit && hit.source === src && hit.layoutKey === layoutKey) {
       items.push(hit.item);

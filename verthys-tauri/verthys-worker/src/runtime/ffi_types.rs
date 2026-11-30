@@ -234,6 +234,9 @@ pub(crate) struct VerthysStorageStatsC {
 pub(crate) type VerthysGetStorageStatsFn =
     unsafe extern "C" fn(VerthysHandle, *mut VerthysStorageStatsC) -> u32;
 
+/// 存储压实（可选符号；旧核心缺失时调用方按不可用降级）
+pub(crate) type VerthysCompactFn = unsafe extern "C" fn(VerthysHandle) -> u32;
+
 /* 容器创建/恢复与 PCR 策略（与 verthys.h 对应入口对齐） */
 pub(crate) type VerthysV4CreateFn = unsafe extern "C" fn(
     VerthysHandle,

@@ -24,7 +24,7 @@ use crate::runtime::budget::PB_PHOTO_MAX_BYTES;
 use crate::runtime::scan_shm::{ScanShm, PHOTO_READ_SHM_SIZE};
 use crate::runtime::module_keys;
 use crate::runtime::protocol::{
-    base64_encode, MediaPreviewRecord, MediaReadPayload, Request, Response,
+    base64_encode, MediaChildGroup, MediaPreviewRecord, MediaReadPayload, Request, Response,
 };
 use crate::runtime::worker::Worker;
 
@@ -309,6 +309,85 @@ pub(crate) fn handle_preview_ids(worker: &Worker, req: &Request) -> Response {
     out.dedup();
     let mut resp = Response::ok(OP);
     resp.ids = out;
+    resp
+}
+
+/// 删除级联：返回每个可解密 meta 的全部派生记录 ID。
+///
+/// 覆盖外置块、瘦身布局的独立缩略图/块集与懒生成预览。删除侧以此与
+/// 块台账取并集：台账缺失或过期时仍能完整级联；单个 meta 不可解密时
+/// 记入 failed_ids，由调用方按台账兜底，绝不静默当作“没有派生记录”。
+pub(crate) fn handle_meta_children(worker: &Worker, req: &Request) -> Response {
+    const OP: &str = "photo_meta_children";
+    const MAX_BATCH: usize = 64;
+    if req.ids.is_empty() {
+        return error(OP, "照片 ID 列表为空");
+    }
+    if req.ids.len() > MAX_BATCH {
+        return error(OP, "单批照片数量超出上限");
+    }
+
+    let mut groups: Vec<MediaChildGroup> = Vec::with_capacity(req.ids.len());
+    let mut failed: Vec<u64> = Vec::new();
+    for meta_id in &req.ids {
+        if *meta_id == 0 {
+            failed.push(*meta_id);
+            continue;
+        }
+        /* 先看记录类型：文件/账户等非照片记录不算“坏 meta”，避免删除
+         * 文件批次时把它们误计入 failed 并触发预览兜底查询。 */
+        let (rtype, _name, data) = match worker.call_get_record(*meta_id) {
+            Ok(v) => v,
+            Err(_) => {
+                failed.push(*meta_id);
+                continue;
+            }
+        };
+        if rtype != 0x01 {
+            continue;
+        }
+        let meta = match source::read_meta_from_bytes(worker, &data) {
+            Ok(meta) => meta,
+            Err(_) => {
+                failed.push(*meta_id);
+                continue;
+            }
+        };
+        let mut child_ids: Vec<u64> = Vec::new();
+        child_ids.extend(meta.chunk_ids.iter().copied().filter(|id| *id != 0));
+        if meta.thumb_id != 0 {
+            child_ids.push(meta.thumb_id);
+        }
+        if meta.chunk_set_id != 0 {
+            child_ids.push(meta.chunk_set_id);
+        }
+        if let Ok(name) = preview::record_name(
+            if meta.entry_key.is_empty() {
+                None
+            } else {
+                Some(meta.entry_key.as_str())
+            },
+            *meta_id,
+        ) {
+            if let Ok((true, lid)) = worker.call_find_lid_by_name(&name) {
+                if lid != 0 {
+                    child_ids.push(lid);
+                }
+            }
+        }
+        child_ids.sort_unstable();
+        child_ids.dedup();
+        groups.push(MediaChildGroup {
+            meta_id: *meta_id,
+            child_ids,
+        });
+    }
+
+    let mut resp = Response::ok(OP);
+    resp.photo_children = Some(groups);
+    if !failed.is_empty() {
+        resp.failed_ids = Some(failed);
+    }
     resp
 }
 

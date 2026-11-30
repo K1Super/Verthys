@@ -33,14 +33,20 @@
     <!-- 顶部栏：星野导航带（半透明无框；星野底板与溶解边界由 StarlitSky 承担） -->
     <div class="album-top starlit-bar module-reveal">
       <StarlitSky :seed="11" />
-      <div class="top-left">
-        <span class="album-title">拾光</span>
-        <span class="album-count">{{ photos.length }} 张</span>
-        <span class="enc-badge" v-tip="'主密钥已就绪'">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          加密
-        </span>
-      </div>
+      <!-- 分类栏：导航带内部左侧起排，整段宽度不超过导航栏内容宽度的一半；
+           超出部分隐藏，滚轮在轨道上横向切出 -->
+      <PhotoCategoryBar
+        class="album-cats"
+        :items="categoryBarItems"
+        :active-id="photoCategoryFilter"
+        :disabled="!isTauri"
+        :add-disabled="categoryBarDisabled || albumBusy"
+        :error-text="categoryBarError"
+        :error-retryable="categoryErrorRetryable"
+        @select="onCategorySelect"
+        @add="onCategoryAdd"
+        @retry="onCategoryRetry"
+      />
       <div class="top-right">
         <!-- 顶栏图标键：全部走共享 ActionButton（几何 .btn-icon 单源）；皮肤按语义分流 ——
              常规操作为 .btn-primary，删除为 .btn-destructive（同族赤势皮肤）。
@@ -100,18 +106,18 @@
           v-tip="importing ? `正在加密 ${importProgress}%` : '导入照片'"
           @click="onImport"
         />
-        <!-- 删除键与同排主键同出一体（同圆角 / 同半透明键面 / 同势隙线），
-             仅能量色相与势隙方向不同，静止即可读出「删除」语义 -->
+        <!-- 选择入口与同排主键同出一体（同圆角 / 同半透明键面 / 同势隙线）：
+             顶栏键只负责调出/收起选择模式，归类与删除由下方选择栏各自承担 -->
         <ActionButton
-          variant="destructive"
-          class="del-top-btn"
+          primary
+          class="select-top-btn"
           :disabled="albumBusy && !selectMode"
-          :aria-label="selectMode ? '取消选择' : '选择删除'"
-          v-tip="selectMode ? '取消选择' : '选择删除'"
-          @click="onDeleteBtn"
+          :aria-label="selectMode ? '退出选择' : '选择照片'"
+          v-tip="selectMode ? '退出选择' : '选择照片'"
+          @click="toggleSelectMode"
         >
           <template #icon>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 3.5 7.07 16.97 2.51-7.39 7.39-2.51z"/></svg>
           </template>
         </ActionButton>
       </div>
@@ -164,13 +170,18 @@
       />
 
       <!-- Masonry 瀑布流（滚动容器与列布局分离，确保滚轮垂直滚动正常） -->
-      <div class="masonry-scroll" ref="scrollRef" @scroll="onScroll">
+      <div
+        class="masonry-scroll"
+        :class="{ 'is-selecting': selectMode }"
+        ref="scrollRef"
+        @scroll="onScroll"
+      >
 
         <!-- 虚拟滚动容器（相册列表强制采用虚拟滚动）：
              行窗口模型：滚动位置的唯一量化状态是行窗口，像素级移动不产生重建；
              渲染数组引用稳定（未变化的项复用对象），上万照片也只渲染数十 DOM 节点。
              容器高度 = 总行数 × 行高，撑开滚动条；每个 masonry-item 用 translate3d 精确定位。 -->
-        <div v-if="photos.length > 0" class="masonry-cols" :style="{ height: totalHeight + 'px' }">
+        <div v-if="viewCount > 0" class="masonry-cols" :style="{ height: totalHeight + 'px' }">
           <div
             v-for="(ph, vi) in visiblePhotos"
             :key="ph.id"
@@ -183,7 +194,11 @@
             :aria-pressed="selectMode ? selectedPhotoIds.has(ph.id) : undefined"
             @mousemove="onCardMove($event)"
             @mouseleave="onCardLeave($event)"
-            @click="onPhotoClick(ph)"
+            @pointerdown="onPhotoPointerDown(ph, $event)"
+            @pointerenter="onPhotoPointerEnter(ph, $event)"
+            @click="onPhotoClick(ph, $event)"
+            @contextmenu.prevent="onPhotoContextMenu($event, ph)"
+            @keydown="onPhotoKeydown($event, ph)"
             @keydown.enter.prevent="onPhotoClick(ph)"
             @keydown.space.prevent="onPhotoClick(ph)"
           >
@@ -211,7 +226,7 @@
          下移约半个导航带高度、与其余模块的空态位置不齐。
          加载失败不折叠为空态：由上方常驻恢复条承接（可重试/继续/关闭）。 -->
     <CosmicRingLoader :overlay="true" :show="photosLoading && photos.length === 0" text="正在加载照片列表…" />
-    <CosmicEmpty v-if="!photosLoading && photos.length === 0 && !loadError" text="暂无照片" hint="点击「导入照片」添加" />
+    <CosmicEmpty v-if="!photosLoading && viewCount === 0 && !loadError" :text="emptyText" :hint="emptyHint" />
 
     <!-- 沉浸式查看器（原图直读，不落地；加载期仅呈现统一加载环） -->
     <div
@@ -258,123 +273,123 @@
         <span class="ed-count">已选 <b>{{ exportSelectedIds.size }}</b> / {{ photos.length }}</span>
       </div>
 
-      <div class="ed-body">
-        <!-- 左栏：选片（工具条 + 自适应网格，滚动收敛在栏内） -->
-        <div class="ed-pane ed-pane--gallery">
-          <div class="ed-gallery-bar">
-            <button class="ed-mini-btn" @click="toggleSelectAllPhotos" :disabled="exporting">
-              {{ allPhotosSelected ? '取消全选' : '全选' }}
-            </button>
+      <div class="ed-stage">
+        <div class="ed-body" :inert="exporting">
+          <!-- 左栏：选片（工具条 + 自适应网格，滚动收敛在栏内） -->
+          <div class="ed-pane ed-pane--gallery">
+            <div class="ed-gallery-bar">
+              <button class="ed-mini-btn" @click="toggleSelectAllPhotos" :disabled="exporting">
+                {{ allPhotosSelected ? '取消全选' : '全选' }}
+              </button>
+            </div>
+            <!-- 选片网格：虚拟滚动（万张相册打开面板也不铺满 DOM）。
+                 容器与主网格同款行窗口模型：只渲染可视区 + 缓冲行。 -->
+            <VirtualCardGrid
+              class="ed-photo-grid"
+              :items="photos"
+              :item-height="92"
+              :min-column-width="92"
+              :gap="8"
+              :buffer-rows="3"
+              :item-key="photoIdKey"
+            >
+              <template #default="{ item: ph }">
+                <div
+                  class="ed-photo-item"
+                  :class="{ selected: exportSelectedIds.has(ph.id) }"
+                  role="button"
+                  tabindex="0"
+                  :aria-pressed="exportSelectedIds.has(ph.id)"
+                  :aria-label="ph.name || '照片'"
+                  @click="togglePhotoSelect(ph.id)"
+                  @keydown.enter.prevent="togglePhotoSelect(ph.id)"
+                  @keydown.space.prevent="togglePhotoSelect(ph.id)"
+                  v-tip="`${ph.name}，${ph.size}`"
+                >
+                  <div class="ed-photo-thumb" :style="{ backgroundImage: ph.thumb }"></div>
+                  <span v-if="ph.animated" class="photo-anim-badge ed-anim-badge">动图</span>
+                  <span class="ed-photo-name">{{ ph.name }}</span>
+                </div>
+              </template>
+            </VirtualCardGrid>
           </div>
-          <!-- 选片网格：虚拟滚动（万张相册打开面板也不铺满 DOM）。
-               容器与主网格同款行窗口模型：只渲染可视区 + 缓冲行。 -->
-          <VirtualCardGrid
-            class="ed-photo-grid"
-            :items="photos"
-            :item-height="92"
-            :min-column-width="92"
-            :gap="8"
-            :buffer-rows="3"
-            :item-key="photoIdKey"
-          >
-            <template #default="{ item: ph }">
-              <div
-                class="ed-photo-item"
-                :class="{ selected: exportSelectedIds.has(ph.id) }"
-                role="button"
-                tabindex="0"
-                :aria-pressed="exportSelectedIds.has(ph.id)"
-                :aria-label="ph.name || '照片'"
-                @click="togglePhotoSelect(ph.id)"
-                @keydown.enter.prevent="togglePhotoSelect(ph.id)"
-                @keydown.space.prevent="togglePhotoSelect(ph.id)"
-                v-tip="`${ph.name}，${ph.size}`"
-              >
-                <div class="ed-photo-thumb" :style="{ backgroundImage: ph.thumb }"></div>
-                <span v-if="ph.animated" class="photo-anim-badge ed-anim-badge">动图</span>
-                <span class="ed-photo-name">{{ ph.name }}</span>
+
+          <!-- 右栏：配置（格式 / 令牌 / 保存位置） -->
+          <div class="ed-pane ed-pane--config">
+            <div class="ed-group">
+              <span class="kv-section-label">格式</span>
+              <div class="ed-seg">
+                <label class="ed-seg-item" :class="{ active: exportFormat === 'single' }">
+                  <input type="radio" v-model="exportFormat" value="single" :disabled="exporting" />
+                  <span>单文件</span>
+                </label>
+                <label class="ed-seg-item" :class="{ active: exportFormat === 'multiple' }">
+                  <input type="radio" v-model="exportFormat" value="multiple" :disabled="exporting" />
+                  <span>多文件</span>
+                </label>
+                <label v-if="nativeExportAvailable" class="ed-seg-item" :class="{ active: exportFormat === 'original' }">
+                  <input type="radio" v-model="exportFormat" value="original" :disabled="exporting" />
+                  <span>原图</span>
+                </label>
               </div>
-            </template>
-          </VirtualCardGrid>
+              <p class="kv-hint">{{ exportFormat === 'single' ? '全部照片打包为一个 .venc 文件' : exportFormat === 'multiple' ? '每张照片导出为独立 .venc 文件' : '导出解密后的原图' }}</p>
+            </div>
+
+            <!-- 令牌（原图明文导出不需要） -->
+            <div v-if="exportFormat !== 'original'" class="ed-group">
+              <span class="kv-section-label">令牌</span>
+              <div class="ed-token-display">
+                <input
+                  class="ed-token-code"
+                  v-model="exportToken"
+                  :disabled="exporting"
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label="导出令牌（可编辑自定义）"
+                  v-tip="'可直接编辑为自定义令牌'"
+                />
+                <div class="ed-token-actions">
+                  <button class="ed-token-btn ed-token-btn--spin" @click="regenerateExportToken" :disabled="exporting" v-tip="'重新生成'">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                  </button>
+                  <button class="ed-token-btn" :class="{ 'is-copied': tokenCopied }" @click="copyExportToken" v-tip="'复制'">
+                    <svg v-if="tokenCopied" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                </div>
+              </div>
+              <p class="kv-hint">256-bit · 无此令牌无法解密导出文件</p>
+            </div>
+
+            <div class="ed-group">
+              <span class="kv-section-label">保存到</span>
+              <button class="ed-path" type="button" @click="chooseExportPath" :disabled="exporting">
+                <span class="ed-path-text">{{ exportPath }}</span>
+                <svg class="ed-path-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <!-- 右栏：配置（格式 / 令牌 / 保存位置） -->
-        <div class="ed-pane ed-pane--config">
-          <div class="ed-group">
-            <span class="kv-section-label">格式</span>
-            <div class="ed-seg">
-              <label class="ed-seg-item" :class="{ active: exportFormat === 'single' }">
-                <input type="radio" v-model="exportFormat" value="single" :disabled="exporting" />
-                <span>单文件</span>
-              </label>
-              <label class="ed-seg-item" :class="{ active: exportFormat === 'multiple' }">
-                <input type="radio" v-model="exportFormat" value="multiple" :disabled="exporting" />
-                <span>多文件</span>
-              </label>
-              <label v-if="nativeExportAvailable" class="ed-seg-item" :class="{ active: exportFormat === 'original' }">
-                <input type="radio" v-model="exportFormat" value="original" :disabled="exporting" />
-                <span>原文件</span>
-              </label>
-              <label class="ed-seg-item" :class="{ active: exportFormat === 'png' }">
-                <input type="radio" v-model="exportFormat" value="png" :disabled="exporting" />
-                <span>PNG</span>
-              </label>
-            </div>
-            <p class="kv-hint">{{ exportFormat === 'single' ? '全部照片打包为一个 .venc 文件' : exportFormat === 'multiple' ? '每张照片导出为独立 .venc 文件' : exportFormat === 'original' ? '导出解密后的原文件；请确认目标位置安全' : '导出为 .png 图片，其他格式自动转码；动图将跳过' }}</p>
-          </div>
-
-          <!-- 令牌（PNG / 原始文件明文导出不需要） -->
-          <div v-if="exportFormat !== 'png' && exportFormat !== 'original'" class="ed-group">
-            <span class="kv-section-label">令牌</span>
-            <div class="ed-token-display">
-              <input
-                class="ed-token-code"
-                v-model="exportToken"
-                :disabled="exporting"
-                spellcheck="false"
-                autocomplete="off"
-                aria-label="导出令牌（可编辑自定义）"
-                v-tip="'可直接编辑为自定义令牌'"
-              />
-              <div class="ed-token-actions">
-                <button class="ed-token-btn ed-token-btn--spin" @click="regenerateExportToken" :disabled="exporting" v-tip="'重新生成'">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                </button>
-                <button class="ed-token-btn" :class="{ 'is-copied': tokenCopied }" @click="copyExportToken" v-tip="'复制'">
-                  <svg v-if="tokenCopied" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                  <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                </button>
-              </div>
-            </div>
-            <p class="kv-hint">256-bit · 无此令牌无法解密导出文件</p>
-          </div>
-
-          <div class="ed-group">
-            <span class="kv-section-label">保存到</span>
-            <button class="ed-path" type="button" @click="chooseExportPath" :disabled="exporting">
-              <span class="ed-path-text">{{ exportPath }}</span>
-              <svg class="ed-path-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 进度线：动作区顶缘细线，导出中点亮 -->
-      <div class="ed-progress-line" :class="{ live: exporting }">
-        <i :style="{ width: exporting ? exportProgress + '%' : '0%' }"></i>
+        <!-- 导出进度：复用导入照片同一进度浮层（QuantumProgressFlow + ProgressStatusLine），
+             以工作区为锚点居中呈现；只覆盖选片/配置区，标题与动作区保持可见 -->
+        <ImportProgressOverlay
+          :visible="exporting"
+          :percent="exportProgress"
+          :status-label="exportStatus || '正在导出'"
+          :status-current="exportCurrent"
+          :status-total="exportTotal"
+          :compact="false"
+          :show-meta="false"
+        />
       </div>
 
       <div class="kv-actions ed-actions">
         <span class="kv-summary">
-          <ProgressStatusLine
-            v-if="exporting && exportProgress < 100"
-            :label="exportStatus || '正在导出'"
-            :current="exportCurrent"
-            :total="exportTotal"
-          />
-          <template v-else-if="exporting">{{ exportStatus }}</template>
-          <template v-else-if="!exportPath">尚未选择保存位置</template>
-          <template v-else>{{ exportSelectedIds.size }} 张 · {{ exportFormat === 'single' ? '单文件' : exportFormat === 'multiple' ? '多文件' : exportFormat === 'original' ? '原文件' : 'PNG' }} · {{ exportFormat === 'png' || exportFormat === 'original' ? '明文' : 'AES-256' }}</template>
+          <template v-if="!exporting">
+            <template v-if="!exportPath">尚未选择保存位置</template>
+            <template v-else>{{ exportSelectedIds.size }} 张 · {{ exportFormat === 'single' ? '单文件' : exportFormat === 'multiple' ? '多文件' : '原图' }} · {{ exportFormat === 'original' ? '明文' : 'AES-256' }}</template>
+          </template>
         </span>
         <button class="btn btn-neutral btn-compact" @click="closeExportDialog" :disabled="exporting">取消</button>
         <button
@@ -385,86 +400,62 @@
           {{ exporting ? '导出中…' : '开始导出' }}
         </button>
       </div>
+
     </CosmicOverlay>
 
     <!-- 解析对话框（复用子密钥验证窗口 CosmicOverlay + kv-* 样式） -->
-    <!-- 单一 v-if/v-else-if 链：互斥状态机，避免多链导致元素同时显示
-         状态：fileLoading → parsing → importingParsed → parsedResults → 初始态 -->
+    <!-- 进度态统一复用导入/导出进度浮层；底层保留当前表单或解析结果并置为 inert，
+         使读取、解密、导入三个阶段与照片导入/导出保持同一排版与实现 -->
     <CosmicOverlay :show="showParseDialog" width="420px" @close="closeParseDialog">
       <div class="kv-title">解析加密文件</div>
       <div class="kv-desc">选择 .venc 文件并输入加密令牌以还原照片</div>
-      <!-- 1. 文件读取中 → 进度条（不显示文件选择行/密钥输入框） -->
-      <QuantumProgressFlow
-        v-if="fileLoading"
-        :loading="fileLoading"
-        :percent="fileLoadingPercent"
-        :show-loader="false"
-      >
-        <template #message>
-          <ProgressStatusLine :label="fileLoadingMsg || '正在读取加密文件'" />
-        </template>
-      </QuantumProgressFlow>
-      <!-- 2. 解析中 → 进度条（不显示文件选择行/密钥输入框） -->
-      <QuantumProgressFlow
-        v-else-if="parsing"
-        :loading="parsing"
-        :percent="parsingPercent"
-        :show-loader="false"
-      >
-        <template #message>
-          <ProgressStatusLine :label="parsingMsg || '正在解密加密文件'" />
-        </template>
-      </QuantumProgressFlow>
-      <!-- 3. 导入到拾光中 → 进度条（不显示文件选择行/密钥输入框） -->
-      <QuantumProgressFlow
-        v-else-if="importingParsed"
-        :loading="importingParsed"
-        :percent="importProgress"
-        :show-loader="false"
-      >
-        <template #message>
-          <ProgressStatusLine
-            v-if="importProgress < 100"
-            :label="importStatus || '正在还原'"
-            :current="importCurrent"
-            :total="importTotal"
-          />
-          <span v-else>{{ importStatus }}</span>
-        </template>
-      </QuantumProgressFlow>
-      <!-- 4. 解析结果区（有结果且非导入中）→ 预览 + 导入按钮（不显示文件选择行/密钥输入框） -->
-      <div v-else-if="parsedPhotos.length > 0" class="parse-result">
-        <div class="parse-result-title">已解析 {{ parsedPhotos.length }} 张照片</div>
-        <div class="parse-preview-grid">
-          <div v-for="(ph, i) in parsedPhotos" :key="i" class="parse-preview-item">
-            <div class="parse-preview-thumb" :style="{ backgroundImage: ph.thumb }"></div>
-            <span class="parse-preview-name">{{ ph.name }}</span>
+      <div class="parse-stage">
+        <div class="parse-base" :inert="parseProgressVisible">
+          <!-- 解析结果区（有结果且非读取/解析中）→ 预览 + 导入按钮 -->
+          <div v-if="parsedPhotos.length > 0 && !fileLoading && !parsing" class="parse-result">
+            <div class="parse-result-title">已解析 {{ parsedPhotos.length }} 张照片</div>
+            <div class="parse-preview-grid">
+              <div v-for="(ph, i) in parsedPhotos" :key="i" class="parse-preview-item">
+                <div class="parse-preview-thumb" :style="{ backgroundImage: ph.thumb }"></div>
+                <span class="parse-preview-name">{{ ph.name }}</span>
+              </div>
+            </div>
+            <div class="kv-actions">
+              <button class="btn btn-primary btn-compact" @click="importParsedPhotos">导入到拾光</button>
+            </div>
           </div>
+          <!-- 初始态：文件选择行 + 令牌输入框 + 开始解析按钮 -->
+          <template v-else>
+            <div class="parse-file-row">
+              <input class="kv-input parse-file-input" :value="parseFileName" readonly placeholder="请选择 .venc 文件" />
+              <button class="parse-browse-btn" @click="chooseParseFile" v-tip="'打开文件'" aria-label="打开文件">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+            </div>
+            <div style="height: 12px;"></div>
+            <input class="kv-input parse-token-input" v-model="parseToken" autocomplete="off" spellcheck="false" placeholder="请输入密钥" />
+            <div class="kv-actions">
+              <button class="btn btn-primary btn-compact" @click="doParse" :disabled="(isTauri ? !parseFilePath : !parseFileData) || !parseToken">
+                开始解析
+              </button>
+            </div>
+          </template>
         </div>
-        <div class="kv-actions">
-          <button class="btn btn-primary btn-compact" @click="importParsedPhotos">导入到拾光</button>
-        </div>
+
+        <ImportProgressOverlay
+          :visible="parseProgressVisible"
+          :percent="parseProgress.percent"
+          :status-label="parseProgress.label"
+          :status-current="parseProgress.current"
+          :status-total="parseProgress.total"
+          :compact="false"
+          :show-meta="false"
+        />
       </div>
-      <!-- 5. 初始态：文件选择行 + 令牌输入框 + 开始解析按钮 -->
-      <template v-else>
-        <div class="parse-file-row">
-          <input class="kv-input parse-file-input" :value="parseFileName" readonly placeholder="请选择 .venc 文件" />
-          <button class="parse-browse-btn" @click="chooseParseFile" v-tip="'打开文件'" aria-label="打开文件">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"/></svg>
-          </button>
-        </div>
-        <div style="height: 12px;"></div>
-        <input class="kv-input parse-token-input" v-model="parseToken" autocomplete="off" spellcheck="false" placeholder="请输入密钥" />
-        <div class="kv-actions">
-          <button class="btn btn-primary btn-compact" @click="doParse" :disabled="(isTauri ? !parseFilePath : !parseFileData) || !parseToken">
-            开始解析
-          </button>
-        </div>
-      </template>
     </CosmicOverlay>
 
     <!-- 选择模式操作栏：固定宽度悬浮操作带 —— 内容整体居中，依次为
-         全选 / 已选计数 / 删除图标键 / 取消图标键；星野只作内部装饰 -->
+         全选 / 已选计数 / 归类图标键 / 删除图标键 / 取消图标键；星野只作内部装饰 -->
     <div v-if="selectMode" class="select-bar starlit-bar">
       <StarlitSky :seed="23" />
       <!-- 全选为纯文本开关：指示格承担选中态，不套按钮外框 -->
@@ -475,9 +466,23 @@
         {{ allSelected ? '取消全选' : '全选' }}
       </button>
       <span class="select-count">
-        已选 <strong>{{ selectedPhotoIds.size }}</strong> / {{ photos.length }} 张
+        已选 <strong>{{ selectedPhotoIds.size }}</strong> / {{ viewCount }} 张
       </span>
       <div class="select-bar-actions">
+        <span ref="classifyAnchorRef" class="classify-anchor">
+          <ActionButton
+            class="select-classify-btn"
+            primary
+            aria-label="归类选中照片"
+            v-tip="'归类'"
+            :disabled="selectedPhotoIds.size === 0 || categoryPickerDisabled"
+            @click="onClassifySelected"
+          >
+            <template #icon>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V4a2 2 0 0 1 2-2h8l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.2"/></svg>
+            </template>
+          </ActionButton>
+        </span>
         <ActionButton
           class="select-delete-btn"
           variant="destructive"
@@ -585,6 +590,42 @@
         <button class="btn btn-primary btn-compact" @click="doPrivacyReconcile">立即修复</button>
       </div>
     </CosmicOverlay>
+
+    <!-- 归类选择器：单张（右键/Shift+F10）与批量（选择栏）共用；Teleport 到 body -->
+    <PhotoCategoryPicker
+      :show="showCategoryPicker"
+      :x="categoryPickerX"
+      :y="categoryPickerY"
+      :categories="photoCategoryList"
+      :current-category-id="pickerCurrentCategoryId"
+      :can-remove="pickerCanRemove"
+      :disabled="categoryPickerDisabled"
+      @select="onPickerSelect"
+      @remove="onPickerRemove"
+      @manage="onPickerManage"
+      @close="closeCategoryPicker"
+    />
+
+    <!-- 分类管理：新建 / 内联重命名 / 删除请求（删除由下方 ConfirmDelete 二次确认） -->
+    <PhotoCategoryManagerDialog
+      :show="showCategoryManager"
+      :categories="photoCategoryList"
+      :counts="categoryCounts"
+      :disabled="categoryLoadState !== 'ready'"
+      @create="onCreateCategory"
+      @rename="onRenameCategory"
+      @delete="onCategoryDeleteRequest"
+      @close="showCategoryManager = false"
+    />
+
+    <!-- 删除分类二次确认：与照片删除确认相互独立，同一时刻最多一个可见 -->
+    <ConfirmDelete
+      :show="showCategoryDeleteConfirm"
+      :title="categoryDeleteTitle"
+      :desc="categoryDeleteDesc"
+      @confirm="confirmCategoryDelete"
+      @cancel="cancelCategoryDelete"
+    />
   </div>
 </template>
 
@@ -608,14 +649,25 @@ import ConfirmDelete from "../common/verthys-ui/ConfirmDelete.vue";
 import StatusBanner, { type BannerAction } from "../common/feedback/StatusBanner.vue";
 import ActionButton from "../common/verthys-ui/ActionButton.vue";
 import VirtualCardGrid from "../common/verthys-ui/VirtualCardGrid.vue";
-/* 统一进度状态行：导入/导出/解析共用同一套标签·四边形·计数排版 */
-import ProgressStatusLine from "../common/cosmic/ProgressStatusLine.vue";
+import PhotoCategoryBar from "./photo/PhotoCategoryBar.vue";
+import PhotoCategoryPicker from "./photo/PhotoCategoryPicker.vue";
 import type { PhotoEntry } from "../../composables/photo-album/types";
+import type { PhotoCategory } from "../../lib/photo/photo_category_model";
+
+/** 顶部导航栏分类项（与 PhotoCategoryBar 的展示契约一致） */
+interface CategoryBarItem {
+  id: string;
+  label: string;
+  count: number;
+  /** 是否在标签内显示照片数（全部/最近显示；自定义分类不显示） */
+  showCount?: boolean;
+}
 // 大型弹窗组件级懒加载（遵循项目硬约束：大型弹窗使用 defineAsyncComponent）
 const CosmicOverlay = defineAsyncComponent(() => import("../common/cosmic/CosmicOverlay.vue"));
-// 量子能量导流通道进度条（全局统一进度条组件）
-const QuantumProgressFlow = defineAsyncComponent(() => import("../common/cosmic/QuantumProgressFlow.vue"));
-// 导入进度悬浮覆盖层（全局统一遮挡层，悬浮内容区中央、不挤压布局）
+const PhotoCategoryManagerDialog = defineAsyncComponent(
+  () => import("./photo/PhotoCategoryManagerDialog.vue"),
+);
+// 导入/导出/解析统一进度浮层（内部复用 QuantumProgressFlow + ProgressStatusLine）
 const ImportProgressOverlay = defineAsyncComponent(() => import("../common/cosmic/ImportProgressOverlay.vue"));
 
 /* ===== 分层 composable 装配（依赖加载调度器） ===== */
@@ -627,6 +679,8 @@ import { usePhotoViewer } from "../../composables/photo-album/usePhotoViewer";
 import { usePhotoParse } from "../../composables/photo-album/usePhotoParse";
 import { usePhotoDelete } from "../../composables/photo-album/usePhotoDelete";
 import { usePhotoRepair } from "../../composables/photo-album/usePhotoRepair";
+import { usePhotoCategories } from "../../composables/photo-album/usePhotoCategories";
+import { usePhotoCatalogTransfer } from "../../composables/photo-album/usePhotoCatalogTransfer";
 import { useCardShine } from "../../composables/ui/useCardShine";
 import { useModuleDialogGuard } from "../../composables/app/useModuleDialogGuard";
 import { useModuleEntrance, revealDelayOf } from "../../composables/ui/useModuleEntrance";
@@ -658,12 +712,124 @@ const {
   cancelPendingDecrypt,
   retryLoad, resumeLoad, decryptPaused,
   scanDamagedPhotoMetaIds,
+  /* 分类/最近视图：索引与计数源（数据层只暴露视图结果，不复制照片列表） */
+  photoMetaIds, viewCount, viewIds,
+  setViewFilter, markViewStructureChanged, resetView,
 } = usePhotoData();
 
 /* 步入窗口：以「照片列表首次非空」起算 —— 相册条目总是异步就绪，
  *   以挂载起算会让窗口在条目出现前耗尽（整批照片直接呈现）。
  *   就绪判定与宿主渲染同批落地，见 useModuleEntrance 契约 */
 const { entering } = useModuleEntrance(() => photos.value.length > 0);
+
+/* ---------- 2b. 照片分类（顶部导航栏内联分类栏 + 归类） ---------- */
+const {
+  categories: photoCategoryList,
+  activeFilter: photoCategoryFilter,
+  loadState: categoryLoadState,
+  dataVersion: categoryDataVersion,
+  counts: categoryCounts,
+  recentCount,
+  allCount,
+  load: loadPhotoCategories,
+  retryLoad: retryPhotoCategories,
+  dispose: disposePhotoCategories,
+  setActiveFilter: setPhotoCategoryFilter,
+  matchesFilter,
+  categoryOf,
+  createCategory: createPhotoCategory,
+  renameCategory: renamePhotoCategory,
+  deleteCategory: deletePhotoCategory,
+  assign: assignPhotoCategory,
+  applyImportOutcome: applyPhotoImportOutcome,
+  setRecentBatch: setRecentPhotoBatch,
+  removeAssignmentsForDeletedPhotos,
+} = usePhotoCategories({
+  isTauri,
+  photoMetaIds,
+  showError,
+  showToast,
+});
+
+/** 顶部导航栏分类项：全部 → 最近（仅最新批次仍有未归类照片时显示）→ 自定义分类 */
+const categoryBarItems = computed<CategoryBarItem[]>(() => {
+  const items: CategoryBarItem[] = [
+    { id: "all", label: "全部", count: allCount.value, showCount: true },
+  ];
+  if (recentCount.value > 0) {
+    items.push({
+      id: "recent",
+      label: "最近",
+      count: recentCount.value,
+      showCount: true,
+    });
+  }
+  for (const item of photoCategoryList.value) {
+    items.push({
+      id: item.id,
+      label: item.name,
+      count: categoryCounts.value.get(item.id) ?? 0,
+      // 自定义分类标签不显示照片数（管理弹窗内仍保留计数）
+      showCount: false,
+    });
+  }
+  return items;
+});
+
+/** 分类不可用的红字状态（版本不支持 vs 可重试） */
+const categoryBarError = computed(() => {
+  if (categoryLoadState.value === "unsupported") return "分类版本不受支持";
+  if (categoryLoadState.value === "error") return "分类不可用";
+  return "";
+});
+const categoryBarDisabled = computed(() => categoryLoadState.value !== "ready");
+const categoryErrorRetryable = computed(() => categoryLoadState.value !== "unsupported");
+
+/** 空态文案：全库为空 vs 当前分类/最近为空 */
+const emptyText = computed(() => {
+  if (photoCategoryFilter.value === "recent") return "最近暂无照片";
+  if (photoCategoryFilter.value !== "all") return "此分类暂无照片";
+  return "暂无照片";
+});
+const emptyHint = computed(() =>
+  photoCategoryFilter.value === "all" ? "点击「导入照片」添加" : "",
+);
+
+/**
+ * 导入成功：只更新最近批次与视图结构，不做自动归类。
+ *
+ * 使用函数声明以便导入层在装配时引用；实现内不依赖后续章节的状态。
+ */
+function onPhotosImported(metaIds: number[]): void {
+  markViewStructureChanged();
+  if (categoryLoadState.value !== "ready") return;
+  void setRecentPhotoBatch(metaIds).then((ok) => {
+    if (!ok) {
+      showError("照片已导入，但「最近」记录保存失败");
+      return;
+    }
+    // 正在看“最近”时，新批次替换后回到顶部（旧滚动位置可能已超出新集合）
+    if (photoCategoryFilter.value === "recent") resetView();
+  });
+}
+
+/* 分类随加密备份迁移：导出时构建清单，还原时一次提交分类与最近批次。 */
+const { buildExportCatalog, applyRestoreOutcome } = usePhotoCatalogTransfer({
+  categories: photoCategoryList,
+  loadState: categoryLoadState,
+  categoryOf,
+  applyImportOutcome: applyPhotoImportOutcome,
+  showToast,
+});
+
+/** 还原结算：先提交分类/最近，再重建视图索引（新照片与归属变化同时生效）。 */
+const onRestoreSettled = async (outcome: Parameters<typeof applyRestoreOutcome>[0]) => {
+  try {
+    return await applyRestoreOutcome(outcome);
+  } finally {
+    markViewStructureChanged();
+  }
+};
 
 /* ===== 加载状态的展示派生（表现层，无业务判断） ===== */
 /** 相册内重操作统一忙碌信号：任一在途即禁用全部并发入口。
@@ -719,6 +885,7 @@ const {
   abortImport,
 } = usePhotoImport({
   photos, isTauri, ensurePhotoKey, showError, showToast,
+  onPhotosImported,
 });
 
 /* ---------- 5. 导出层 ---------- */
@@ -731,7 +898,8 @@ const {
   doExport,
 } = usePhotoExport({
   photos, isTauri, ensurePhotoKey,
-  showError, showExportDone, showCopied,
+  showError, showExportDone, showCopied, showToast,
+  catalogProvider: buildExportCatalog,
 });
 
 /* ---------- 5b. 查看器模态可访问性 ----------
@@ -769,7 +937,7 @@ const {
   // 感知：进度条状态（复用中枢初始化窗口进度条样式，非量子动画）
   fileLoading, fileLoadingPercent, fileLoadingMsg,
   parsingPercent, parsingMsg,
-  /* Parsed Import：对话框内导入进度条状态（复用 QuantumProgressFlow 组件） */
+  /* Parsed Import：对话框内导入进度状态（复用导入/导出统一进度浮层） */
   importingParsed,
   openParseDialog, closeParseDialog, chooseParseFile, doParse, importParsedPhotos,
 } = usePhotoParse({
@@ -777,16 +945,52 @@ const {
   /* Parsed Import：复用导入状态 refs（对话框内实时反馈进度） */
   importProgress, importStatus, importElapsed,
   importCurrent, importTotal,
+  onRestoreSettled,
+});
+
+/* 解析对话框进度：读取 / 解密 / 导入三态统一走导入-导出共用进度浮层 */
+const parseProgressVisible = computed(() =>
+  fileLoading.value || parsing.value || importingParsed.value,
+);
+const parseProgress = computed(() => {
+  if (fileLoading.value) {
+    return {
+      percent: fileLoadingPercent.value,
+      label: fileLoadingMsg.value || "正在读取加密文件",
+      current: 0,
+      total: 0,
+    };
+  }
+  if (parsing.value) {
+    return {
+      percent: parsingPercent.value,
+      label: parsingMsg.value || "正在解密加密文件",
+      current: 0,
+      total: 0,
+    };
+  }
+  return {
+    percent: importProgress.value,
+    label: importStatus.value || "正在还原",
+    current: importCurrent.value,
+    total: importTotal.value,
+  };
 });
 
 /* ---------- 7. 删除层（依赖 usePhotoViewer 的 onView 用于非选择模式下的照片点击） ---------- */
 const {
   selectMode, selectedPhotoIds, allSelected, deleting,
-  toggleSelectAll, cancelSelectMode, onDeleteBtn, onDeleteSelected, onPhotoClick,
+  toggleSelectAll, cancelSelectMode, toggleSelectMode, onDeleteSelected,
+  onPhotoClick, onPhotoPointerDown, onPhotoPointerEnter,
   showDeleteConfirm, confirmDelete, cancelDeleteConfirm,
   cleanupDamaged,
 } = usePhotoDelete({
   photos, isTauri, onView, showError, showToast,
+  /* 选择/全选按当前分类视图收敛；分类归属清理为删除后的后台收尾 */
+  viewIds: () => viewIds.value,
+  viewCount: () => viewCount.value,
+  onViewStructureChanged: markViewStructureChanged,
+  onPhotosDeleted: removeAssignmentsForDeletedPhotos,
 });
 
 /* ---------- 7b. 损坏清理层（只清理内容层确定无法解密的记录） ---------- */
@@ -812,6 +1016,191 @@ const repairHintDismissed = ref(false);
 watch(failedCount, (n) => {
   if (n === 0) repairHintDismissed.value = false;
 });
+
+/* ---------- 7c. 分类交互（顶部栏筛选、右键归类、管理弹窗） ---------- */
+const classifyAnchorRef = ref<HTMLElement | null>(null);
+const showCategoryPicker = ref(false);
+const showCategoryManager = ref(false);
+const categoryPickerX = ref(0);
+const categoryPickerY = ref(0);
+const pickerMetaIds = ref<number[]>([]);
+let pickerReturnFocus: HTMLElement | null = null;
+const deleteCategoryTarget = ref<PhotoCategory | null>(null);
+const showCategoryDeleteConfirm = ref(false);
+
+const categoryPickerDisabled = computed(
+  () => categoryLoadState.value !== "ready" || albumBusy.value,
+);
+
+/** 选区当前分类：全部一致才回显；混合/未归类为 null */
+const pickerCurrentCategoryId = computed<string | null>(() => {
+  const ids = pickerMetaIds.value;
+  if (ids.length === 0) return null;
+  const first = categoryOf(ids[0]) ?? null;
+  return ids.every((id) => (categoryOf(id) ?? null) === first) ? first : null;
+});
+const pickerCanRemove = computed(() =>
+  pickerMetaIds.value.some((id) => categoryOf(id) !== undefined),
+);
+
+/** 将分类筛选同步到照片数据层（resetScroll 用于分类切换） */
+const applyCategoryView = (resetScroll: boolean): void => {
+  const filter = photoCategoryFilter.value;
+  const predicate = filter === "all"
+    ? null
+    : (metaId: number) => matchesFilter(filter, metaId);
+  setViewFilter(predicate, { resetScroll });
+};
+
+const onCategorySelect = (id: string): void => {
+  if (id !== "all" && categoryLoadState.value !== "ready") return;
+  if (photoCategoryFilter.value === id) return;
+  setPhotoCategoryFilter(id);
+};
+const onCategoryAdd = (): void => {
+  if (categoryLoadState.value !== "ready") return;
+  showCategoryManager.value = true;
+};
+const onCategoryRetry = (): void => {
+  void retryPhotoCategories();
+};
+
+const openCategoryPickerAt = (x: number, y: number, metaIds: number[]): void => {
+  if (categoryLoadState.value !== "ready" || metaIds.length === 0) return;
+  const active = document.activeElement;
+  pickerReturnFocus = active instanceof HTMLElement ? active : null;
+  pickerMetaIds.value = metaIds;
+  categoryPickerX.value = x;
+  categoryPickerY.value = y;
+  showCategoryPicker.value = true;
+};
+const closeCategoryPicker = (): void => {
+  if (!showCategoryPicker.value) return;
+  showCategoryPicker.value = false;
+  pickerMetaIds.value = [];
+  const el = pickerReturnFocus;
+  pickerReturnFocus = null;
+  if (el && el.isConnected) el.focus();
+};
+const onPickerSelect = (categoryId: string): void => {
+  const ids = pickerMetaIds.value;
+  const active = photoCategoryFilter.value;
+  closeCategoryPicker();
+  void assignPhotoCategory(ids, categoryId);
+  /* 归类会使照片离开当前分类/最近视图：立即退出选择模式，
+     避免“已选但不可见”的照片被后续删除操作误伤。 */
+  if (active === "recent" || (active !== "all" && active !== categoryId)) {
+    cancelSelectMode();
+  }
+};
+const onPickerRemove = (): void => {
+  const ids = pickerMetaIds.value;
+  const active = photoCategoryFilter.value;
+  closeCategoryPicker();
+  void assignPhotoCategory(ids, null);
+  // 移出分类会让照片离开当前分类视图；最近视图则会回归，无需退出
+  if (active !== "all" && active !== "recent") {
+    cancelSelectMode();
+  }
+};
+const onPickerManage = (): void => {
+  closeCategoryPicker();
+  showCategoryManager.value = true;
+};
+
+/** 选择栏批量归类：按已选条目映射 metaId */
+const selectedMetaIds = (): number[] => {
+  const selected = selectedPhotoIds.value;
+  if (selected.size === 0) return [];
+  const ids: number[] = [];
+  for (const entry of photos.value) {
+    if (selected.has(entry.id) && typeof entry.metaId === "number" && entry.metaId > 0) {
+      ids.push(entry.metaId);
+    }
+  }
+  return ids;
+};
+const onClassifySelected = (): void => {
+  if (categoryPickerDisabled.value) return;
+  const ids = selectedMetaIds();
+  const rect = classifyAnchorRef.value?.getBoundingClientRect();
+  if (ids.length === 0 || !rect) return;
+  openCategoryPickerAt(rect.left + rect.width / 2 - 100, rect.top - 8, ids);
+};
+
+/** 右键单张归类：阻止原生菜单；选择模式下统一走批量入口 */
+const onPhotoContextMenu = (event: MouseEvent, ph: PhotoEntry): void => {
+  event.preventDefault();
+  if (selectMode.value || categoryPickerDisabled.value) return;
+  if (typeof ph.metaId !== "number" || ph.metaId <= 0) return;
+  openCategoryPickerAt(event.clientX, event.clientY, [ph.metaId]);
+};
+
+/** Shift+F10 / ContextMenu 键：键盘可达的单张归类入口 */
+const onPhotoKeydown = (event: KeyboardEvent, ph: PhotoEntry): void => {
+  const isContextKey = event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+  if (!isContextKey) return;
+  event.preventDefault();
+  if (selectMode.value || categoryPickerDisabled.value) return;
+  if (typeof ph.metaId !== "number" || ph.metaId <= 0) return;
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  openCategoryPickerAt(rect.left + rect.width / 2, rect.top + rect.height / 2, [ph.metaId]);
+};
+
+/* 分类筛选变化：同步重建视图索引并回到顶部；退出选择模式，避免误删不可见照片。
+   flush: 'sync' 保证索引失效与筛选值变更同一时刻生效，不留“旧索引 + 新筛选”窗口。 */
+watch(photoCategoryFilter, (next, prev) => {
+  if (next === prev) return;
+  applyCategoryView(true);
+  cancelSelectMode();
+  closeCategoryPicker();
+}, { flush: "sync" });
+
+/* 归属/最近/分类定义变化：仅当当前不是“全部”时重建成员索引 */
+watch(categoryDataVersion, () => {
+  if (photoCategoryFilter.value !== "all") applyCategoryView(false);
+}, { flush: "sync" });
+
+/* 分类进入不可用态（锁定/读取失败）：关闭所有分类浮层，避免残留操作面 */
+watch(categoryLoadState, (state) => {
+  if (state === "ready") return;
+  showCategoryPicker.value = false;
+  showCategoryManager.value = false;
+  showCategoryDeleteConfirm.value = false;
+});
+
+const onCreateCategory = (name: string): void => {
+  void createPhotoCategory(name);
+};
+const onRenameCategory = (id: string, name: string): void => {
+  void renamePhotoCategory(id, name);
+};
+const onCategoryDeleteRequest = (id: string): void => {
+  const target = photoCategoryList.value.find((item) => item.id === id);
+  if (!target) return;
+  deleteCategoryTarget.value = target;
+  showCategoryDeleteConfirm.value = true;
+};
+const categoryDeleteTitle = computed(() =>
+  deleteCategoryTarget.value ? `删除分类「${deleteCategoryTarget.value.name}」` : "删除分类",
+);
+const categoryDeleteDesc = computed(() => {
+  const target = deleteCategoryTarget.value;
+  const count = target ? (categoryCounts.value.get(target.id) ?? 0) : 0;
+  return count > 0
+    ? `分类内 ${count} 张照片会离开该分类，照片本身不会被删除。`
+    : "分类将删除，照片本身不会被删除。";
+});
+const confirmCategoryDelete = (): void => {
+  const target = deleteCategoryTarget.value;
+  showCategoryDeleteConfirm.value = false;
+  deleteCategoryTarget.value = null;
+  if (target) void deletePhotoCategory(target.id);
+};
+const cancelCategoryDelete = (): void => {
+  showCategoryDeleteConfirm.value = false;
+  deleteCategoryTarget.value = null;
+};
 
 /* ---------- 8. 防截屏保护层（应用级会话单例，界面只做状态映射与提示） ---------- */
 /** 模板沿用既有命名：保护是否启用 */
@@ -922,6 +1311,8 @@ const initLifecycle = () => {
   //   用户无从得知真实原因，也没有任何恢复入口。
   if (isTauri) {
     if (isModuleReady("photo") && ensurePhotoKey()) {
+      /* 分类索引与照片列表并行加载：分类失败不阻断照片列表 */
+      void loadPhotoCategories();
       void loadPhotos().catch((e) => {
         console.warn("[photo] 装载异常", e);
         loadError.value = "照片列表加载失败，请重试";
@@ -963,6 +1354,9 @@ const cleanupLifecycle = () => {
   // 取消去抖中未触发的可视区解密批次（防止卸载后写状态）
   cancelPendingDecrypt();
 
+  // 分类层：停止提示回写；在途保存仍由存储层完成落盘
+  disposePhotoCategories();
+
   // 销毁虚拟滚动（释放 ResizeObserver）
   destroyVirtualScroll();
 
@@ -1000,6 +1394,10 @@ useModuleDialogGuard("photos", () => {
   showParseDialog.value = false;
   // 删除确认弹窗随模块切换一并关闭，杜绝残留遮挡
   showDeleteConfirm.value = false;
+  // 分类浮层与弹窗同样随模块切换关闭（选择器为 body 级 Teleport）
+  showCategoryPicker.value = false;
+  showCategoryManager.value = false;
+  showCategoryDeleteConfirm.value = false;
 });
 </script>
 
@@ -1007,17 +1405,15 @@ useModuleDialogGuard("photos", () => {
 .photo-album { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 14px; overflow: hidden; position: relative; }
 
 /* 顶部栏：星野导航带仅承载布局（无边框/圆角/投影 —— 底板与左右溶解边界由 StarlitSky 承担） */
-.album-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; flex-shrink: 0; }
+.album-top { display: flex; align-items: center; gap: 12px; padding: 10px 16px; flex-shrink: 0; }
 /* 入场编排已收敛到全局「模块步入编排」（入口根为步入窗口宿主：顶栏为
    常显元素 [.module-reveal]、照片卡片为内容条目 [.reveal-item]）；
    入场一律只走不透明度 —— 顶栏/选择栏/弹窗都承载文字，位移会让字形抗锯齿
    在合成层与主层之间跳变（观感为"模糊再变清晰"）。本文件不得定义入场关键帧。 */
-.top-left { display: flex; align-items: center; gap: 8px; }
-.album-title { font-size: 13px; color: var(--text-primary); letter-spacing: 1px; }
-.album-count { font-size: 10px; color: var(--text-muted); font-family: var(--font); }
-.enc-badge { display: flex; align-items: center; gap: 3px; font-size: 9px; color: var(--accent); font-family: var(--font); letter-spacing: 0.5px; padding: 2px 6px; border: 1px solid rgba(0,212,255,0.2); border-radius: 8px; background: rgba(0,212,255,0.05); }
-.enc-badge svg { width: 10px; height: 10px; }
-.top-right { display: flex; gap: 8px; align-items: center; }
+/* 分类栏：导航带内部左侧起排；整段（轨道 + “+ 分类”）不超过导航内容宽度的 50%。
+   空间不足时只压缩分类区，右侧动作键不收缩 */
+.album-cats { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+.top-right { display: flex; gap: 8px; align-items: center; margin-left: auto; flex: none; }
 /* 顶栏图标键的状态与色相：几何（正方形 + 图标口径）与皮肤（主键 / 破坏键同族
    势隙线）全部来自全局 .btn-icon / .btn-primary / .btn-destructive 与共享
    ActionButton，本节不得声明尺寸与肤色 */
@@ -1026,15 +1422,15 @@ useModuleDialogGuard("photos", () => {
 .privacy-ico svg { position: absolute; inset: 0; width: 13px; height: 13px; }
 .privacy-ico-enter-active, .privacy-ico-leave-active { transition: opacity 0.18s var(--ease); }
 .privacy-ico-enter-from, .privacy-ico-leave-to { opacity: 0; }
-/* 顶栏图标键的样式一律来自全局：主键（.btn-primary）与删除键的破坏性皮肤
+/* 顶栏图标键的样式一律来自全局：主键（.btn-primary）与破坏性皮肤
    （.btn-destructive）同出一体，圆角/几何/三态全部单源；本节只保留整排
    共用的禁用态降级，不注入任何额外肤色、遮罩层或位移 —— 键与键之间的
-   差异只有图标本身（隐私键的睁眼/闭眼、删除键的垃圾桶） */
+   差异只有图标本身（隐私键的睁眼/闭眼、选择键的指针箭头） */
 /* 禁用态：整排同口径（含破坏键 — 禁用时统一收敛为中性灰，
    不让危险色在不可用状态下继续发声）；隐私键处理中（.is-busy）不降级，
    避免快速开关时按钮在禁用与可用之间闪烁（光标与悬浮提示已表达处理中） */
-.export-top-btn:disabled, .import-top-btn:disabled, .del-top-btn:disabled,
-.export-top-btn:disabled:hover, .import-top-btn:disabled:hover, .del-top-btn:disabled:hover,
+.export-top-btn:disabled, .import-top-btn:disabled, .select-top-btn:disabled,
+.export-top-btn:disabled:hover, .import-top-btn:disabled:hover, .select-top-btn:disabled:hover,
 .privacy-btn:disabled:not(.is-busy), .privacy-btn:disabled:not(.is-busy):hover {
   opacity: 0.35; cursor: not-allowed;
   border-color: var(--border-glass);
@@ -1066,13 +1462,13 @@ useModuleDialogGuard("photos", () => {
 }
 
 /* 选择模式操作栏：固定宽度悬浮操作带 —— 内容整体居中，依次为
-   全选 / 已选计数 / 删除图标键 / 取消图标键；左右两端由本栏圆角收束。
+   全选 / 已选计数 / 归类图标键 / 删除图标键 / 取消图标键；左右两端由本栏圆角收束。
    星野底板置空，只保留星点/星云 */
 .select-bar {
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 30;
   display: flex; align-items: center; justify-content: center; gap: 10px;
-  width: 308px; max-width: calc(100% - 28px);
-  padding: 6px 12px;
+  width: fit-content; min-width: 308px; max-width: calc(100% - 28px);
+  padding: 6px 16px;
   border: 1px solid var(--border-glass);
   border-radius: var(--radius);
   background: linear-gradient(180deg, rgba(13, 17, 27, 0.94), rgba(10, 13, 21, 0.9));
@@ -1110,14 +1506,18 @@ useModuleDialogGuard("photos", () => {
 .select-count { font-size: 11px; color: var(--text-muted); font-family: var(--font); letter-spacing: 0.5px; white-space: nowrap; }
 .select-count strong { color: var(--accent); font-weight: 600; }
 
-/* 右侧动作区：两枚同口径图标键（删除 / 取消），均为星野键族成员 ——
-   删除走赤势（.btn-destructive）、取消走中性（.btn-neutral），皮肤、
-   焦点与禁用态全部由全局单源承担，本节不声明任何键面视觉 */
+/* 右侧动作区：三枚同口径图标键（归类 / 删除 / 取消），均为星野键族成员 ——
+   归类走主键（.btn-primary）、删除走赤势（.btn-destructive）、取消走中性
+   （.btn-neutral），皮肤、焦点与禁用态全部由全局单源承担，本节不声明键面视觉 */
 .select-bar-actions { display: flex; align-items: center; gap: 8px; }
+.classify-anchor { display: inline-flex; flex: none; }
 
 /* Masonry 瀑布流 — 滚动容器与列布局分离 */
 .masonry-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding-right: 4px; min-height: 0; position: relative; scrollbar-width: thin; scrollbar-color: transparent transparent; }
 .masonry-scroll:hover { scrollbar-color: rgba(var(--accent-rgb), 0.25) transparent; }
+/* 滑动选择：禁止拖拽产生文本选区，并冻结 hover 位移，保证指针下的卡片不抖动 */
+.masonry-scroll.is-selecting { user-select: none; -webkit-user-select: none; }
+.masonry-scroll.is-selecting .masonry-item:hover .photo-card { transform: none; }
 
 /* 照片主界面滚动条：默认隐藏，hover 时显示，比全局更宽更明显 */
 .masonry-scroll::-webkit-scrollbar { width: 8px; }
@@ -1247,7 +1647,7 @@ useModuleDialogGuard("photos", () => {
 .masonry-scroll[data-scrolling] .masonry-item:hover .photo-shine { opacity: 0; }
 .masonry-scroll[data-scrolling] .masonry-item:hover::before { visibility: hidden; opacity: 0; transform: none; }
 
-/* 选择删除模式：仅红框选中。环形描边内嵌于缩略图内部渲染，不超出元素边界，
+/* 选择模式：仅红框选中。环形描边内嵌于缩略图内部渲染，不超出元素边界，
    滚动容器边缘处（首行顶部/首列两侧）的描边不会被 overflow 裁剪；
    选择态重置为全圆角，使描边跟随卡片四角圆弧（默认非对称圆角会造成
    方角描边被圆形裁剪切掉，形成边框缺口） */
@@ -1279,7 +1679,9 @@ useModuleDialogGuard("photos", () => {
 .ed-count { flex-shrink: 0; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); letter-spacing: 0.5px; }
 .ed-count b { color: var(--accent); font-weight: 600; font-size: 13px; }
 
-/* 主体：左选片（弹性）/ 右配置（固定栏 + 细分隔线）；固定工作区高度，滚动收敛在栏内 */
+/* 主体：工作区外壳（进度浮层的定位锚点）/ 左选片（弹性）/ 右配置（固定栏 + 细分隔线）；
+   固定工作区高度，滚动收敛在栏内 */
+.ed-stage { position: relative; }
 .ed-body { height: min(520px, 56vh); min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 286px; grid-template-rows: minmax(0, 1fr); }
 .ed-pane { min-height: 0; }
 .ed-pane--gallery { display: flex; flex-direction: column; padding-right: 18px; }
@@ -1347,11 +1749,6 @@ useModuleDialogGuard("photos", () => {
 .ed-path-icon { width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; transition: color 0.2s var(--ease); }
 .ed-path:hover:not(:disabled) .ed-path-icon { color: var(--accent); }
 
-/* 进度线：动作区顶缘 2px 细线（导出中点亮，替代独立进度条区块） */
-.ed-progress-line { position: relative; height: 2px; flex-shrink: 0; margin-top: 12px; background: rgba(255,255,255,0.04); }
-.ed-progress-line i { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, var(--accent), #00ffaa); transition: width 0.25s var(--ease); }
-.ed-progress-line.live { background: rgba(var(--accent-rgb), 0.08); }
-
 /* 动作区：摘要贴左、按钮贴右（几何由 kv-actions 统一） */
 .ed-actions { margin-top: 0; padding-top: 12px; }
 
@@ -1362,6 +1759,8 @@ useModuleDialogGuard("photos", () => {
 }
 
 /* ===== 解析对话框（外壳复用 CosmicOverlay + kv-* 全局样式，仅保留解析特有元素） ===== */
+/* 进度浮层锚点：读取/解密/导入期保持底层表单或结果可见并置为 inert */
+.parse-stage { position: relative; display: flow-root; }
 .parse-file-row { position: relative; display: flex; align-items: center; }
 .parse-file-input { --kv-input-pad-right: 42px; flex: 1; }
 /* 打开文件图标端子：内嵌文件框右侧，无独立底板；悬浮只提亮图标 */

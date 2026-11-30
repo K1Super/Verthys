@@ -29,7 +29,7 @@ import type {
 export interface ModuleCryptParams {
   /** 模块标识（photo / file） */
   module: string;
-  /** 布局种类（meta / chunk / slim_meta / slim_chunk / thumb / chunkset / v2_chunk / v2_check） */
+  /** 布局种类（meta / chunk / slim_meta / slim_chunk / thumb / chunkset / v2_chunk / v2_check / preview / catalog） */
   kind: string;
   /** 载荷 base64（写入时为明文，读取时为密文） */
   data?: string;

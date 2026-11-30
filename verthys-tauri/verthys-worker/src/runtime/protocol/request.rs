@@ -7,6 +7,9 @@
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::runtime::media::catalog::CatalogInput;
+use crate::runtime::media::export_target::TargetFileId;
+
 /// 批量写入的单条记录（仅 add_records 消费；data 为 base64）
 #[derive(Deserialize)]
 pub(crate) struct BatchAddRecord {
@@ -146,7 +149,7 @@ pub(crate) struct Request {
     // 内容层加密的模块标识（photo / file）
     #[serde(default)]
     pub(crate) module: String,
-    // 内容层加密的具体布局种类（meta / chunk / slim_meta / slim_chunk / thumb / chunkset / v2_chunk / v2_check）
+    // 内容层加密的具体布局种类（meta / chunk / slim_meta / slim_chunk / thumb / chunkset / v2_chunk / v2_check / preview / catalog）
     #[serde(default)]
     pub(crate) kind: String,
     // 文件盐（base64，16 字节）；空串表示由 worker 生成或从密文头部读取
@@ -171,7 +174,7 @@ pub(crate) struct Request {
     /// 照片导入完成时回填的块记录 ID（仅 photo_import_job_finish 消费）
     #[serde(default)]
     pub(crate) chunk_ids: Vec<u64>,
-    /// 导出格式（original / venc-single / venc-multiple / png）
+    /// 导出格式（original / venc-single / venc-multiple）
     #[serde(default)]
     pub(crate) format: String,
     /// 导出/还原令牌（VENC 外层 KDF 凭据；不落日志）
@@ -180,6 +183,24 @@ pub(crate) struct Request {
     /// 预览扫描得到的逐张 fileHash（仅 photo_restore_job_begin 消费）
     #[serde(default)]
     pub(crate) expected_hashes: Vec<String>,
+    /// 预览扫描得到的分类帧指纹（仅 photo_restore_job_begin 消费）
+    #[serde(default)]
+    pub(crate) expected_catalog_hash: String,
+    /// 导出分类清单（仅 photo_export_job_begin 消费；明文格式忽略）
+    #[serde(default)]
+    pub(crate) catalog: Option<CatalogInput>,
+    /// 宿主创建的导出暂存路径（begin 或 target 消费）
+    #[serde(default)]
+    pub(crate) target_path: String,
+    /// 暂存文件身份
+    #[serde(default)]
+    pub(crate) target_file_id: Option<TargetFileId>,
+    /// 暂存对应的文件序号
+    #[serde(default)]
+    pub(crate) target_file_index: Option<u32>,
+    /// 宿主无法创建暂存时跳过该文件
+    #[serde(default)]
+    pub(crate) skip_target: bool,
     /// 还原时跳过该张落库（仅 photo_restore_photo_finish 消费）
     #[serde(default)]
     pub(crate) skip_photo: bool,
@@ -203,4 +224,42 @@ pub(crate) struct FileImportSource {
     pub(crate) path: String,
     pub(crate) name: String,
     pub(crate) mime: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_target_fields_use_camel_case_wire_format() {
+        let raw = serde_json::json!({
+            "op": "photo_export_job_begin",
+            "job_id": "photo-1",
+            "target_path": "\\\\?\\C:\\tmp\\a.tmp",
+            "target_file_id": {
+                "volumeSerial": 7,
+                "fileIndexHigh": 8,
+                "fileIndexLow": 9,
+            },
+            "target_file_index": 3,
+        });
+        let req: Request = serde_json::from_value(raw).unwrap();
+        let file_id = req.target_file_id.expect("必须解析文件身份");
+        assert_eq!(file_id.volume_serial, 7);
+        assert_eq!(file_id.file_index_high, 8);
+        assert_eq!(file_id.file_index_low, 9);
+        assert_eq!(req.target_file_index, Some(3));
+        assert!(!req.skip_target);
+        assert_eq!(req.target_path, "\\\\?\\C:\\tmp\\a.tmp");
+    }
+
+    #[test]
+    fn export_target_defaults_to_absent() {
+        let raw = serde_json::json!({"op": "photo_export_job_next", "job_id": "photo-1"});
+        let req: Request = serde_json::from_value(raw).unwrap();
+        assert!(req.target_file_id.is_none());
+        assert!(req.target_file_index.is_none());
+        assert!(req.target_path.is_empty());
+        assert!(!req.skip_target);
+    }
 }

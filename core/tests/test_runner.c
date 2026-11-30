@@ -216,6 +216,8 @@ TEST(api_add_records_batch_roundtrip);
 TEST(api_replace_record_atomic);
 TEST(api_records_require_unlock);
 TEST(api_delete_reclaims_space);
+TEST(api_compact_preserves_ids_and_shrinks);
+TEST(api_compact_deleted_file_module);
 
 /* 公共 API 模块 M1（test_api_modules.c） */
 TEST(api_modules_roundtrip_and_policy);
@@ -1098,6 +1100,8 @@ int main(int argc, char **argv)
     RUN_TEST(api_replace_record_atomic);
     RUN_TEST(api_records_require_unlock);
     RUN_TEST(api_delete_reclaims_space);
+    RUN_TEST(api_compact_preserves_ids_and_shrinks);
+    RUN_TEST(api_compact_deleted_file_module);
     RUN_TEST(api_modules_roundtrip_and_policy);
     RUN_TEST(api_module_delete);
     RUN_TEST(api_recovery_rotate);

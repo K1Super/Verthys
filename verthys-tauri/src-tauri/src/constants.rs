@@ -261,9 +261,8 @@ pub mod command_names {
         pub const GC_ORPHAN_CHUNKS: &str = "verthys_gc_orphan_chunks";
         /// 存储统计（活数据/可回收字节）
         pub const STORAGE_STATS: &str = "verthys_storage_stats";
-        /// 空间压缩（原样密文重建 + 原子替换）
-
-        /// 取消空间压缩
+        /// 存储压实（同密钥重建 + 原子替换）
+        pub const COMPACT_STORAGE: &str = "verthys_compact_storage";
 
         /// 流式导出：创建写入会话（暂存文件）
         pub const WRITE_USER_FILE_STREAM: &str = "write_user_file_stream";

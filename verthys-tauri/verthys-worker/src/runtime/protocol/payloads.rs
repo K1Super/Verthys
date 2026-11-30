@@ -142,6 +142,16 @@ pub(crate) struct MediaMetaItem {
     pub(crate) slim: bool,
 }
 
+/// 照片派生记录归属（仅 photo_meta_children 返回）。
+///
+/// 删除级联以此为准：每个可解密 meta 的外置块、独立缩略图、块集与预览
+/// 记录 ID 一次返回，避免删除依赖宿主侧块台账是否完整。
+#[derive(Serialize)]
+pub(crate) struct MediaChildGroup {
+    pub(crate) meta_id: u64,
+    pub(crate) child_ids: Vec<u64>,
+}
+
 /// 照片元数据损坏扫描结果（仅 photo_meta_probe 返回）。
 #[derive(Serialize)]
 pub(crate) struct MediaDamageScan {
@@ -195,7 +205,7 @@ pub(crate) struct MediaReadPayload {
     pub(crate) preview_cached: Option<bool>,
 }
 
-/// 照片导出单事件：file_begin / segment / file_end / photo / done。
+/// 照片导出单事件：file_begin / file_end / photo / done。
 #[derive(Serialize)]
 pub(crate) struct MediaExportPayload {
     pub(crate) status: String,
@@ -208,9 +218,9 @@ pub(crate) struct MediaExportPayload {
     pub(crate) mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) size: Option<u64>,
-    /// 当前文件的一段字节（base64，解码后 ≤4MiB）
+    /// file_end 的实际总字节（宿主 rename 前比对）
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) data_b64: Option<String>,
+    pub(crate) total_bytes: Option<u64>,
     /// file_end 的成败：false 表示该文件必须中止
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file_ok: Option<bool>,

@@ -148,16 +148,17 @@ pub async fn photo_preview_get(
             let writer = import_writer::ensure(&app)?;
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<Result<u64, String>>();
             let cmd = WriterCommand::AppendDerived {
-                record: BatchRecordInput {
-                    rtype: TYPE_PHOTO_PREVIEW,
-                    name: record.name,
-                    entry_key: String::new(),
-                    data_b64: record.data_b64,
-                    chunk_ids: None,
-                    chunk_hashes: None,
-                },
-                reply: reply_tx,
-            };
+                    record: BatchRecordInput {
+                        rtype: TYPE_PHOTO_PREVIEW,
+                        name: record.name,
+                        entry_key: String::new(),
+                        data_b64: record.data_b64,
+                        chunk_ids: None,
+                        chunk_hashes: None,
+                    },
+                    owner_id: meta_id,
+                    reply: reply_tx,
+                };
             submit_writer_cmd(&writer, cmd, reply_rx).await
         };
         match tokio::time::timeout(DERIVED_WRITE_TIMEOUT, write).await {

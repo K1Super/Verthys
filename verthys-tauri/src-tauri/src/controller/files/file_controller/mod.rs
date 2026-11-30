@@ -43,8 +43,8 @@ pub use user_io::{
 };
 
 pub(crate) use stream::{
-    audit_export_event, stream_abort_blocking, stream_append_blocking, stream_create_blocking,
-    stream_finalize_blocking,
+    audit_export_event, cleanup_stale_export_temps, create_export_temp_for, rename_export_temp,
+    resolve_export_final_target,
 };
 pub(crate) use user_io::is_system_critical_path;
 // ===== 文件大小与块大小 =====

@@ -137,4 +137,20 @@ describe("buildVisibleWindow", () => {
     expect(buildVisibleWindow(EMPTY_CACHE, makeList(10), WIN, 0, 150, 162, 12).items).toHaveLength(0);
     expect(buildVisibleWindow(EMPTY_CACHE, makeList(10), WIN, 3, 0, 162, 12).items).toHaveLength(0);
   });
+
+  it("视图下标：窗口位置映射到源条目，引用复用判定仍按源对象", () => {
+    const list = makeList(10);
+    // 视图顺序：9,7,5,3,1；列数 3，窗口两行 → 取前 5 个视图位置
+    const indices = [9, 7, 5, 3, 1];
+    const first = buildVisibleWindow(EMPTY_CACHE, list, WIN, 3, 150, 162, 12, indices);
+    expect(first.items.map((item) => item.id)).toEqual([9, 7, 5, 3, 1]);
+
+    // 内容更新发生在源条目 7：只重建视图位置 1，其余复用
+    const next = [...list];
+    next[7] = { ...list[7], loaded: true };
+    const second = buildVisibleWindow(first.cache, next, WIN, 3, 150, 162, 12, indices);
+    expect(second.items[1]).not.toBe(first.items[1]);
+    expect(second.items[0]).toBe(first.items[0]);
+    expect(second.items[2]).toBe(first.items[2]);
+  });
 });

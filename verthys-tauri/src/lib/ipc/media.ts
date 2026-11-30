@@ -15,9 +15,10 @@ import type {
   PhotoFullBegin,
   PhotoMetaBatch,
   PhotoDamageScan,
-  PhotoParsePreviewResult,
+  PhotoParseOutcome,
   PhotoExportProgress,
   PhotoExportResult,
+  PhotoCatalogInput,
 } from "../../types/verthys";
 
 /* ================================================================== *
@@ -218,10 +219,15 @@ export async function photoMetaProbe(metaIds: number[]): Promise<PhotoDamageScan
 export async function photoParseStart(
   path: string,
   token: string,
-): Promise<PhotoParsePreviewResult[]> {
+): Promise<PhotoParseOutcome> {
   markFrontendIpcActive();
-  const r = await ipc<PhotoParsePreviewResult[]>("photo_parse_start", { path, token });
-  return Array.isArray(r) ? r : [];
+  const r = await ipc<PhotoParseOutcome>("photo_parse_start", { path, token });
+  return {
+    previews: Array.isArray(r?.previews) ? r.previews : [],
+    catalog: r?.catalog,
+    catalogHash: r?.catalogHash,
+    catalogWarning: r?.catalogWarning,
+  };
 }
 
 /* ================================================================== *
@@ -234,15 +240,16 @@ export async function photoParseStart(
  * 启动原生导出（阻塞至整批结束或取消）。
  *
  * @param ids 照片记录 ID 列表
- * @param format original / venc-single / venc-multiple / png
+ * @param format original / venc-single / venc-multiple
  * @param dest 单文件模式为目标文件路径，其余为目录
  * @param token venc 导出令牌；明文格式不传
  */
 export async function photoExportStart(
   ids: number[],
-  format: "original" | "venc-single" | "venc-multiple" | "png",
+  format: "original" | "venc-single" | "venc-multiple",
   dest: string,
   token: string | undefined,
+  catalog: PhotoCatalogInput | null,
   onProgress?: (progress: PhotoExportProgress) => void,
 ): Promise<PhotoExportResult> {
   const channel = new Channel<PhotoExportProgress>();
@@ -253,6 +260,7 @@ export async function photoExportStart(
     format,
     dest,
     token,
+    catalog,
     onProgress: channel,
   });
   return {
@@ -287,6 +295,7 @@ export async function photoRestoreStart(
   path: string,
   token: string,
   expectedHashes: string[],
+  expectedCatalogHash: string | undefined,
   onProgress?: (progress: PhotoImportProgress) => void,
 ): Promise<PhotoImportResult> {
   const channel = new Channel<PhotoImportProgress>();
@@ -296,6 +305,7 @@ export async function photoRestoreStart(
     path,
     token,
     expectedHashes,
+    expectedCatalogHash: expectedCatalogHash ?? null,
     onProgress: channel,
   });
   return {
@@ -308,5 +318,8 @@ export async function photoRestoreStart(
     error: r.error,
     errorCode: r.errorCode,
     cancelled: r.cancelled === true,
+    existing: r.existing ?? [],
+    catalog: r.catalog,
+    catalogWarning: r.catalogWarning,
   };
 }

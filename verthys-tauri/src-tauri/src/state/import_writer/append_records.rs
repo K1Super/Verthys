@@ -441,7 +441,13 @@ fn worker_find_lid_by_name(state: &AppState, name: &str) -> Result<Option<u64>, 
 /// 派生缓存写入：不依赖导入会话；同名记录已存在时直接复用。
 ///
 /// 名称幂等与写入在同一写者线程内完成，避免并发懒生成产生重复预览。
-pub(super) fn process_append_derived(state: &AppState, record: BatchRecordInput) -> Result<u64, String> {
+/// owner_id 非 0 时登记「派生记录 → meta」归属，使删除/GC 在 meta 不可
+/// 解密时仍能凭台账找到预览记录。
+pub(super) fn process_append_derived(
+    state: &AppState,
+    record: BatchRecordInput,
+    owner_id: u64,
+) -> Result<u64, String> {
     if record.rtype != TYPE_PHOTO_PREVIEW {
         return Err("派生记录类型不被支持".to_string());
     }
@@ -452,10 +458,31 @@ pub(super) fn process_append_derived(state: &AppState, record: BatchRecordInput)
     {
         return Err("派生记录名称或载荷非法".to_string());
     }
-    if let Some(existing) = worker_find_lid_by_name(state, &record.name)? {
-        return Ok(existing);
+    let id = match worker_find_lid_by_name(state, &record.name)? {
+        Some(existing) => existing,
+        None => worker_add_record(state, record.rtype, &record.name, &record.data_b64)?,
+    };
+    if owner_id != 0 && id != 0 {
+        let mut guard = state.lock_import_session();
+        if let Some(session) = guard.as_mut() {
+            session.chunk_ledger.set_owner(id, owner_id);
+            append_ledger_changes(session, &[(id, owner_id)]);
+        } else {
+            drop(guard);
+            if let Some(vpath) = state.verthys_session_path() {
+                if let Err(e) = crate::repository::verthys_chunks::append_chunk_ledger_entries(
+                    &vpath,
+                    &[(id, owner_id)],
+                ) {
+                    log::warn!(
+                        "[import_writer] 预览归属台账追加失败（删除级联仍可凭 meta 展开）: {}",
+                        e
+                    );
+                }
+            }
+        }
     }
-    worker_add_record(state, record.rtype, &record.name, &record.data_b64)
+    Ok(id)
 }
 
 /// 追加删除墓碑（写者线程内）：经会话写者句柄落盘 + 会话内存集合即时释放。

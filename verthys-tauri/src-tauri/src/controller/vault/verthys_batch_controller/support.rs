@@ -73,7 +73,7 @@ const LIVE_ID_PAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// 因此与模块锁定状态无关——任一模块未解锁也不会让存活 ID 缺失，
 /// 不会把仍存活的记录误判为已删除而释放其去重键。
 /// 旧 DLL 缺该可选符号时返回错误，调用方跳过收敛（保留去重键）。
-pub(super) fn collect_live_record_ids(app: &tauri::AppHandle) -> Result<HashSet<u64>, String> {
+pub(crate) fn collect_live_record_ids(app: &tauri::AppHandle) -> Result<HashSet<u64>, String> {
     let state = app.state::<AppState>();
     let mut live = HashSet::new();
     let mut after = 0u64;

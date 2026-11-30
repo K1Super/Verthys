@@ -8,12 +8,12 @@
  * - onView 由外部传入（来自 usePhotoViewer），选择模式下拦截点击改为切换选中
  * - showToast 由外部传入，用于删除成功提示
  * - 删除一律走 metaId（非 meta），重启后占位项也能正确级联删除 verthys 记录
- * - onDeleteBtn（右上角按钮）仅切换选择模式，不承担删除动作；
+ * - toggleSelectMode（顶栏选择键）仅切换选择模式，不承担删除动作；
  *   真实删除由选择栏 onDeleteSelected 拉起二次确认，confirmDelete → executeBatchDelete 执行
  * - 批量删除合并为单次 flush（deleteAndPersistBatch + persistVerthys）
  * - shallowRef 下 filter 需用 removeShallowItems 触发 triggerRef
  */
-import { ref, computed, type ShallowRef } from "vue";
+import { ref, computed, getCurrentScope, onScopeDispose, type ShallowRef } from "vue";
 import { verthysForgetImportKeys, verthysGcOrphanChunks } from "../../lib/verthys";
 import {
   persistVerthysDetailed, deleteAndPersistBatch, setModuleCache,
@@ -40,56 +40,150 @@ export interface UsePhotoDeleteParams {
   showError: (msg: string) => void;
   /** 成功提示回调（来自全局 Toast 中心，用于删除完成提示） */
   showToast: (msg: string) => void;
+  /** 当前视图条目 id（分类/最近筛选后；全选与计数按视图收敛） */
+  viewIds: () => readonly number[];
+  /** 当前视图照片数 */
+  viewCount: () => number;
+  /** 照片结构变化（乐观移除/失败恢复）后通知数据层重建视图索引 */
+  onViewStructureChanged?: () => void;
+  /** 删除成功后的分类归属清理（后台执行，不阻断删除结果） */
+  onPhotosDeleted?: (metaIds: number[]) => void | Promise<void>;
 }
 
 export function usePhotoDelete(params: UsePhotoDeleteParams) {
-  const { photos, isTauri, onView, showError, showToast } = params;
+  const {
+    photos, isTauri, onView, showError, showToast,
+    viewIds, viewCount, onViewStructureChanged, onPhotosDeleted,
+  } = params;
 
   /* ===== 删除进行中（防重入 + 相册忙碌态） ===== */
   const deleting = ref(false);
 
-  /* ===== 选择删除模式 ===== */
+  /* ===== 选择模式（归类与删除共用的前置） ===== */
   const selectMode = ref(false);
   const selectedPhotoIds = ref(new Set<number>());
+
+  /* ===== 鼠标滑动选择 =====
+   * 选择模式下按下照片后跨卡片滑动：以按下时的选中态为目标态，批量选中/取消。
+   * 未跨卡片移动时保留原生点击切换，避免与单击冲突；仅响应鼠标左键，
+   * 触控仍走点击路径，避免与滚动抢手势。 */
+  interface DragSelectionState {
+    originId: number;
+    targetSelected: boolean;
+    /** 是否已跨卡片生效（决定是否需要抑制随后的 click） */
+    painting: boolean;
+  }
+  const DRAG_CLICK_SUPPRESS_MS = 80;
+  let dragSelection: DragSelectionState | null = null;
+  let suppressClickUntil = 0;
+
+  const setPhotoSelected = (id: number, selected: boolean): void => {
+    const current = selectedPhotoIds.value;
+    if (current.has(id) === selected) return;
+    const next = new Set(current);
+    if (selected) next.add(id);
+    else next.delete(id);
+    selectedPhotoIds.value = next;
+  };
+
+  const removeWindowDragListeners = (): void => {
+    if (typeof window === "undefined") return;
+    window.removeEventListener("pointerup", finishDragSelection, true);
+    window.removeEventListener("pointercancel", finishDragSelection, true);
+    window.removeEventListener("blur", finishDragSelection);
+  };
+
+  const resetDragSelection = (): void => {
+    dragSelection = null;
+    suppressClickUntil = 0;
+    removeWindowDragListeners();
+  };
+
+  const finishDragSelection = (): void => {
+    if (dragSelection?.painting) {
+      suppressClickUntil = performance.now() + DRAG_CLICK_SUPPRESS_MS;
+    }
+    dragSelection = null;
+    removeWindowDragListeners();
+  };
+
+  /** 选择模式下按下照片：记录起点与目标态，不立即改选中 */
+  const onPhotoPointerDown = (ph: PhotoEntry, event: PointerEvent): void => {
+    if (!selectMode.value || deleting.value) return;
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    removeWindowDragListeners();
+    dragSelection = {
+      originId: ph.id,
+      targetSelected: !selectedPhotoIds.value.has(ph.id),
+      painting: false,
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointerup", finishDragSelection, true);
+      window.addEventListener("pointercancel", finishDragSelection, true);
+      window.addEventListener("blur", finishDragSelection);
+    }
+  };
+
+  /** 选择模式下滑入另一张照片：首次进入时把起点一并纳入，随后逐张涂选/涂消 */
+  const onPhotoPointerEnter = (ph: PhotoEntry, event: PointerEvent): void => {
+    const drag = dragSelection;
+    if (!drag || !selectMode.value || deleting.value) return;
+    if (event.pointerType !== "mouse") return;
+    if ((event.buttons & 1) === 0) return;
+    if (ph.id === drag.originId && !drag.painting) return;
+    if (!drag.painting) {
+      drag.painting = true;
+      setPhotoSelected(drag.originId, drag.targetSelected);
+    }
+    setPhotoSelected(ph.id, drag.targetSelected);
+  };
+
+  // 组件卸载时释放可能仍挂载的 window 监听；测试无 scope 时不注册。
+  if (getCurrentScope()) {
+    onScopeDispose(() => resetDragSelection());
+  }
 
   /* ===== 删除二次确认（复用 ConfirmDelete 弹窗） ===== */
   const showDeleteConfirm = ref(false);
 
-  /** 是否全选 */
+  /** 是否全选（按当前视图收敛，不跨分类误选） */
   const allSelected = computed(() => {
-    return photos.value.length > 0 && selectedPhotoIds.value.size === photos.value.length;
+    const total = viewCount();
+    return total > 0 && selectedPhotoIds.value.size === total;
   });
 
-  /** 全选 / 取消全选 */
+  /** 全选 / 取消全选（只选当前视图内照片） */
   const toggleSelectAll = () => {
     if (allSelected.value) {
       selectedPhotoIds.value = new Set();
     } else {
-      selectedPhotoIds.value = new Set(photos.value.map(p => p.id));
+      selectedPhotoIds.value = new Set(viewIds());
     }
   };
 
   /** 取消选择模式 */
   const cancelSelectMode = () => {
+    resetDragSelection();
     selectMode.value = false;
     selectedPhotoIds.value = new Set();
   };
 
-  /** 右上角删除按钮：仅切换选择模式，不承担任何删除动作
+  /** 顶栏选择键：仅切换选择模式，不承担任何删除动作
    *
-   * 职责拆分：本按钮只负责调出/收起选择模式与下方删除操作栏；
-   * 真正的删除流程由选择栏「删除选中」按钮（onDeleteSelected）拉起确认后执行。
+   * 职责拆分：本键只负责调出/收起选择模式与下方操作栏；
+   * 归类与删除流程由选择栏对应按钮各自拉起。
    */
-  const onDeleteBtn = () => {
+  const toggleSelectMode = () => {
     if (deleting.value) return;
-    // 感知：无照片时不进入框选模式，直接给出响应提示
-    //    避免空状态下点击删除按钮无反馈，用户无法感知
-    if (photos.value.length === 0) {
-      showError("暂无照片可删除");
+    // 感知：当前视图无照片时不进入框选模式，直接给出响应提示
+    //    避免空状态下点击选择键无反馈，用户无法感知
+    if (viewCount() === 0) {
+      showError("暂无照片可选择");
       return;
     }
     if (!selectMode.value) {
       // 进入选择模式
+      resetDragSelection();
       selectMode.value = true;
       selectedPhotoIds.value = new Set();
       return;
@@ -163,6 +257,7 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
 
     // 即刻响应：卡片立即消失，缓存同步为当前视图
     removeShallowItems(photos, p => typeof p.metaId === "number" && metaIdSet.has(p.metaId));
+    onViewStructureChanged?.();
     setModuleCache("photos", toPhotoCacheEntries(photos.value));
 
     try {
@@ -175,6 +270,7 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
       if (!deleted) {
         // 删除未发生：恢复卡片与缓存（保持记录 ID 升序）
         replaceShallowArray(photos, sortByMetaId([...photos.value, ...photosToRemove]));
+        onViewStructureChanged?.();
         setModuleCache("photos", toPhotoCacheEntries(photos.value));
         showError("删除未生效（数据仍保留），请重试");
         return false;
@@ -236,6 +332,17 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
       } else {
         showToast(successMessage(metaIds.length));
       }
+
+      /* 分类归属清理属于删除后的收尾：删除已提交，清理耗时或失败
+       * 都不改变删除结果；失败由分类层给出可见告警。 */
+      if (onPhotosDeleted) {
+        // 微任务隔离：清理回调异常不得反向影响已提交的删除结果
+        void Promise.resolve()
+          .then(() => onPhotosDeleted(metaIds))
+          .catch((e) => {
+            console.warn("[deleteByMetaIds] 分类归属清理失败", e);
+          });
+      }
       return true;
     } finally {
       deleting.value = false;
@@ -254,6 +361,7 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
       .map((p) => p.metaId)
       .filter((id): id is number => typeof id === "number" && id > 0);
 
+    resetDragSelection();
     selectedPhotoIds.value = new Set();
     selectMode.value = false;
 
@@ -270,7 +378,9 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
     deleteByMetaIds(metaIds, (count) => `已清理 ${count} 条无法解密的记录`);
 
   /** 照片点击：选择模式下切换选中，非选择模式下打开查看器 */
-  const onPhotoClick = (ph: PhotoEntry) => {
+  const onPhotoClick = (ph: PhotoEntry, event?: MouseEvent) => {
+    // 滑动选择已跨卡片生效：随后的兼容 click 不得再次反转选中
+    if (event && performance.now() < suppressClickUntil) return;
     if (selectMode.value) {
       const s = new Set(selectedPhotoIds.value);
       if (s.has(ph.id)) s.delete(ph.id);
@@ -288,12 +398,14 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
     deleting,
     toggleSelectAll,
     cancelSelectMode,
-    onDeleteBtn,
+    toggleSelectMode,
     onDeleteSelected,
     showDeleteConfirm,
     confirmDelete,
     cancelDeleteConfirm,
     onPhotoClick,
+    onPhotoPointerDown,
+    onPhotoPointerEnter,
     /** 损坏清理：按扫描确认的 metaId 删除（不可逆，调用方先取用户确认） */
     cleanupDamaged,
   };

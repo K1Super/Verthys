@@ -3,7 +3,10 @@
  *
  * 覆盖路径校验、原子写入、分片读取、流式落盘与暂存清理的边界行为。
  */
-use super::stream::{cleanup_stale_stream_temps, generate_stream_id};
+use super::stream::{
+    cleanup_stale_stream_temps, generate_stream_id, stream_abort_blocking,
+    stream_append_blocking, stream_create_blocking, stream_finalize_blocking,
+};
 use super::*;
 use crate::constants::export_stream::{
     MAX_EXPORT_SINGLE_BYTES, USER_FILE_SIZE_LIMIT, WRITE_FILE_CHUNK_BYTES,
@@ -454,20 +457,34 @@ fn test_stream_append_rejects_oversize_chunk_keeping_session_usable() {
 }
 
 #[test]
-fn test_stream_create_fails_on_fresh_temp_residue() {
+fn test_stream_create_recovers_fresh_temp_residue() {
     let temp_dir = std::env::temp_dir().join("verthys_test_stream_fresh_residue");
     let _ = std::fs::remove_dir_all(&temp_dir);
     std::fs::create_dir_all(&temp_dir).unwrap();
     let target = temp_dir.join("out.venc");
     let target_str = target.to_string_lossy().to_string();
 
-    // 伪造未过期的暂存残留：按龄清理不会触碰，独占创建必须失败
+    // 未被活跃会话持有的残留：删除并重试一次，不应阻塞重新导出
     std::fs::write(temp_dir.join(".verthys-out.venc.tmp"), b"residue").unwrap();
-    let err = stream_create_blocking(&target_str).unwrap_err();
-    assert_eq!(
-        err,
-        ErrorCode::TemporaryFailure.default_message().to_string()
-    );
+    let (_stream_id, entry) = stream_create_blocking(&target_str).unwrap();
+    assert_eq!(entry.lock().unwrap().bytes_written(), 0);
+    // 活跃句柄排除 DELETE 共享：必须先中止关闭句柄，目录才能被清理
+    stream_abort_blocking(entry).unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_stream_create_rejects_active_temp() {
+    let temp_dir = std::env::temp_dir().join("verthys_test_stream_active_temp");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let target = temp_dir.join("out.venc");
+    let target_str = target.to_string_lossy().to_string();
+
+    let (_stream_id, _entry) = stream_create_blocking(&target_str).unwrap();
+    // 活跃句柄排除 DELETE 共享：第二次创建必须失败而不是删除活跃暂存
+    assert!(stream_create_blocking(&target_str).is_err());
+    drop(_entry);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 

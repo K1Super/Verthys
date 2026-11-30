@@ -113,7 +113,7 @@ async fn run_import(
     emit_progress(&channel, &totals, PHASE_SCANNING, "", 0, 0, started.elapsed());
 
     // 建立导入会话；会话冲突（锁库/崩溃残留）时丢弃旧会话后重试一次
-    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
         Ok(resp) => resp,
         Err(e) => {
             return PhotoImportResult {
@@ -134,7 +134,7 @@ async fn run_import(
         && discard_stale_import_session(app)
     {
         log::warn!("[photo_import] 已丢弃其他容器的残留导入会话，重试建立会话");
-        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
             Ok(resp) => resp,
             Err(e) => {
                 return PhotoImportResult {
@@ -282,6 +282,9 @@ async fn run_import(
                     if let Some(size) = photo.size {
                         file.size = size;
                     }
+                    if let Some(hash) = photo.file_hash.clone() {
+                        file.file_hash = hash;
+                    }
                     file.entry_key = photo.entry_key.clone().unwrap_or_default();
                     if photo.file_done {
                         file.thumb_b64 = photo.thumb_b64.clone().unwrap_or_default();
@@ -369,6 +372,7 @@ async fn run_import(
                                             thumb_b64: file.thumb_b64.clone(),
                                             size: file.size,
                                             mime: file.mime.clone(),
+                                            file_hash: file.file_hash.clone(),
                                             animated: file.animated,
                                         });
                                     }

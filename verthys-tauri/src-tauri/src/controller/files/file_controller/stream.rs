@@ -15,9 +15,12 @@ use crate::constants::command_names::cmd;
 use crate::state::file_streams::FileStreamState;
 use crate::util::audit_log::{AuditEventType, AuditResult};
 use crate::util::path::sanitize_path;
-use std::fs::OpenOptions;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::ipc::{InvokeBody, Request};
 use tauri::State;
 
@@ -51,6 +54,45 @@ fn is_stream_temp_name(name: &std::ffi::OsStr) -> bool {
     s.len() > STREAM_TEMP_PREFIX.len() + STREAM_TEMP_SUFFIX.len()
         && s.starts_with(STREAM_TEMP_PREFIX)
         && s.ends_with(STREAM_TEMP_SUFFIX)
+}
+
+/// 同一目录残留清理节流：多文件导出逐文件建流时，禁止每次都全目录枚举。
+const CLEANUP_THROTTLE: Duration = Duration::from_secs(300);
+
+fn cleanup_last_seen() -> &'static Mutex<HashMap<PathBuf, Instant>> {
+    static LAST: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 按目录节流的残留清理：同目录 5 分钟内至多枚举一次。
+pub(super) fn cleanup_stale_stream_temps_throttled(dir: &Path) {
+    let now = Instant::now();
+    {
+        let mut last = match cleanup_last_seen().lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        last.retain(|_, at| now.duration_since(*at) < Duration::from_secs(3600));
+        if let Some(at) = last.get(dir) {
+            if now.duration_since(*at) < CLEANUP_THROTTLE {
+                return;
+            }
+        }
+        last.insert(dir.to_path_buf(), now);
+    }
+    cleanup_stale_stream_temps(dir);
+}
+
+/// 打开暂存文件：共享读写但显式排除 DELETE，活跃会话不可被清理误删。
+fn open_stream_temp(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0x0000_0001 | 0x0000_0002);
+    }
+    options.open(path)
 }
 
 /// 清理目录内的流式暂存残留（修改时间早于清理阈值的 `.venc.tmp` 文件）。
@@ -148,19 +190,36 @@ pub(crate) fn stream_create_blocking(target: &str) -> Result<(String, Arc<Mutex<
             return Err(ErrorCode::InvalidPath.default_message().to_string());
         }
     };
-    cleanup_stale_stream_temps(&parent);
+    cleanup_stale_stream_temps_throttled(&parent);
 
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp_path)
-        .map_err(|e| {
+    /* 崩溃残留：确认未被活跃会话持有后删除并重试一次。
+     * 活跃会话句柄排除 DELETE 共享，remove_file 会以共享冲突失败，
+     * 因此这里不会误删正在写入的暂存。 */
+    let file = match open_stream_temp(&temp_path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            match std::fs::remove_file(&temp_path) {
+                Ok(()) => open_stream_temp(&temp_path).map_err(|retry_err| {
+                    log::warn!("[stream_create] 残留清理后重试仍失败: {}", retry_err);
+                    ErrorCode::TemporaryFailure.default_message().to_string()
+                })?,
+                Err(remove_err) => {
+                    log::warn!(
+                        "[stream_create] 暂存已存在且无法删除（活跃会话或共享冲突）: {}",
+                        remove_err
+                    );
+                    return Err(ErrorCode::TemporaryFailure.default_message().to_string());
+                }
+            }
+        }
+        Err(e) => {
             log::warn!(
                 "[stream_create] 创建暂存文件失败（同目标并发会话或残留未过期）: {}",
                 e
             );
-            ErrorCode::TemporaryFailure.default_message().to_string()
-        })?;
+            return Err(ErrorCode::TemporaryFailure.default_message().to_string());
+        }
+    };
 
     log::debug!(
         "[stream_create] 暂存文件: {}",
@@ -335,6 +394,107 @@ pub(crate) fn stream_abort_blocking(entry: Arc<Mutex<FileStreamState>>) -> Resul
             Err(ErrorCode::TemporaryFailure.default_message().to_string())
         }
     }
+}
+
+/// 照片导出专用暂存：随机后缀、deny-delete 句柄、同目录原子 rename。
+pub(crate) const EXPORT_TEMP_PREFIX: &str = ".verthys-export-";
+
+pub(crate) fn resolve_export_final_target(final_target: &str) -> Result<PathBuf, String> {
+    resolve_user_file_target(final_target, "photo_export")
+}
+
+pub(crate) fn create_export_temp_for(
+    canonical: &Path,
+    tag: &str,
+) -> Result<(PathBuf, File), String> {
+    if !canonical.is_absolute() {
+        return Err(ErrorCode::InvalidPath.default_message().to_string());
+    }
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| ErrorCode::InvalidPath.default_message().to_string())?
+        .to_path_buf();
+
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    for _ in 0..8 {
+        let mut random = [0u8; 8];
+        crate::util::random::fill_random_bytes(&mut random);
+        let suffix = random.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+        let temp_path = parent.join(format!(
+            "{}{}-{}-{}.tmp",
+            EXPORT_TEMP_PREFIX,
+            if safe_tag.is_empty() { "photo" } else { &safe_tag },
+            std::process::id(),
+            suffix
+        ));
+        let mut options = OpenOptions::new();
+        options.create_new(true).read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0x0000_0001 | 0x0000_0002);
+        }
+        match options.open(&temp_path) {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                log::warn!("[photo_export] 创建导出暂存失败: {}", e);
+                return Err(ErrorCode::TemporaryFailure.default_message().to_string());
+            }
+        }
+    }
+    Err(ErrorCode::TemporaryFailure.default_message().to_string())
+}
+
+pub(crate) fn cleanup_stale_export_temps(dir: &Path) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(EXPORT_TEMP_PREFIX) || !name.ends_with(".tmp") {
+            continue;
+        }
+        let stale = std::fs::metadata(&path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= STALE_TEMP_MAX_AGE);
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 照片导出临时文件原子替换：与流式落盘共用全局写互斥。
+///
+/// worker 已 `sync_all` 并关闭自己的句柄；宿主在此仅做同卷 rename。
+pub(crate) fn rename_export_temp(temp: &Path, target: &Path) -> Result<(), String> {
+    let _write_guard = WRITE_MUTEX.lock().map_err(|e| {
+        log::error!("[photo_export] 写互斥锁中毒: {}", e);
+        ErrorCode::Internal.default_message().to_string()
+    })?;
+    std::fs::rename(temp, target).map_err(|e| {
+        log::error!("[photo_export] rename 失败: {}", e);
+        let raw = e.raw_os_error().unwrap_or(0);
+        if e.kind() == std::io::ErrorKind::PermissionDenied
+            || raw == 5
+            || raw == 32
+            || raw == 33
+        {
+            "目标文件可能被占用或只读".to_string()
+        } else {
+            ErrorCode::Internal.default_message().to_string()
+        }
+    })
 }
 
 /// 从 `x-stream-id` 请求头解码会话标识并做字符集校验。

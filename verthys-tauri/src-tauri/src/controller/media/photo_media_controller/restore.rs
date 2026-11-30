@@ -34,6 +34,39 @@ const RESTORE_END_TIMEOUT: Duration = Duration::from_secs(15);
 /// 保证 `parsed_<ts>_<index>` 记录名跨批次唯一。
 static LAST_IMPORT_TIMESTAMP: AtomicI64 = AtomicI64::new(0);
 
+/// 还原附带产物：分类清单与已存在照片引用。
+#[derive(Default)]
+struct RestoreExtras {
+    existing: Vec<PhotoExistingRef>,
+    catalog: Option<serde_json::Value>,
+    catalog_warning: Option<String>,
+    /// 去重跳过但无法从 WAL 映射到 metaId 的照片数
+    unresolved_existing: u64,
+}
+
+/// 把还原结果与附带产物拼成前端契约（camelCase 由结果结构自身保证）。
+fn restore_payload(
+    result: PhotoImportResult,
+    extras: RestoreExtras,
+) -> Result<serde_json::Value, String> {
+    let mut value =
+        serde_json::to_value(&result).map_err(|e| format!("还原结果序列化失败: {}", e))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "还原结果结构异常".to_string())?;
+    object.insert(
+        "existing".to_string(),
+        serde_json::to_value(extras.existing).map_err(|e| format!("已存在照片序列化失败: {}", e))?,
+    );
+    if let Some(catalog) = extras.catalog {
+        object.insert("catalog".to_string(), catalog);
+    }
+    if let Some(warning) = extras.catalog_warning {
+        object.insert("catalogWarning".to_string(), serde_json::json!(warning));
+    }
+    Ok(value)
+}
+
 fn next_import_timestamp() -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -131,47 +164,54 @@ pub async fn photo_restore_start(
     path: String,
     token: String,
     expected_hashes: Vec<String>,
+    expected_catalog_hash: Option<String>,
     on_progress: Channel<PhotoImportProgress>,
-) -> Result<PhotoImportResult, String> {
+) -> Result<serde_json::Value, String> {
     let started = Instant::now();
     let total = expected_hashes.len() as u64;
     if let Err(msg) = require_unlocked(&app, &state, "photo_restore_start") {
-        return Ok(failure_result(
-            total,
-            started,
-            msg,
-            Some(ERROR_CODE_NOT_READY.to_string()),
-        ));
+        return Ok(restore_payload(
+            failure_result(total, started, msg, Some(ERROR_CODE_NOT_READY.to_string())),
+            RestoreExtras::default(),
+        )?);
     }
     let token = token.trim().to_string();
     if token.len() < 8 {
-        return Ok(failure_result(
-            total,
-            started,
-            "令牌格式不正确（至少 8 位字符）".to_string(),
-            None,
-        ));
+        return Ok(restore_payload(
+            failure_result(
+                total,
+                started,
+                "令牌格式不正确（至少 8 位字符）".to_string(),
+                None,
+            ),
+            RestoreExtras::default(),
+        )?);
     }
     if path.trim().is_empty() {
-        return Ok(failure_result(total, started, "未选择备份文件".to_string(), None));
+        return Ok(restore_payload(
+            failure_result(total, started, "未选择备份文件".to_string(), None),
+            RestoreExtras::default(),
+        )?);
     }
     if let Err(msg) = ensure_source_allowed(&path) {
-        return Ok(failure_result(total, started, msg, None));
+        return Ok(restore_payload(
+            failure_result(total, started, msg, None),
+            RestoreExtras::default(),
+        )?);
     }
 
     let job_id = generate_job_id();
     let cancel = match state.try_begin_data_plane_job(&job_id) {
         Ok(flag) => flag,
         Err(msg) => {
-            return Ok(failure_result(
-                total,
-                started,
-                msg,
-                Some(ERROR_CODE_BUSY.to_string()),
-            ))
+            return Ok(restore_payload(
+                failure_result(total, started, msg, Some(ERROR_CODE_BUSY.to_string())),
+                RestoreExtras::default(),
+            )?)
         }
     };
 
+    let mut extras = RestoreExtras::default();
     let result = run_restore(
         &app,
         &job_id,
@@ -179,8 +219,10 @@ pub async fn photo_restore_start(
         path,
         token,
         expected_hashes,
+        expected_catalog_hash.unwrap_or_default().trim().to_string(),
         on_progress,
         started,
+        &mut extras,
     )
     .await;
     state.finish_data_plane_job(&job_id);
@@ -199,7 +241,7 @@ pub async fn photo_restore_start(
             }
         });
     }
-    Ok(result)
+    restore_payload(result, extras)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -210,8 +252,10 @@ async fn run_restore(
     path: String,
     token: String,
     expected_hashes: Vec<String>,
+    expected_catalog_hash: String,
     channel: Channel<PhotoImportProgress>,
     started: Instant,
+    extras: &mut RestoreExtras,
 ) -> PhotoImportResult {
     let mut totals = ImportTotals {
         total: expected_hashes.len() as u64,
@@ -245,7 +289,7 @@ async fn run_restore(
         };
     }
 
-    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+    let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, Some(true)).await {
         Ok(resp) => resp,
         Err(e) => {
             let _ = end_restore_job(app, job_id).await;
@@ -267,7 +311,7 @@ async fn run_restore(
         && discard_stale_import_session(app)
     {
         log::warn!("[photo_restore] 已丢弃其他容器的残留导入会话，重试建立会话");
-        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None).await {
+        begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, Some(true)).await {
             Ok(resp) => resp,
             Err(e) => {
                 let _ = end_restore_job(app, job_id).await;
@@ -300,6 +344,7 @@ async fn run_restore(
         };
     }
     let committed: HashSet<String> = begin.entry_keys.unwrap_or_default().into_iter().collect();
+    let committed_ids = begin.committed_ids.unwrap_or_default();
 
     let begin_restore = send_worker(
         app,
@@ -309,6 +354,7 @@ async fn run_restore(
             "path": path_for_grant.clone(),
             "token": token,
             "expected_hashes": expected_hashes,
+            "expected_catalog_hash": expected_catalog_hash,
         }),
         RESTORE_BEGIN_TIMEOUT,
     )
@@ -413,6 +459,8 @@ async fn run_restore(
             }
             break;
         }
+        let catalog_raw = reply.photo_catalog.clone();
+        let catalog_warning = reply.photo_catalog_warning.clone();
         let Some(photo) = reply.photo else {
             session_error = Some("备份还原响应缺少 photo 字段".to_string());
             break;
@@ -425,6 +473,7 @@ async fn run_restore(
                     file_name: photo.file_name.clone().unwrap_or_default(),
                     mime: photo.mime.clone().unwrap_or_default(),
                     size: photo.size.unwrap_or(0),
+                    file_hash: photo.file_hash.clone().unwrap_or_default(),
                     entry_key: photo.entry_key.clone().unwrap_or_default(),
                     thumb_b64: photo.thumb_b64.clone().unwrap_or_default(),
                     ..Default::default()
@@ -482,6 +531,15 @@ async fn run_restore(
                 }
 
                 if skip_current {
+                    if let Some(meta_id) = committed_ids.get(&file.entry_key).copied() {
+                        extras.existing.push(PhotoExistingRef {
+                            meta_id,
+                            file_hash: file.file_hash.clone(),
+                            display_name: file.file_name.clone(),
+                        });
+                    } else {
+                        extras.unresolved_existing += 1;
+                    }
                     if let Err(e) =
                         finish_restore_photo(app, job_id, &[], true).await
                     {
@@ -554,6 +612,7 @@ async fn run_restore(
                                 thumb_b64: file.thumb_b64.clone(),
                                 size: file.size,
                                 mime: file.mime.clone(),
+                                file_hash: file.file_hash.clone(),
                                 animated: finish.animated,
                             }),
                             MetaAppend::Skipped => totals.skipped += 1,
@@ -589,7 +648,29 @@ async fn run_restore(
                 file = FileProgress::default();
                 skip_current = false;
             }
-            "done" => break,
+            "done" => {
+                extras.catalog = catalog_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+                extras.catalog_warning = catalog_warning.or_else(|| {
+                    if catalog_raw.is_some() && extras.catalog.is_none() {
+                        Some("分类清单结构非法，导入时已跳过分类".to_string())
+                    } else {
+                        None
+                    }
+                });
+                if extras.catalog.is_some() && extras.unresolved_existing > 0 {
+                    let note = format!(
+                        "{} 张已存在照片未匹配到分类",
+                        extras.unresolved_existing
+                    );
+                    extras.catalog_warning = Some(match extras.catalog_warning.take() {
+                        Some(prev) => format!("{}；{}", prev, note),
+                        None => note,
+                    });
+                }
+                break;
+            }
             "cancelled" => {
                 cancelled = true;
                 break;
@@ -709,4 +790,35 @@ fn import_timestamp_is_monotonic() {
     let a = next_import_timestamp();
     let b = next_import_timestamp();
     assert!(b > a, "记录名时间戳必须严格递增");
-}}
+}
+
+    #[test]
+    fn restore_payload_injects_catalog_and_existing_refs() {
+        let result = PhotoImportResult {
+            ok: true,
+            imported: Vec::new(),
+            failed_records: Vec::new(),
+            skipped: 1,
+            total: 1,
+            elapsed_ms: 3,
+            error: None,
+            error_code: None,
+            cancelled: false,
+        };
+        let extras = RestoreExtras {
+            existing: vec![PhotoExistingRef {
+                meta_id: 7,
+                file_hash: "a".repeat(64),
+                display_name: "a.jpg".to_string(),
+            }],
+            catalog: Some(serde_json::json!({"v":1,"categories":[],"assignments":[]})),
+            catalog_warning: Some("降级".to_string()),
+            ..Default::default()
+        };
+        let value = restore_payload(result, extras).unwrap();
+        assert_eq!(value["existing"][0]["metaId"], 7);
+        assert_eq!(value["existing"][0]["fileHash"], "a".repeat(64));
+        assert_eq!(value["catalog"]["v"], 1);
+        assert_eq!(value["catalogWarning"], "降级");
+    }
+}

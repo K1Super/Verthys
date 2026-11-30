@@ -1424,13 +1424,20 @@ VERTHYS_API VerPersistStatus VERTHYS_CALL Verthys_VerifyPersist(
  * 存储统计（API 版本 0x0018）
  *
  * 删除后的记录/分片段与退役 COW 节点在提交时立即进入空闲区，后续写入
- * 优先复用，尾部空洞随提交截断；调用方无需也不提供手动回收入口。
+ * 优先复用，尾部空洞随提交截断；中间空洞不会自动还盘，需要显式压实。
  * ================================================================== */
 
 /* 返回当前解锁会话的活数据/可回收字节统计。只读。 */
 VERTHYS_API VerthysResult VERTHYS_CALL Verthys_GetStorageStats(
     VerthysHandle handle,
     VerthysStorageStats *out_stats);
+
+/*
+ * 存储压实（同密钥全量重建）：把活记录/文件/分片复制到紧凑新库并原子替换。
+ * 该接口不提升 VERTHYS_API_VERSION；旧核心缺少符号时调用方按“不可用”降级。
+ * 要求所有已启用模块均已解锁；失败时源库保持可打开（必要时锁定会话）。
+ */
+VERTHYS_API VerthysResult VERTHYS_CALL Verthys_Compact(VerthysHandle handle);
 
 /* ================================================================== *
  * 回退锚点维护接口（API 版本 0x0016，批量释放 0x0019）

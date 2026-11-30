@@ -31,6 +31,7 @@
 - 注释禁用语表：[references/comment-vocabulary.md](references/comment-vocabulary.md)
 - 代码审查维度附录：[references/review-standards.md](references/review-standards.md)
 - 版本号与命名契约：[references/versioning.md](references/versioning.md)
+- 拾光照片分类随备份迁移（定稿待实施）：[PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md)
 - 测试分层与跑法：[TESTING.md](TESTING.md)
 - 密钥与解锁数据流：[DATA_FLOW.md](DATA_FLOW.md)
 - 配置项与环境变量：[CONFIGURATION.md](CONFIGURATION.md)
@@ -65,6 +66,8 @@
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 分支、提交、评审与文档同步义务 | 现行 |
 | [../CHANGELOG.md](../CHANGELOG.md) | 可发布变更记录 | 现行 |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 需求规格（SRS/PRD），可验收 | 现行 |
+| [PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md) | 拾光照片分类随加密备份迁移、导出链路加固、冲突策略与结构落点 | 定稿（待实施） |
+| [photo_export_performance_plan.md](photo_export_performance_plan.md) | 照片导出数据面性能根治：临时文件直写、去 base64、流式批次与原子落盘 | P0 已实施 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 总体设计与模块职责 | 现行 |
 | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) | ADR 索引与历史决策 | 现行（含历史条目） |
 | [SECURITY_DESIGN.md](SECURITY_DESIGN.md) | 信任模型、密钥链路、威胁建模 | 现行 |

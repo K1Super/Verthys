@@ -87,7 +87,7 @@ export async function verthysImportBegin(
   try {
     const r = await invokeWithTimeout<VerthysResponse>(
       "verthys_import_begin",
-      { verthysPath: verthysPath ?? null },
+      { verthysPath: verthysPath ?? null, withIds: null },
       SESSION_BEGIN_TIMEOUT_MS,
     );
     return {
@@ -221,5 +221,18 @@ export async function verthysStorageStats(): Promise<StorageStats> {
     throw new Error(r.error ?? "存储统计失败");
   }
   return r.storage_stats;
+}
+
+/**
+ * 存储压实：把活数据复制到紧凑新库并原子替换。
+ *
+ * 记录 ID 与内容保持不变；耗时随活数据量增长（由后端 600s 上限兜底）。
+ * 失败时源库保持可打开，调用方直接提示错误即可，无需回滚前端状态。
+ */
+export async function verthysCompactStorage(): Promise<void> {
+  const r = await ipc<VerthysResponse>("verthys_compact_storage");
+  if (!r.ok) {
+    throw new Error(r.error ?? "存储整理失败");
+  }
 }
 

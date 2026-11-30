@@ -28,6 +28,7 @@ use crate::runtime::protocol::{
 use crate::runtime::worker::Worker;
 
 use super::animated;
+use super::catalog::{self, PhotoCatalog};
 use super::mime;
 use super::staged;
 use super::venc::{LightMeta, VencError, VencFrame, VencReader};
@@ -56,6 +57,11 @@ struct RestorePhoto {
 struct Job {
     reader: VencReader<BufReader<File>>,
     expected_hashes: Vec<String>,
+    /// 预览得到的分类帧指纹；空=预览时无分类帧
+    expected_catalog_hash: Option<String>,
+    catalog_payload: Option<Zeroizing<Vec<u8>>>,
+    catalog_hash: Option<String>,
+    catalog_warning: Option<String>,
     photo_index: u32,
     current: Option<RestorePhoto>,
     awaiting_finish: bool,
@@ -91,6 +97,13 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
             return error(OP_BEGIN, "预览清单哈希非法");
         }
     }
+    let expected_catalog_hash = req.expected_catalog_hash.trim().to_string();
+    if !expected_catalog_hash.is_empty()
+        && (expected_catalog_hash.len() != 64
+            || !expected_catalog_hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return error(OP_BEGIN, "预览分类指纹非法");
+    }
     let file = match File::open(&req.path) {
         Ok(f) => f,
         Err(_) => return error(OP_BEGIN, "无法打开备份文件"),
@@ -118,6 +131,14 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
         Job {
             reader,
             expected_hashes: req.expected_hashes.clone(),
+            expected_catalog_hash: if expected_catalog_hash.is_empty() {
+                None
+            } else {
+                Some(expected_catalog_hash)
+            },
+            catalog_payload: None,
+            catalog_hash: None,
+            catalog_warning: None,
             photo_index: 0,
             current: None,
             awaiting_finish: false,
@@ -164,13 +185,25 @@ pub(crate) fn handle_inspect(req: &Request) -> Response {
 
     let mut previews: Vec<MediaVencPreview> = Vec::new();
     let mut thumb_bytes = 0usize;
+    let mut catalog_payload: Option<Zeroizing<Vec<u8>>> = None;
+    let mut catalog_digest: Option<String> = None;
     loop {
         let frame = match reader.next_frame() {
             Ok(frame) => frame,
             Err(e) => return error(OP, &venc_message(e)),
         };
         match frame {
+            Some(VencFrame::Catalog(payload)) => {
+                if previews.is_empty() {
+                    return error(OP, "分类帧出现在照片清单之前");
+                }
+                catalog_digest = Some(catalog::catalog_hash(&payload));
+                catalog_payload = Some(payload);
+            }
             Some(VencFrame::Manifest(meta)) => {
+                if catalog_payload.is_some() {
+                    return error(OP, "分类帧之后不得再出现照片");
+                }
                 if previews.len() >= MAX_PREVIEWS {
                     return error(OP, "备份预览数量超出上限");
                 }
@@ -191,7 +224,11 @@ pub(crate) fn handle_inspect(req: &Request) -> Response {
                     created_at: meta.created_at,
                 });
             }
-            Some(VencFrame::Chunk(_)) => {}
+            Some(VencFrame::Chunk(_)) => {
+                if catalog_payload.is_some() {
+                    return error(OP, "分类帧之后不得再出现块帧");
+                }
+            }
             Some(VencFrame::Trailer {
                 frame_count,
                 body_bytes,
@@ -208,8 +245,27 @@ pub(crate) fn handle_inspect(req: &Request) -> Response {
                 if previews.is_empty() {
                     return error(OP, "容器内无照片");
                 }
+                let (catalog_json, catalog_warning) = match catalog_payload.as_deref() {
+                    Some(payload) => match PhotoCatalog::from_json(payload) {
+                        Ok(parsed) => match serde_json::to_string(&parsed) {
+                            Ok(json) => (Some(json), None),
+                            Err(_) => (
+                                None,
+                                Some("分类清单序列化失败，导入时将跳过分类".to_string()),
+                            ),
+                        },
+                        Err(message) => (
+                            None,
+                            Some(format!("分类清单不可用（{}），导入时将跳过分类", message)),
+                        ),
+                    },
+                    None => (None, None),
+                };
                 let mut resp = Response::ok(OP);
                 resp.photo_previews = Some(previews);
+                resp.photo_catalog = catalog_json;
+                resp.photo_catalog_hash = catalog_digest;
+                resp.photo_catalog_warning = catalog_warning;
                 return resp;
             }
             None => return error(OP, "缺少尾部校验帧"),
@@ -239,12 +295,40 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
         return read_chunk(worker, &req.job_id, job);
     }
 
-    let frame = match job.reader.next_frame() {
-        Ok(frame) => frame,
-        Err(e) => return error(OP_NEXT, &venc_message(e)),
+    let frame = loop {
+        let frame = match job.reader.next_frame() {
+            Ok(frame) => frame,
+            Err(e) => return error(OP_NEXT, &venc_message(e)),
+        };
+        match frame {
+            Some(VencFrame::Catalog(payload)) => {
+                if job.photo_index == 0 {
+                    return error(OP_NEXT, "分类帧出现在照片清单之前");
+                }
+                let digest = catalog::catalog_hash(&payload);
+                match job.expected_catalog_hash.as_deref() {
+                    Some(expected) if expected.eq_ignore_ascii_case(&digest) => {}
+                    Some(_) | None => {
+                        return error(
+                            OP_NEXT,
+                            "备份文件在预览后已变更，请重新选择文件",
+                        )
+                    }
+                }
+                job.catalog_warning = PhotoCatalog::from_json(&payload)
+                    .err()
+                    .map(|message| format!("分类清单不可用（{}），导入时将跳过分类", message));
+                job.catalog_payload = Some(payload);
+                job.catalog_hash = Some(digest);
+            }
+            other => break other,
+        }
     };
     match frame {
         Some(VencFrame::Manifest(meta)) => {
+            if job.catalog_payload.is_some() {
+                return error(OP_NEXT, "分类帧之后不得再出现照片");
+            }
             if let Some(expected) = job.expected_hashes.get(job.photo_index as usize) {
                 if meta.file_hash != *expected {
                     return error(OP_NEXT, "备份文件在预览后已变更，请重新选择文件");
@@ -305,9 +389,33 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
             if job.photo_index == 0 {
                 return error(OP_NEXT, "容器内无照片");
             }
+            if job.expected_catalog_hash.is_some() && job.catalog_payload.is_none() {
+                return error(OP_NEXT, "备份文件在预览后已变更，请重新选择文件");
+            }
+            let (catalog_json, catalog_warning) = match job.catalog_payload.as_deref() {
+                Some(payload) => match PhotoCatalog::from_json(payload) {
+                    Ok(parsed) => match serde_json::to_string(&parsed) {
+                        Ok(json) => (Some(json), None),
+                        Err(_) => (
+                            None,
+                            Some("分类清单序列化失败，导入时已跳过分类".to_string()),
+                        ),
+                    },
+                    Err(message) => (
+                        None,
+                        Some(format!("分类清单不可用（{}），导入时已跳过分类", message)),
+                    ),
+                },
+                None => (None, job.catalog_warning.clone()),
+            };
             job.finished = true;
-            photo_response(OP_NEXT, next_payload("done"))
+            let mut resp = photo_response(OP_NEXT, next_payload("done"));
+            resp.photo_catalog = catalog_json;
+            resp.photo_catalog_hash = job.catalog_hash.clone();
+            resp.photo_catalog_warning = catalog_warning;
+            resp
         }
+        Some(VencFrame::Catalog(_)) => unreachable!("分类帧已在读取循环内消费"),
         None => error(OP_NEXT, "缺少尾部校验帧"),
     }
 }

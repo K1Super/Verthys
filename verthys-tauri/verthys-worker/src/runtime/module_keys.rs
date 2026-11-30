@@ -83,6 +83,7 @@ fn kind_code(kind: &str) -> Option<u8> {
         "v2_chunk" => Some(7),
         "v2_check" => Some(8),
         "preview" => Some(9),
+        "catalog" => Some(10),
         _ => None,
     }
 }
@@ -464,7 +465,7 @@ fn open_inner(req: &Request, worker: &Worker) -> Result<OpenedContent, VencError
             }
             Ok((Zeroizing::new(Vec::new()), None))
         }
-        "meta" | "slim_meta" | "slim_chunk" | "thumb" | "chunkset" | "preview" => {
+        "meta" | "slim_meta" | "slim_chunk" | "thumb" | "chunkset" | "preview" | "catalog" => {
             Ok((opened, None))
         }
         _ => Err(VencError::Invalid),
@@ -617,7 +618,7 @@ mod tests {
     fn kind_codes_cover_every_layout_once() {
         let kinds = [
             "meta", "slim_meta", "chunk", "slim_chunk", "thumb", "chunkset", "v2_chunk",
-            "v2_check", "preview",
+            "v2_check", "preview", "catalog",
         ];
         let mut codes = Vec::new();
         for kind in kinds {

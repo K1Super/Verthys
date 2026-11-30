@@ -38,9 +38,20 @@ pub struct PhotoImportItem {
     pub thumb_b64: String,
     pub size: u64,
     pub mime: String,
+    /// 照片明文 BLAKE3（分类恢复的内容身份）
+    pub file_hash: String,
     /// 三态：候选动图格式为 true/false；其他格式缺省（不序列化为 null）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animated: Option<bool>,
+}
+
+/// 去重跳过但已存在的照片（用于把备份分类补到现有记录）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoExistingRef {
+    pub meta_id: u64,
+    pub file_hash: String,
+    pub display_name: String,
 }
 
 /// 单张失败照片（reason 限定为前端既有枚举）
@@ -98,6 +109,12 @@ pub(super) struct WorkerReply {
     pub(super) photo_damage: Option<WorkerDamageScan>,
     #[serde(default)]
     pub(super) photo_previews: Option<Vec<WorkerVencPreview>>,
+    #[serde(default)]
+    pub(super) photo_catalog: Option<String>,
+    #[serde(default)]
+    pub(super) photo_catalog_hash: Option<String>,
+    #[serde(default)]
+    pub(super) photo_catalog_warning: Option<String>,
     #[serde(default)]
     pub(super) failed_ids: Option<Vec<u64>>,
 }
@@ -186,6 +203,8 @@ pub(super) struct PhotoPayload {
     #[serde(default)]
     pub(super) size: Option<u64>,
     #[serde(default)]
+    pub(super) file_hash: Option<String>,
+    #[serde(default)]
     pub(super) entry_key: Option<String>,
     #[serde(default)]
     pub(super) chunk_index: Option<u32>,
@@ -220,7 +239,7 @@ pub(super) struct PhotoExportPayload {
     #[serde(default)]
     pub(super) mime: Option<String>,
     #[serde(default)]
-    pub(super) data_b64: Option<String>,
+    pub(super) total_bytes: Option<u64>,
     #[serde(default)]
     pub(super) file_ok: Option<bool>,
     #[serde(default)]
@@ -262,6 +281,7 @@ pub(super) struct FileProgress {
     pub(super) file_name: String,
     pub(super) mime: String,
     pub(super) size: u64,
+    pub(super) file_hash: String,
     pub(super) entry_key: String,
     pub(super) thumb_b64: String,
     pub(super) animated: Option<bool>,

@@ -30,7 +30,7 @@ pub(crate) fn detect(path: &Path, mime_type: &str) -> Result<Option<bool>, Strin
     }
 }
 
-/// 按已解密字节探测动图（备份还原与 PNG 导出没有源文件路径）。
+/// 按已解密字节探测动图（备份还原没有源文件路径）。
 pub(crate) fn detect_bytes(bytes: &[u8], mime_type: &str) -> Result<Option<bool>, String> {
     if !mime::is_animated_candidate(mime_type) {
         return Ok(None);

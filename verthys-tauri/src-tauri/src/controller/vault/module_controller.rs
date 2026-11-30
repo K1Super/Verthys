@@ -12,9 +12,10 @@ use zeroize::Zeroizing;
 
 use crate::controller::types::VerthysResponse;
 use crate::controller::vault::verthys_controller::{
-    load_existing_container_password, require_unlocked, KEY_MATERIAL_MISSING_CODE,
-    KEY_MATERIAL_MISSING_MESSAGE,
+    load_existing_container_password, reconcile_and_save, require_unlocked,
+    KEY_MATERIAL_MISSING_CODE, KEY_MATERIAL_MISSING_MESSAGE,
 };
+use crate::repository::verthys_chunks::{self, ChunkLedgerState};
 use crate::state::AppState;
 
 const MODULE_COUNT: u32 = 3;
@@ -266,5 +267,29 @@ pub async fn verthys_module_delete(
         "password": password.as_str(),
         "confirm": "DELETE",
     });
-    forward(&state, &req, MODULE_TRANSACTION_TIMEOUT)
+    let resp = forward(&state, &req, MODULE_TRANSACTION_TIMEOUT)?;
+
+    /* 模块销毁已删除该模块的记录/分片；台账需同步收敛，否则残留条目会
+     * 在下一次结算/回收时把已不存在的块当作可判定对象。失败仅记日志，
+     * 下次 GC 前的对账会继续收敛。 */
+    if resp.ok {
+        if let Some(vpath) = state.verthys_session_path() {
+            let app_for_cleanup = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                match verthys_chunks::load_chunk_ledger_state(&vpath) {
+                    Ok(load) if load.state == ChunkLedgerState::Ready => {
+                        let mut ledger = load.ledger;
+                        reconcile_and_save(&app_for_cleanup, &vpath, &mut ledger);
+                    }
+                    Ok(_) => log::warn!("[v4_module_delete] 台账缺失，跳过模块销毁后的对账"),
+                    Err(e) => log::warn!(
+                        "[v4_module_delete] 台账读取失败，跳过模块销毁后的对账: {}",
+                        e
+                    ),
+                }
+            })
+            .await;
+        }
+    }
+    Ok(resp)
 }

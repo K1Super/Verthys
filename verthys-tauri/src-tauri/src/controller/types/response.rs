@@ -119,6 +119,9 @@ pub struct VerthysResponse {
     pub failed_indices: Option<Vec<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_keys: Option<Vec<String>>,
+    /// 已 committed 条目键 → 记录 ID（仅 verthys_import_begin 按需返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed_ids: Option<std::collections::HashMap<String, u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -246,6 +249,7 @@ impl VerthysResponse {
             batch_id: None,
             failed_indices: None,
             entry_keys: None,
+            committed_ids: None,
             import_id: None,
             processed_count: None,
             total_count: None,
@@ -338,6 +342,7 @@ impl VerthysResponse {
             batch_id: None,
             failed_indices: None,
             entry_keys: None,
+            committed_ids: None,
             import_id: None,
             processed_count: None,
             total_count: None,

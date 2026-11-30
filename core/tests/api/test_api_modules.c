@@ -86,11 +86,21 @@ TEST(api_modules_roundtrip_and_policy)
         CHECK_EQ(Verthys_GetRecord(h, photo_id, &tmp), VERTHYS_ERR_POLICY);
     }
     CHECK(mod_record_equals(h, acct_id, "a-data"));
+
+    /* 压实要求已启用模块全部解锁：锁定态必须拒绝，解锁后必须保真 */
+    CHECK_EQ(Verthys_Compact(h), VERTHYS_ERR_MODULE_LOCKED);
     CHECK_EQ(Verthys_V4ModuleUnlock(h, VERTHYS_MODULE_PHOTO,
                                     "wrong", 5), VERTHYS_ERR_AUTH);
     CHECK_EQ(Verthys_V4ModuleUnlock(h, VERTHYS_MODULE_PHOTO,
                                     "mpw", 3), VERTHYS_OK);
     CHECK(mod_record_equals(h, photo_id, "p-data"));
+
+    CHECK_EQ(Verthys_Compact(h), VERTHYS_OK);
+    CHECK(mod_record_equals(h, photo_id, "p-data"));
+    CHECK(mod_record_equals(h, acct_id, "a-data"));
+    CHECK_EQ(Verthys_V4ModuleStatus(h, VERTHYS_MODULE_PHOTO, &st), VERTHYS_OK);
+    CHECK_EQ(st.enabled, 1u);
+    CHECK_EQ(st.unlocked, 1u);
 
     /* 口令轮换：旧口令失败、新口令成功；数据不变 */
     CHECK_EQ(Verthys_V4ModuleRotatePassword(h, VERTHYS_MODULE_PHOTO,

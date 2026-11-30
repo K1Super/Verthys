@@ -1,7 +1,7 @@
 /**
  * usePhotoExport.spec.ts — 桌面原生导出回归
  *
- * 覆盖：四种格式映射、错误码文案、取消、浏览器 PNG 下载路径。
+ * 覆盖：三种格式映射、错误码文案与取消路径。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { effectScope, shallowRef, type EffectScope } from "vue";
@@ -23,13 +23,11 @@ vi.mock("./utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./utils")>();
   return {
     ...actual,
-    convertToPngBytes: vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
     downloadBlob: vi.fn(),
   };
 });
 
 import { usePhotoExport } from "./usePhotoExport";
-import { convertToPngBytes, downloadBlob } from "./utils";
 import type { PhotoEntry } from "./types";
 
 const photo = (id: number): PhotoEntry => ({
@@ -88,7 +86,6 @@ describe("usePhotoExport — 桌面原生链路", () => {
     ["single", "venc-single"],
     ["multiple", "venc-multiple"],
     ["original", "original"],
-    ["png", "png"],
   ] as const)("格式 %s 映射到原生 %s", async (uiFormat, nativeFormat) => {
     exportStartMock.mockResolvedValue(nativeOk(1));
     const ctx = makeExport([photo(1)]);
@@ -134,6 +131,7 @@ describe("usePhotoExport — 桌面原生链路", () => {
   });
 
   it("原生失败明细按原因分类计入结果", async () => {
+    /* 保留最小失败路径回归：失败计数与状态文案由结果派生 */
     exportStartMock.mockResolvedValue({
       ok: false, exported: 1, total: 2, elapsedMs: 1, cancelled: false,
       failed: [{ index: 1, name: "p2.jpg", reason: "decrypt-failed" }],
@@ -149,24 +147,3 @@ describe("usePhotoExport — 桌面原生链路", () => {
   });
 });
 
-describe("usePhotoExport — 浏览器 PNG", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("使用内存字节转换并下载", async () => {
-    const ph = photo(9);
-    ph.rawBytes = new Uint8Array([1, 2, 3]);
-    const ctx = makeExport([ph], false);
-    try {
-      ctx.api.exportFormat.value = "png";
-      ctx.api.exportSelectedIds.value = new Set([9]);
-      await ctx.api.doExport();
-      expect(exportStartMock).not.toHaveBeenCalled();
-      expect(convertToPngBytes).toHaveBeenCalledTimes(1);
-      expect(downloadBlob).toHaveBeenCalledTimes(1);
-    } finally {
-      ctx.scope.stop();
-    }
-  });
-});

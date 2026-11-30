@@ -289,6 +289,18 @@ if (r != VERTHYS_OK) {
 - 内存：调用方提供结构体，库填充。
 - 线程安全：MT-Unsafe（内部持会话互斥量）。
 
+### Verthys_Compact（可选符号，不提升 API 版本）
+`VERTHYS_API VerthysResult VERTHYS_CALL Verthys_Compact(VerthysHandle handle);`
+- 语义：同密钥存储压实。以当前 `K_c`/epoch/模块密钥重建空容器，按原记录 ID 复制全部活记录、
+  文件与分片，回读复核后单次原子替换源文件；旧库进入安全删除流程。记录 ID 与内容保持不变，
+  前台缓存无需失效。
+- 前置：会话已解锁，且所有已启用模块均已解锁（复制需要模块密钥）；批量导入推迟窗口内拒绝。
+- 失败：源库保持可打开；若替换后的回退锚点推进或重开失败，会话可能被锁定，调用方应引导重新解锁。
+- 返回：`VERTHYS_OK` / `VERTHYS_ERR_LOCKED` / `VERTHYS_ERR_MODULE_LOCKED` / `VERTHYS_ERR_POLICY` /
+  `VERTHYS_ERR_IO` / `VERTHYS_ERR_CORRUPT` / `VERTHYS_ERR_RESOURCE_LIMIT`。
+- 线程安全：MT-Unsafe（内部持会话互斥量）。
+- 兼容：旧核心缺少该符号时，调用方按“整理不可用”降级；`VERTHYS_API_VERSION` 不变。
+
 ### Verthys_VerifyIntegrity
 `VERTHYS_API VerthysResult VERTHYS_CALL Verthys_VerifyIntegrity(VerthysHandle handle, uint64_t *out_failed_lids, uint64_t max_failed, uint64_t *out_failed_count);`
 - 语义：遍历全部数据块做 AEAD 标签校验 + Merkle 树哈希校验；输出损坏记录 ID 列表（`out_failed_lids`，

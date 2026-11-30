@@ -138,8 +138,14 @@ export function isSlimLayout(meta: { fmt?: number }): boolean {
 /** VENC 文件魔数文本（4 字节 ASCII） */
 export const VENC_MAGIC_TEXT = "VENC";
 
-/** 导出协议格式版本：可移植明文块载荷 */
+/** 导出协议基础版本：无分类清单的可移植明文块载荷 */
 export const VENC_VERSION = 3;
+
+/** 含加密分类帧的容器版本 */
+export const VENC_VERSION_CATALOG = 4;
+
+/** 读取侧最低支持版本（存量备份继续可读） */
+export const VENC_VERSION_MIN_SUPPORTED = 3;
 
 /** 导出令牌派生迭代次数（WebCrypto PBKDF2-SHA256，写入头部自描述） */
 export const VENC_KDF_ITERATIONS = 600_000;
@@ -164,6 +170,9 @@ export const VENC_FRAME_TYPE_CHUNK = 2;
 
 /** 帧类型：尾部校验帧（frame_count + body_bytes 交叉校验） */
 export const VENC_FRAME_TYPE_TRAILER = 3;
+
+/** 帧类型：加密分类帧（仅版本 4；至多一帧，位于尾部帧之前） */
+export const VENC_FRAME_TYPE_CATALOG = 4;
 
 /** 解析容器帧数上限（拒绝恶意超大 frame_count 引发的无效分配） */
 export const PARSE_MAX_FRAME_COUNT = 100_000;

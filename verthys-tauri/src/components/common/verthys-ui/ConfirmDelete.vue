@@ -14,11 +14,14 @@
     />
 -->
 <template>
+  <!-- 二级确认：必须高于拉起它的普通弹窗（9999）。弹窗可能异步挂载、
+       其 Teleport 节点更晚落入 body，同层级下会反过来盖住本确认窗。 -->
   <CosmicOverlay
     :show="show"
     width="400px"
     role="alertdialog"
     initial-focus=".btn-neutral"
+    :overlay-z="10000"
     aria-labelledby="cd-confirm-title"
     @close="onCancel"
   >

@@ -31,7 +31,12 @@ use crate::runtime::content_crypto;
  * ------------------------------------------------------------------ */
 
 pub(crate) const VENC_MAGIC: &[u8; 4] = b"VENC";
-pub(crate) const VENC_VERSION: u16 = 3;
+/// 无分类清单的基础版本
+pub(crate) const VENC_VERSION_BASE: u16 = 3;
+/// 含加密分类帧的版本
+pub(crate) const VENC_VERSION_CATALOG: u16 = 4;
+/// 读取侧最低支持版本（存量备份继续可读）
+pub(crate) const VENC_VERSION_MIN_SUPPORTED: u16 = 3;
 pub(crate) const VENC_KDF_ID_PBKDF2_SHA256: u16 = 1;
 pub(crate) const VENC_KDF_ITERATIONS: u32 = 600_000;
 pub(crate) const VENC_OUTER_HEADER_BYTES: usize = 42;
@@ -47,6 +52,8 @@ pub(crate) const VENC_TRAILER_PAYLOAD_BYTES: usize = 12;
 pub(crate) const VENC_FRAME_TYPE_LIGHT_META: u8 = 1;
 pub(crate) const VENC_FRAME_TYPE_CHUNK: u8 = 2;
 pub(crate) const VENC_FRAME_TYPE_TRAILER: u8 = 3;
+/// 加密分类帧（仅版本 4；至多一帧，位于尾部帧之前）
+pub(crate) const VENC_FRAME_TYPE_CATALOG: u8 = 4;
 
 /// 单帧负载上限（与前端 PARSE_MAX_FRAME_BYTES 一致）
 pub(crate) const VENC_MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -161,20 +168,35 @@ fn is_hex64(text: &str) -> bool {
 ///
 /// 容器总字节在每次产出前累计校验；超限返回 `TooLarge`，调用方中止
 /// 暂存文件，不会留下超限产物。
+#[derive(Clone)]
 pub(crate) struct VencWriter {
     content_key: Zeroizing<[u8; VENC_KEY_LEN]>,
     salt: [u8; VENC_SALT_LEN],
+    version: u16,
     seq: u32,
     frame_count: u32,
     body_bytes: u64,
     produced: u64,
     max_bytes: u64,
+    catalog_written: bool,
 }
 
 impl VencWriter {
-    /// 创建打包器：派生 KEK、生成内容密钥并封装，返回 (writer, 前缀字节)。
+    /// 创建基础版本打包器（无分类帧）。
     pub(crate) fn new(token: &str) -> Result<(Self, Vec<u8>), VencError> {
+        Self::new_with_version(token, VENC_VERSION_BASE)
+    }
+
+    /// 创建分类版本打包器（必须写出分类帧后才能收尾）。
+    pub(crate) fn new_with_catalog(token: &str) -> Result<(Self, Vec<u8>), VencError> {
+        Self::new_with_version(token, VENC_VERSION_CATALOG)
+    }
+
+    fn new_with_version(token: &str, version: u16) -> Result<(Self, Vec<u8>), VencError> {
         if token.is_empty() {
+            return Err(VencError::Invalid);
+        }
+        if !(VENC_VERSION_BASE..=VENC_VERSION_CATALOG).contains(&version) {
             return Err(VencError::Invalid);
         }
         let salt: [u8; VENC_SALT_LEN] =
@@ -184,7 +206,7 @@ impl VencWriter {
         let content_key: Zeroizing<[u8; VENC_KEY_LEN]> =
             Zeroizing::new(content_crypto::random_bytes().map_err(|_| VencError::Internal)?);
 
-        let header = build_header(&salt, &iv);
+        let header = build_header(version, &salt, &iv);
         let kek = derive_kek(token, &salt, VENC_KDF_ITERATIONS)?;
         let cipher = Aes256Gcm::new_from_slice(&kek[..]).map_err(|_| VencError::Internal)?;
         let wrapped = cipher
@@ -208,11 +230,13 @@ impl VencWriter {
             VencWriter {
                 content_key,
                 salt,
+                version,
                 seq: 0,
                 frame_count: 0,
                 body_bytes: 0,
                 produced: VENC_PREFIX_BYTES as u64,
                 max_bytes: VENC_MAX_CONTAINER_BYTES,
+                catalog_written: false,
             },
             prefix,
         ))
@@ -232,8 +256,24 @@ impl VencWriter {
         self.write_frame(VENC_FRAME_TYPE_CHUNK, chunk)
     }
 
+    /// 写出加密分类帧；仅分类版本可用，且必须位于尾部帧之前。
+    pub(crate) fn write_catalog(&mut self, payload: &[u8]) -> Result<Vec<u8>, VencError> {
+        if self.version != VENC_VERSION_CATALOG {
+            return Err(VencError::Invalid);
+        }
+        if self.catalog_written || payload.is_empty() {
+            return Err(VencError::Invalid);
+        }
+        let frame = self.write_frame(VENC_FRAME_TYPE_CATALOG, payload)?;
+        self.catalog_written = true;
+        Ok(frame)
+    }
+
     /// 写出尾部校验帧；返回的字节必须是容器最后一段。
     pub(crate) fn finish(&mut self) -> Result<Vec<u8>, VencError> {
+        if self.version == VENC_VERSION_CATALOG && !self.catalog_written {
+            return Err(VencError::Invalid);
+        }
         let mut payload = Zeroizing::new([0u8; VENC_TRAILER_PAYLOAD_BYTES]);
         payload[..4].copy_from_slice(&self.frame_count.to_be_bytes());
         payload[4..].copy_from_slice(&self.body_bytes.to_be_bytes());
@@ -289,12 +329,21 @@ impl VencWriter {
     fn set_max_bytes(&mut self, max: u64) {
         self.max_bytes = max;
     }
+
+    #[cfg(test)]
+    fn write_catalog_unchecked(&mut self, payload: &[u8]) -> Result<Vec<u8>, VencError> {
+        self.write_frame(VENC_FRAME_TYPE_CATALOG, payload)
+    }
 }
 
-fn build_header(salt: &[u8; VENC_SALT_LEN], iv: &[u8; VENC_IV_LEN]) -> [u8; VENC_OUTER_HEADER_BYTES] {
+fn build_header(
+    version: u16,
+    salt: &[u8; VENC_SALT_LEN],
+    iv: &[u8; VENC_IV_LEN],
+) -> [u8; VENC_OUTER_HEADER_BYTES] {
     let mut header = [0u8; VENC_OUTER_HEADER_BYTES];
     header[..4].copy_from_slice(VENC_MAGIC);
-    header[4..6].copy_from_slice(&VENC_VERSION.to_be_bytes());
+    header[4..6].copy_from_slice(&version.to_be_bytes());
     header[6..8].copy_from_slice(&0u16.to_be_bytes());
     header[8..10].copy_from_slice(&VENC_KDF_ID_PBKDF2_SHA256.to_be_bytes());
     header[10..14].copy_from_slice(&VENC_KDF_ITERATIONS.to_be_bytes());
@@ -370,6 +419,8 @@ fn encrypt_frame(
 pub(crate) enum VencFrame {
     Manifest(LightMeta),
     Chunk(Zeroizing<Vec<u8>>),
+    /// 分类帧原始明文（由上层解析为 PhotoCatalog）
+    Catalog(Zeroizing<Vec<u8>>),
     Trailer { frame_count: u32, body_bytes: u64 },
 }
 
@@ -378,12 +429,14 @@ pub(crate) struct VencReader<R: Read> {
     reader: R,
     content_key: Zeroizing<[u8; VENC_KEY_LEN]>,
     salt: [u8; VENC_SALT_LEN],
+    version: u16,
     seq: u32,
     bytes_read: u64,
     total_bytes: u64,
     frame_count: u32,
     body_bytes: u64,
     trailer_seen: bool,
+    catalog_seen: bool,
 }
 
 impl<R: Read> VencReader<R> {
@@ -405,7 +458,7 @@ impl<R: Read> VencReader<R> {
             return Err(VencError::Corrupt);
         }
         let version = u16::from_be_bytes([header[4], header[5]]);
-        if version != VENC_VERSION {
+        if !(VENC_VERSION_MIN_SUPPORTED..=VENC_VERSION_CATALOG).contains(&version) {
             return Err(VencError::Unsupported);
         }
         let flags = u16::from_be_bytes([header[6], header[7]]);
@@ -449,12 +502,14 @@ impl<R: Read> VencReader<R> {
             reader,
             content_key,
             salt,
+            version,
             seq: 0,
             bytes_read: VENC_PREFIX_BYTES as u64,
             total_bytes,
             frame_count: 0,
             body_bytes: 0,
             trailer_seen: false,
+            catalog_seen: false,
         })
     }
 
@@ -484,9 +539,19 @@ impl<R: Read> VencReader<R> {
         let len = u32::from_be_bytes([header[5], header[6], header[7], header[8]]);
         if !matches!(
             frame_type,
-            VENC_FRAME_TYPE_LIGHT_META | VENC_FRAME_TYPE_CHUNK | VENC_FRAME_TYPE_TRAILER
+            VENC_FRAME_TYPE_LIGHT_META
+                | VENC_FRAME_TYPE_CHUNK
+                | VENC_FRAME_TYPE_TRAILER
+                | VENC_FRAME_TYPE_CATALOG
         ) {
             return Err(VencError::Corrupt);
+        }
+        /* 分类帧只属于版本 4，且全容器至多一帧。 */
+        if frame_type == VENC_FRAME_TYPE_CATALOG {
+            if self.version < VENC_VERSION_CATALOG || self.catalog_seen {
+                return Err(VencError::Corrupt);
+            }
+            self.catalog_seen = true;
         }
         if seq != self.seq {
             return Err(VencError::Corrupt);
@@ -564,6 +629,7 @@ impl<R: Read> VencReader<R> {
                 let plain = Zeroizing::new(plain);
                 Ok(Some(VencFrame::Manifest(LightMeta::from_json(&plain)?)))
             }
+            VENC_FRAME_TYPE_CATALOG => Ok(Some(VencFrame::Catalog(Zeroizing::new(plain)))),
             _ => Ok(Some(VencFrame::Chunk(Zeroizing::new(plain)))),
         }
     }
@@ -574,6 +640,9 @@ impl<R: Read> VencReader<R> {
             return Err(VencError::Corrupt);
         }
         if !self.trailer_seen {
+            return Err(VencError::Corrupt);
+        }
+        if self.version == VENC_VERSION_CATALOG && !self.catalog_seen {
             return Err(VencError::Corrupt);
         }
         Ok(())
@@ -623,6 +692,7 @@ mod tests {
             match reader.next_frame()? {
                 Some(VencFrame::Manifest(m)) => metas.push(m),
                 Some(VencFrame::Chunk(c)) => chunks.push(c.to_vec()),
+                Some(VencFrame::Catalog(_)) => {}
                 Some(VencFrame::Trailer {
                     frame_count,
                     body_bytes,
@@ -641,7 +711,7 @@ mod tests {
     fn header_layout_matches_frontend_contract() {
         let bytes = pack();
         assert_eq!(&bytes[..4], VENC_MAGIC);
-        assert_eq!(u16::from_be_bytes([bytes[4], bytes[5]]), VENC_VERSION);
+        assert_eq!(u16::from_be_bytes([bytes[4], bytes[5]]), VENC_VERSION_BASE);
         assert_eq!(u16::from_be_bytes([bytes[6], bytes[7]]), 0);
         assert_eq!(
             u16::from_be_bytes([bytes[8], bytes[9]]),
@@ -661,6 +731,130 @@ mod tests {
         let json = &frame[VENC_FRAME_HEADER_BYTES + VENC_NONCE_LEN
             ..VENC_FRAME_HEADER_BYTES + VENC_NONCE_LEN + len];
         assert!(!json.is_empty());
+    }
+
+    fn pack_with_catalog(catalog: &[u8]) -> Vec<u8> {
+        let (mut w, prefix) = VencWriter::new_with_catalog(TOKEN).unwrap();
+        let mut out = prefix;
+        out.extend_from_slice(&w.write_manifest(&meta("a.jpg", 1, "")).unwrap());
+        out.extend_from_slice(&w.write_chunk(b"payload").unwrap());
+        out.extend_from_slice(&w.write_catalog(catalog).unwrap());
+        out.extend_from_slice(&w.finish().unwrap());
+        out
+    }
+
+    #[test]
+    fn catalog_payload_roundtrip_through_encrypted_frame() {
+        use crate::runtime::media::catalog::{
+            CatalogCategory, CatalogInput, PhotoCatalog,
+        };
+        let input = CatalogInput {
+            v: 1,
+            categories: vec![CatalogCategory {
+                name: "旅行".to_string(),
+                created_at: 1_763_500_000_000,
+            }],
+            assignments: vec![(7, 0)],
+        };
+        input.validate().unwrap();
+        let catalog = input.to_catalog(vec![(
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262".to_string(),
+            0,
+        )]);
+        let payload = catalog.to_json().unwrap();
+        let bytes = pack_with_catalog(&payload);
+
+        let mut reader = VencReader::open(Cursor::new(&bytes), bytes.len() as u64, TOKEN).unwrap();
+        let mut parsed = None;
+        loop {
+            match reader.next_frame().unwrap() {
+                Some(VencFrame::Catalog(payload)) => {
+                    parsed = Some(PhotoCatalog::from_json(&payload).unwrap());
+                }
+                Some(VencFrame::Trailer {
+                    frame_count,
+                    body_bytes,
+                }) => {
+                    reader.verify_trailer(frame_count, body_bytes).unwrap();
+                    break;
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        let parsed = parsed.expect("必须读到分类帧");
+        assert_eq!(parsed.categories, catalog.categories);
+        assert_eq!(parsed.assignments, catalog.assignments);
+    }
+
+    #[test]
+    fn catalog_frame_roundtrip_and_version() {
+        let bytes = pack_with_catalog(br#"{"v":1,"categories":[],"assignments":[]}"#);
+        assert_eq!(u16::from_be_bytes([bytes[4], bytes[5]]), VENC_VERSION_CATALOG);
+        let mut reader = VencReader::open(Cursor::new(&bytes), bytes.len() as u64, TOKEN).unwrap();
+        let mut catalog = None;
+        loop {
+            match reader.next_frame().unwrap() {
+                Some(VencFrame::Manifest(_)) | Some(VencFrame::Chunk(_)) => {}
+                Some(VencFrame::Catalog(payload)) => catalog = Some(payload.to_vec()),
+                Some(VencFrame::Trailer {
+                    frame_count,
+                    body_bytes,
+                }) => {
+                    reader.verify_trailer(frame_count, body_bytes).unwrap();
+                    break;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(
+            catalog.unwrap(),
+            br#"{"v":1,"categories":[],"assignments":[]}"#.to_vec()
+        );
+    }
+
+    #[test]
+    fn catalog_requires_version_and_single_frame() {
+        let (mut base, _prefix) = VencWriter::new(TOKEN).unwrap();
+        assert_eq!(base.write_catalog(b"{}").unwrap_err(), VencError::Invalid);
+
+        let (mut writer, prefix) = VencWriter::new_with_catalog(TOKEN).unwrap();
+        assert_eq!(writer.finish().unwrap_err(), VencError::Invalid);
+        writer.write_manifest(&meta("a.jpg", 1, "")).unwrap();
+        writer.write_chunk(b"x").unwrap();
+        writer.write_catalog(b"{}").unwrap();
+        assert_eq!(writer.write_catalog(b"{}").unwrap_err(), VencError::Invalid);
+        let mut bytes = prefix;
+        bytes.extend_from_slice(&writer.finish().unwrap());
+        assert!(bytes.len() > VENC_PREFIX_BYTES);
+    }
+
+    #[test]
+    fn v3_catalog_frame_is_rejected() {
+        /* 版本 3 容器内出现分类帧：读取侧必须拒绝，而不是当作块帧。 */
+        let (mut writer, prefix) = VencWriter::new(TOKEN).unwrap();
+        writer.write_manifest(&meta("a.jpg", 1, "")).unwrap();
+        writer.write_chunk(b"x").unwrap();
+        let catalog_frame = writer.write_catalog_unchecked(b"{}").unwrap();
+        let trailer = writer.finish().unwrap();
+        let mut bytes = prefix;
+        bytes.extend_from_slice(&catalog_frame);
+        bytes.extend_from_slice(&trailer);
+
+        let mut reader = VencReader::open(Cursor::new(&bytes), bytes.len() as u64, TOKEN).unwrap();
+        let mut rejected = false;
+        loop {
+            match reader.next_frame() {
+                Ok(Some(VencFrame::Trailer { .. })) | Ok(None) => break,
+                Ok(Some(_)) => {}
+                Err(VencError::Corrupt) => {
+                    rejected = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(rejected, "版本 3 必须拒绝分类帧");
     }
 
     #[test]
@@ -801,7 +995,7 @@ mod tests {
     fn unsupported_version_and_kdf_are_rejected() {
         let bytes = pack();
         let mut version = bytes.clone();
-        version[4..6].copy_from_slice(&4u16.to_be_bytes());
+        version[4..6].copy_from_slice(&(VENC_VERSION_CATALOG + 1).to_be_bytes());
         assert_eq!(
             read_all(&version, TOKEN).unwrap_err(),
             VencError::Unsupported

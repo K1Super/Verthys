@@ -45,7 +45,7 @@ const KEY_OP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 内容加解密超时：单块上限 1MiB，30 秒覆盖极端机器抖动
 const CRYPT_OP_TIMEOUT: Duration = Duration::from_secs(30);
 
-const CRYPT_KINDS: [&str; 9] = [
+const CRYPT_KINDS: [&str; 10] = [
     "meta",
     "chunk",
     "slim_meta",
@@ -55,6 +55,7 @@ const CRYPT_KINDS: [&str; 9] = [
     "v2_chunk",
     "v2_check",
     "preview",
+    "catalog",
 ];
 
 /// 内容模块 → 模块索引（0=photo，2=fileverthys）。
@@ -402,6 +403,7 @@ mod tests {
 
         assert!(ensure_kind("meta", &CRYPT_KINDS).is_ok());
         assert!(ensure_kind("v2_check", &CRYPT_KINDS).is_ok());
+        assert!(ensure_kind("catalog", &CRYPT_KINDS).is_ok());
         assert!(ensure_kind("plaintext", &CRYPT_KINDS).is_err());
         assert!(ensure_kind("", &CRYPT_KINDS).is_err());
     }

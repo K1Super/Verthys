@@ -84,8 +84,12 @@ pub enum WriterCommand {
     },
     /// 写入派生缓存记录（当前仅照片预览）：不依赖导入会话，按记录名
     /// 幂等（已存在则复用），不进入 WAL/去重集合。
+    ///
+    /// owner_id 非 0 时同步登记块台账（预览 → 所属 meta），使删除级联在
+    /// meta 不可解密时仍能凭台账回收派生记录。
     AppendDerived {
         record: BatchRecordInput,
+        owner_id: u64,
         /// 返回记录 ID（已存在时为既有 ID）
         reply: tokio::sync::oneshot::Sender<Result<u64, String>>,
     },
@@ -309,8 +313,12 @@ fn writer_loop(
             } => {
                 let _ = reply.send(process_append_removed(&state, &keys, &record_ids));
             }
-            WriterCommand::AppendDerived { record, reply } => {
-                let _ = reply.send(process_append_derived(&state, record));
+            WriterCommand::AppendDerived {
+                record,
+                owner_id,
+                reply,
+            } => {
+                let _ = reply.send(process_append_derived(&state, record, owner_id));
             }
         }
         heartbeat.store(now_ms(), Ordering::SeqCst);

@@ -39,6 +39,7 @@ pub async fn verthys_import_begin(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     verthys_path: Option<String>,
+    with_ids: Option<bool>,
 ) -> Result<VerthysResponse, String> {
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::IMPORT_BEGIN) {
@@ -123,6 +124,11 @@ pub async fn verthys_import_begin(
 
     // 收集恢复的 committed_keys（供前端去重）+ 累计 committed 计数
     let entry_keys: Vec<String> = session.committed_keys.iter().cloned().collect();
+    let committed_ids = if with_ids.unwrap_or(false) {
+        Some(session.committed_ids.clone())
+    } else {
+        None
+    };
     let total_committed = session.total_committed;
 
     log::info!(
@@ -168,6 +174,7 @@ pub async fn verthys_import_begin(
     let mut resp = VerthysResponse::ok("verthys_import_begin");
     resp.import_id = Some(import_id);
     resp.entry_keys = Some(entry_keys);
+    resp.committed_ids = committed_ids;
     resp.total_count = Some(total_committed);
     Ok(resp)
 }

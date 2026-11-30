@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,11 +42,20 @@ use crate::repository::container_layout;
 /// 记录 ID 自 1 起单调分配且永不复用，本值不会与真实归属冲突。
 pub const UNVERIFIABLE_OWNER: u64 = u64::MAX;
 
+/// 台账日志追加与快照压缩的进程内串行锁。
+///
+/// 预览懒生成与 GC/会话结束可能来自不同线程：无锁时日志行可能交错，
+/// 或快照压缩删除日志的窗口吞掉刚追加的归属声明。
+fn ledger_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 /// 外置块记录 ID → 拥有者 meta 记录 ID 映射（0 = 未被引用，孤儿候选）
 ///
 /// chunk 记录 lid（键）→ owner meta lid（值）。owner 为 0 表示块已上传
 /// 但尚未被任何 meta 引用。仅由导入单写者线程持有与修改。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ChunkLedger {
     /// 块记录 ID → 拥有者记录 ID（0 = 未被引用）
     entries: HashMap<u64, u64>,
@@ -70,6 +80,19 @@ impl ChunkLedger {
     /// 结算路径据此判断归属是否真的发生变化，避免无变更时重写台账文件。
     pub fn owner_of(&self, chunk_id: u64) -> Option<u64> {
         self.entries.get(&chunk_id).copied()
+    }
+
+    /// 台账是否没有任何条目（空台账不等于“容器无块”，调用方需自行判定）
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// 是否存在“归属不可证明”的冻结条目。
+    ///
+    /// 只要存在，就说明容器内有 meta 无法解密；删除任意无法展开的 meta
+    /// 都可能留下冻结块，调用方必须 fail-closed。
+    pub fn has_unverifiable(&self) -> bool {
+        self.entries.values().any(|owner| *owner == UNVERIFIABLE_OWNER)
     }
 
     /// 返回 owner==0（未被任何 meta 引用）的块记录 ID，升序
@@ -185,18 +208,82 @@ fn parse_ledger_file(path: &Path) -> Result<ChunkLedger, String> {
     Ok(ledger)
 }
 
-/// 从磁盘加载台账；文件不存在时返回空台账
-pub fn load_chunk_ledger(verthys_path: &str) -> Result<ChunkLedger, String> {
+/// 台账加载状态。
+///
+/// `Missing` 表示快照与追加日志均不存在：此时返回的空台账**不是**权威事实，
+/// 删除/回收必须 fail-closed 或先从容器记录重建，禁止把它当作“没有任何块”。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkLedgerState {
+    Ready,
+    Missing,
+}
+
+/// 台账加载结果（台账 + 可用性状态）
+pub struct ChunkLedgerLoad {
+    pub ledger: ChunkLedger,
+    pub state: ChunkLedgerState,
+}
+
+/// 从磁盘加载台账并返回可用性状态；损坏向上传播，缺失返回 Missing + 空台账
+pub fn load_chunk_ledger_state(verthys_path: &str) -> Result<ChunkLedgerLoad, String> {
     let primary = container_layout::chunk_ledger_file_for(verthys_path);
+    let journal = container_layout::chunk_ledger_journal_file_for(verthys_path);
+    let missing = !primary.exists() && !journal.exists();
     let mut ledger = if primary.exists() {
         parse_ledger_file(&primary)?
     } else {
         ChunkLedger::default()
     };
 
-    let journal = container_layout::chunk_ledger_journal_file_for(verthys_path);
     apply_journal_file(&journal, &mut ledger)?;
-    Ok(ledger)
+    Ok(ChunkLedgerLoad {
+        ledger,
+        state: if missing {
+            ChunkLedgerState::Missing
+        } else {
+            ChunkLedgerState::Ready
+        },
+    })
+}
+
+/// 从磁盘加载台账；文件不存在时返回空台账
+///
+/// 仅适用于“空台账不影响正确性”的路径（状态展示、会话初始化）。删除与
+/// 孤儿回收必须使用 [`load_chunk_ledger_state`] 区分缺失与真空台账。
+pub fn load_chunk_ledger(verthys_path: &str) -> Result<ChunkLedger, String> {
+    Ok(load_chunk_ledger_state(verthys_path)?.ledger)
+}
+
+/// 台账与存活记录集合的对账结果（观测用）
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerReconcile {
+    /// 记录 ID 已不存在、从台账移除的条目数
+    pub removed: usize,
+    /// 拥有者记录 ID 已不存在、改写为孤儿候选的条目数
+    pub orphaned: usize,
+}
+
+/// 按存活记录集合对账台账：
+///   - 块记录 ID 已不存在 → 移除条目（已删块不再参与任何判定）；
+///   - 拥有者 ID 已不存在 → 改写 owner=0，交给孤儿回收；
+///   - 冻结值与真实拥有者保持不变。
+pub fn reconcile_chunk_ledger(
+    ledger: &mut ChunkLedger,
+    live: &HashSet<u64>,
+) -> LedgerReconcile {
+    let before = ledger.entries.len();
+    ledger
+        .entries
+        .retain(|chunk_id, _| live.contains(chunk_id));
+    let removed = before.saturating_sub(ledger.entries.len());
+    let mut orphaned = 0usize;
+    for (_, owner) in ledger.entries.iter_mut() {
+        if *owner != 0 && *owner != UNVERIFIABLE_OWNER && !live.contains(owner) {
+            *owner = 0;
+            orphaned += 1;
+        }
+    }
+    LedgerReconcile { removed, orphaned }
 }
 
 /// 追加台账变更（块上传 owner=0 / meta 认领 owner>0）。
@@ -215,6 +302,9 @@ pub fn append_chunk_ledger_entries(
     if entries.is_empty() {
         return Ok(());
     }
+    let _guard = ledger_io_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     container_layout::ensure_sidecar_dir(verthys_path)?;
     let journal = container_layout::chunk_ledger_journal_file_for(verthys_path);
     let mut file = OpenOptions::new()
@@ -245,6 +335,9 @@ pub fn append_chunk_ledger_entries(
 /// 保守 GC（不删）。rename 在 Windows 上目标不存在时原子替换。
 /// 目录保障失败同样上抛。
 pub fn save_chunk_ledger(verthys_path: &str, ledger: &ChunkLedger) -> Result<(), String> {
+    let _guard = ledger_io_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     container_layout::ensure_sidecar_dir(verthys_path)?;
     let path = container_layout::chunk_ledger_file_for(verthys_path);
     let mut tmp = path.clone();
@@ -302,6 +395,41 @@ mod tests {
         let ledger = load_chunk_ledger(&verthys_path).unwrap();
         assert!(ledger.entries.is_empty());
         assert!(ledger.garbage_ids().is_empty());
+    }
+
+    #[test]
+    fn test_load_state_distinguishes_missing_from_empty() {
+        let dir = tempdir().unwrap();
+        let verthys_path = make_verthys_path(dir.path());
+        let load = load_chunk_ledger_state(&verthys_path).unwrap();
+        assert_eq!(load.state, ChunkLedgerState::Missing);
+        assert!(load.ledger.entries.is_empty());
+
+        // 只有追加日志也算 Ready：台账可从日志恢复，不得误判为缺失
+        append_chunk_ledger_entries(&verthys_path, &[(7, 11)]).unwrap();
+        let load = load_chunk_ledger_state(&verthys_path).unwrap();
+        assert_eq!(load.state, ChunkLedgerState::Ready);
+        assert_eq!(load.ledger.owner_of(7), Some(11));
+    }
+
+    #[test]
+    fn test_reconcile_removes_missing_and_orphans() {
+        let mut ledger = ChunkLedger::default();
+        ledger.set_owner(1, 100); // 块与拥有者都在
+        ledger.set_owner(2, 200); // 块在、拥有者已删 → 孤儿
+        ledger.set_owner(3, 0); // 已是孤儿
+        ledger.set_owner(4, 100); // 块已删 → 移除
+        ledger.set_owner(5, UNVERIFIABLE_OWNER); // 冻结值保持
+
+        let live: HashSet<u64> = [1u64, 2, 3, 5, 100].into_iter().collect();
+        let stats = reconcile_chunk_ledger(&mut ledger, &live);
+        assert_eq!(stats.removed, 1);
+        assert_eq!(stats.orphaned, 1);
+        assert_eq!(ledger.owner_of(1), Some(100));
+        assert_eq!(ledger.owner_of(2), Some(0));
+        assert_eq!(ledger.owner_of(3), Some(0));
+        assert_eq!(ledger.owner_of(4), None);
+        assert_eq!(ledger.owner_of(5), Some(UNVERIFIABLE_OWNER));
     }
 
     #[test]

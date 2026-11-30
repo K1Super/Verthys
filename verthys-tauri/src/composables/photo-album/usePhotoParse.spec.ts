@@ -46,8 +46,10 @@ const restoreOk = {
   imported: [{
     metaId: 5, name: "parsed_1_0", displayName: "a.jpg",
     thumbB64: "", size: 3, mime: "image/jpeg",
+    fileHash: "a".repeat(64),
   }],
   failedRecords: [], skipped: 0, total: 1, elapsedMs: 1, cancelled: false,
+  existing: [],
 };
 
 function makeParse(isTauri = true) {
@@ -73,7 +75,7 @@ function makeParse(isTauri = true) {
 describe("usePhotoParse — 原生预览与还原", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    parseStartMock.mockResolvedValue(previews);
+    parseStartMock.mockResolvedValue({ previews, catalogHash: "b".repeat(64) });
     restoreStartMock.mockResolvedValue(restoreOk);
   });
 
@@ -119,6 +121,7 @@ describe("usePhotoParse — 原生预览与还原", () => {
     expect(restoreStartMock).toHaveBeenCalledTimes(1);
     expect(restoreStartMock.mock.calls[0][0]).toBe("C:/b.venc");
     expect(restoreStartMock.mock.calls[0][2]).toEqual(["a".repeat(64)]);
+    expect(restoreStartMock.mock.calls[0][3]).toBeUndefined();
     expect(photos.value).toHaveLength(1);
     scope.stop();
   });

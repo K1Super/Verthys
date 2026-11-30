@@ -66,6 +66,12 @@ void vty_rotate_free(VtyRotateJob *job);
 
 const VtyRotateStats *vty_rotate_stats(const VtyRotateJob *job);
 
+/* 存储压实：以同一 K_c/epoch/模块密钥重建空库，按原记录 ID 复制全部活
+ * 记录/文件/分片，再复用轮换的原子替换与回退锚点推进。成功时释放源库
+ * 实例并返回新会话；失败时源库保持（必要时锁定），临时库被清理。
+ * 前置：old 已解锁，且所有已启用模块均已解锁（复制需要模块密钥）。 */
+int vty_vault_compact(VtyVault *old, VtyVault **out_new);
+
 #ifdef __cplusplus
 }
 #endif

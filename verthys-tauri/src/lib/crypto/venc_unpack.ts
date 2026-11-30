@@ -9,11 +9,13 @@ import { bytesToHex, toArrayBuffer } from "../../utils/codec/binary_codec";
 import {
   KEY_LEN, SALT_LEN, NONCE_LEN, TAG_LEN,
   CHUNK_SIZE, FILE_HASH_LEN,
-  VENC_MAGIC_TEXT, VENC_VERSION,
+  VENC_MAGIC_TEXT, VENC_VERSION_CATALOG,
+  VENC_VERSION_MIN_SUPPORTED,
   VENC_OUTER_HEADER_BYTES, VENC_WRAPPED_KEY_BYTES, VENC_FRAME_HEADER_BYTES,
   VENC_TRAILER_PAYLOAD_BYTES,
   VENC_KDF_ID_PBKDF2_SHA256,
   VENC_FRAME_TYPE_LIGHT_META, VENC_FRAME_TYPE_CHUNK, VENC_FRAME_TYPE_TRAILER,
+  VENC_FRAME_TYPE_CATALOG,
   PARSE_MAX_FRAME_COUNT, PARSE_MAX_FRAME_BYTES, PARSE_MAX_CONTAINER_BYTES,
 } from "../../constants/crypto_const";
 import type { LightMeta, VencPhotoSpec } from "../../types/crypto";
@@ -30,6 +32,7 @@ import {
 interface VencContext {
   contentKey: Uint8Array;
   salt: Uint8Array;
+  version: number;
   view: DataView;
   offset: number;
   end: number;
@@ -80,8 +83,10 @@ async function openVencContext(encoded: Uint8Array, token: string): Promise<Venc
     throw formatCorrupted(`备份魔数不匹配（期望 "${VENC_MAGIC_TEXT}"，实际 "${magic}"）`);
   }
   const version = view.getUint16(4, false);
-  if (version !== VENC_VERSION) {
-    throw unsupportedVersion(`不支持的备份格式版本: ${version}（当前支持 ${VENC_VERSION}）`);
+  if (version < VENC_VERSION_MIN_SUPPORTED || version > VENC_VERSION_CATALOG) {
+    throw unsupportedVersion(
+      `不支持的备份格式版本: ${version}（当前支持 ${VENC_VERSION_MIN_SUPPORTED}–${VENC_VERSION_CATALOG}）`,
+    );
   }
   if (view.getUint16(6, false) !== 0) {
     throw formatCorrupted("备份头保留字段非零");
@@ -127,6 +132,7 @@ async function openVencContext(encoded: Uint8Array, token: string): Promise<Venc
   return {
     contentKey,
     salt,
+    version,
     view,
     offset: VENC_OUTER_HEADER_BYTES + VENC_WRAPPED_KEY_BYTES,
     end: encoded.length,
@@ -144,8 +150,12 @@ function readFrameMeta(ctx: VencContext, expectSeq: number): VencFrameMeta {
   const len = view.getUint32(offset + 5, false);
   if (type !== VENC_FRAME_TYPE_LIGHT_META
     && type !== VENC_FRAME_TYPE_CHUNK
-    && type !== VENC_FRAME_TYPE_TRAILER) {
+    && type !== VENC_FRAME_TYPE_TRAILER
+    && type !== VENC_FRAME_TYPE_CATALOG) {
     throw formatCorrupted(`未知帧类型: ${type}`);
+  }
+  if (type === VENC_FRAME_TYPE_CATALOG && ctx.version < VENC_VERSION_CATALOG) {
+    throw formatCorrupted("版本 3 容器不允许分类帧");
   }
   if (seq !== expectSeq) {
     throw formatCorrupted(`帧序号不连续: seq=${seq}，期望 ${expectSeq}`);
@@ -222,6 +232,7 @@ export async function unpackVencStream(
     let photoCount = 0;
     let chunkTotal = 0;
     let trailer: { frameCount: number; bodyBytes: number } | null = null;
+    let catalogSeen = false;
     let cur: {
       manifest: LightMeta;
       index: number;
@@ -283,7 +294,22 @@ export async function unpackVencStream(
         throw formatCorrupted(`帧数超过上限（${frameCount} > ${PARSE_MAX_FRAME_COUNT}）`);
       }
 
+      if (frame.type === VENC_FRAME_TYPE_CATALOG) {
+        if (catalogSeen) throw formatCorrupted("分类帧重复");
+        catalogSeen = true;
+        await closePhoto();
+        if (photoCount === 0) {
+          throw formatCorrupted("分类帧出现在照片清单之前");
+        }
+        // 认证分类帧后丢弃：浏览器模式不应用分类，但必须验证完整性
+        zeroize(decryptVencFrame(ctx, encoded, frame));
+        ctx.offset = frame.nextOffset;
+        expectSeq += 1;
+        continue;
+      }
+
       if (frame.type === VENC_FRAME_TYPE_LIGHT_META) {
+        if (catalogSeen) throw formatCorrupted("分类帧之后不得再出现照片");
         await closePhoto();
         const manifest = parseManifestPayload(decryptVencFrame(ctx, encoded, frame));
         ctx.offset = frame.nextOffset;
@@ -335,6 +361,9 @@ export async function unpackVencStream(
     if (trailer.bodyBytes !== bodyBytes) {
       throw formatCorrupted(`尾部字节数校验不符: 声明 ${trailer.bodyBytes}，实际 ${bodyBytes}`);
     }
+    if (ctx.version >= VENC_VERSION_CATALOG && !catalogSeen) {
+      throw formatCorrupted("版本 4 容器缺少分类帧");
+    }
     return { photos: photoCount, chunks: chunkTotal };
   } finally {
     zeroize(ctx.contentKey);
@@ -357,6 +386,7 @@ export async function unpackVencPreview(
     let frameCount = 0;
     let bodyBytes = 0;
     let trailer: { frameCount: number; bodyBytes: number } | null = null;
+    let catalogSeen = false;
     let cur: { manifest: LightMeta; chunks: number; size: number } | null = null;
     const previews: VencPreview[] = [];
 
@@ -405,7 +435,21 @@ export async function unpackVencPreview(
         throw formatCorrupted(`帧数超过上限（${frameCount} > ${PARSE_MAX_FRAME_COUNT}）`);
       }
 
+      if (frame.type === VENC_FRAME_TYPE_CATALOG) {
+        if (catalogSeen) throw formatCorrupted("分类帧重复");
+        catalogSeen = true;
+        closePhoto();
+        if (previews.length === 0) {
+          throw formatCorrupted("分类帧出现在照片清单之前");
+        }
+        zeroize(decryptVencFrame(ctx, encoded, frame));
+        ctx.offset = frame.nextOffset;
+        expectSeq += 1;
+        continue;
+      }
+
       if (frame.type === VENC_FRAME_TYPE_LIGHT_META) {
+        if (catalogSeen) throw formatCorrupted("分类帧之后不得再出现照片");
         closePhoto();
         const manifest = parseManifestPayload(decryptVencFrame(ctx, encoded, frame));
         ctx.offset = frame.nextOffset;
@@ -445,6 +489,9 @@ export async function unpackVencPreview(
     }
     if (trailer.bodyBytes !== bodyBytes) {
       throw formatCorrupted(`尾部字节数校验不符: 声明 ${trailer.bodyBytes}，实际 ${bodyBytes}`);
+    }
+    if (ctx.version >= VENC_VERSION_CATALOG && !catalogSeen) {
+      throw formatCorrupted("版本 4 容器缺少分类帧");
     }
     return previews;
   } finally {

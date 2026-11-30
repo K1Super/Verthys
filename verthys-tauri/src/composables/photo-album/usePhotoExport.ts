@@ -1,11 +1,11 @@
 /**
  * photo-album/usePhotoExport.ts — 拾光模块导出层 composable
  *
- * 职责：管理照片导出对话框和三种导出格式（single/multiple/png）。
+ * 职责：管理照片导出对话框和三种导出格式（single/multiple/original）。
  *
  * 设计要点：
  * - 接收 usePhotoData 返回值 + 全局 Toast 中心的 showError/showExportDone/showCopied（依赖注入）
- * - 三种导出格式：单个打包文件 / 多个独立文件 / PNG 明文图片
+ * - 三种导出格式：单个打包文件 / 多个独立文件 / 原图明文
  * - Tauri 模式写入磁盘，浏览器模式触发下载
  * - 兼容两种容器格式（内联 chunkDataB64 / 外置 chunkIds）
  * - meta 缺失时按需解密回退（重启后占位项导出场景）
@@ -26,11 +26,12 @@ import { MAX_EXPORT_FILENAME_BYTES, MAX_EXPORT_SINGLE_BYTES, MIN_TOKEN_LENGTH, F
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex } from "../../utils/codec/binary_codec";
 import type { PhotoEntry, ExportFormat } from "./types";
+import type { PhotoCatalogInput } from "../../types/verthys";
+import type { ExportCatalogBuild } from "./usePhotoCatalogTransfer";
 import {
-  guessMime, downloadBlob, convertToPngBytes,
+  guessMime, downloadBlob,
   sanitizeFileName,
 } from "./utils";
-import { detectAnimatedImage } from "../../utils/ui/animated-image";
 import { createLogger } from "../../utils/logging/logger";
 import { pushModal, popModal } from "../../utils/ui/modal_stack";
 
@@ -41,9 +42,7 @@ type ExportFailureReason =
   | "data-missing"    // 记录/元数据/块数据缺失（含占位项无法解密）
   | "pack-failed"     // 容器打包失败（清单越界/令牌加密失败）
   | "decrypt-failed"  // 明文导出解密失败
-  | "convert-failed"  // 图片格式转换失败
   | "write-failed"    // 落盘/下载失败
-  | "animated-unsupported" // 动图无法用 PNG 单帧格式承载
   | "unknown";        // 未分类失败
 
 /** 单条失败明细（按张定位，供结果摘要展示） */
@@ -52,18 +51,6 @@ interface ExportFailure {
   name: string;
   /** 失败原因分类 */
   reason: ExportFailureReason;
-}
-
-/**
- * PNG 明文导出是否会丢失动画。
- *
- * 已确认动图（新导入/备份还原）直接判定；历史记录没有标记，只能对解密
- * 后的原始字节补判。PNG 只能承载单帧，命中即跳过并显式记账，不得静默
- * 导出首帧冒充成功。
- */
-function isAnimatedForPng(ph: PhotoEntry, mime: string, bytes: Uint8Array): boolean {
-  if (ph.animated !== undefined) return ph.animated;
-  return detectAnimatedImage(mime, bytes);
 }
 
 /** 导出结果三态契约：完成文案与 Toast 的唯一派生来源 */
@@ -90,10 +77,21 @@ export interface UsePhotoExportParams {
   showExportDone: (msg: string, type: "success" | "error") => void;
   /** 显示复制成功提示（来自全局 Toast 中心） */
   showCopied: () => void;
+  /** 显示非错误状态提示（分类不可用等） */
+  showToast?: (message: string) => void;
+  /** 导出分类清单提供者（仅 venc 格式调用） */
+  catalogProvider?: (
+    metaIds: readonly number[],
+    format: "original" | "venc-single" | "venc-multiple",
+    includeAllCategories: boolean,
+  ) => ExportCatalogBuild;
 }
 
 export function usePhotoExport(params: UsePhotoExportParams) {
-  const { photos, isTauri, ensurePhotoKey, showError, showExportDone, showCopied } = params;
+  const {
+    photos, isTauri, ensurePhotoKey, showError, showExportDone, showCopied,
+    showToast, catalogProvider,
+  } = params;
 
   /* ===== 导出对话框状态 ===== */
   const showExportDialog = ref(false);
@@ -157,7 +155,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
     releaseExportModal();
   };
 
-  /* 格式切换时重置路径（single 选文件 vs multiple/png 选目录，路径类型不同） */
+  /* 格式切换时重置路径（single 选文件 vs multiple/original 选目录，路径类型不同） */
   watch(exportFormat, () => {
     exportPath.value = isTauri ? "" : "browser_download";
   });
@@ -335,9 +333,9 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       return;
     }
     // 加密导出的令牌为必填且不低于最小长度（支持自定义编辑，可能被清空或
-    // 过短）：前置拦截，避免读完照片数据才在打包层失败；PNG 与原始文件为
-    // 明文导出，不需要令牌
-    const plaintextFormat = exportFormat.value === "png" || exportFormat.value === "original";
+    // 过短）：前置拦截，避免读完照片数据才在打包层失败；原图为明文导出，
+    // 不需要令牌
+    const plaintextFormat = exportFormat.value === "original";
     if (!plaintextFormat && exportToken.value.trim().length < MIN_TOKEN_LENGTH) {
       showError(`加密令牌至少 ${MIN_TOKEN_LENGTH} 位字符，请填写或重新生成`);
       return;
@@ -347,9 +345,9 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       // 还原端按 trim 后的令牌派生会解封失败（备份不可恢复）
       exportToken.value = exportToken.value.trim();
     }
-    // 原始文件导出只有桌面原生链路
+    // 原图导出只有桌面原生链路
     if (exportFormat.value === "original" && !isTauri) {
-      showError("原文件导出仅在桌面端可用");
+      showError("原图导出仅在桌面端可用");
       return;
     }
     exporting.value = true;
@@ -363,7 +361,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       exporting.value = false;
       return;
     }
-    // 原始文件导出必须拿到记录 ID；任一选中项缺失即拒绝，避免误入旧 .venc 分支
+    // 原图导出必须拿到记录 ID；任一选中项缺失即拒绝，避免误入旧 .venc 分支
     if (exportFormat.value === "original" && !selected.every((p) => p.metaId)) {
       exporting.value = false;
       showError("存在未加载的照片，请刷新后重试");
@@ -380,17 +378,28 @@ export function usePhotoExport(params: UsePhotoExportParams) {
           exporting.value = false;
           return;
         }
-        const nativeFormat: "original" | "venc-single" | "venc-multiple" | "png" =
+        const nativeFormat: "original" | "venc-single" | "venc-multiple" =
           exportFormat.value === "single" ? "venc-single"
             : exportFormat.value === "multiple" ? "venc-multiple"
-              : exportFormat.value === "original" ? "original" : "png";
+              : "original";
         const needsToken = nativeFormat === "venc-single" || nativeFormat === "venc-multiple";
+        let catalog: PhotoCatalogInput | null = null;
+        if (needsToken && catalogProvider) {
+          const built = catalogProvider(
+            selected.map((p) => p.metaId as number),
+            nativeFormat,
+            selected.length === photos.value.length,
+          );
+          catalog = built.catalog;
+          if (built.warning) showToast?.(built.warning);
+        }
         exportStatus.value = "正在读取照片数据";
         const native = await photoExportStart(
           selected.map((p) => p.metaId as number),
           nativeFormat,
           exportPath.value,
           needsToken ? exportToken.value : undefined,
+          catalog,
           (p) => {
             exportProgress.value = p.percent;
             if (p.phase === "scanning") {
@@ -429,7 +438,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
           const reasonOf = (reason: string): ExportFailureReason => {
             const known: ExportFailureReason[] = [
               "data-missing", "pack-failed", "decrypt-failed",
-              "convert-failed", "write-failed", "animated-unsupported",
+              "write-failed",
             ];
             return known.includes(reason as ExportFailureReason)
               ? (reason as ExportFailureReason)
@@ -451,7 +460,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       }
 
       if (!outcome) {
-        // ===== 浏览器模式：内存字节打包 / Canvas PNG / 直接下载 =====
+        // ===== 浏览器模式：内存字节打包 / 直接下载 =====
         if (exportFormat.value === "single") {
           const failures: ExportFailure[] = [];
           exportStatus.value = "正在读取照片数据";
@@ -474,46 +483,6 @@ export function usePhotoExport(params: UsePhotoExportParams) {
           }
           exportProgress.value = 100;
           outcome = { successCount: specs.length, failCount: failures.length, failures };
-        } else if (exportFormat.value === "png") {
-          outcome = await (async (): Promise<ExportOutcome> => {
-            let successCount = 0;
-            const failures: ExportFailure[] = [];
-            for (let i = 0; i < selected.length; i++) {
-              const ph = selected[i];
-              exportStatus.value = "正在转换";
-              exportCurrent.value = i + 1;
-              exportTotal.value = selected.length;
-              exportProgress.value = Math.round((i / selected.length) * 100);
-
-              if (ph.animated === true) {
-                failures.push({ name: ph.name, reason: "animated-unsupported" });
-                continue;
-              }
-
-              try {
-                const decoded = getBrowserPhotoBytes(ph);
-                if (!decoded) {
-                  failures.push({ name: ph.name, reason: "decrypt-failed" });
-                  continue;
-                }
-                const displayName = decoded.meta?.name || ph.name;
-                const mime = decoded.meta?.mime || guessMime(displayName);
-                if (isAnimatedForPng(ph, mime, decoded.bytes)) {
-                  failures.push({ name: displayName, reason: "animated-unsupported" });
-                  continue;
-                }
-                const pngBytes = await convertToPngBytes(decoded.bytes, mime);
-                downloadBlob(pngBytes, sanitizeWithExtension(displayName, ".png"));
-                successCount++;
-                // 防止浏览器拦截多下载
-                await new Promise(r => setTimeout(r, 500));
-              } catch (e) {
-                console.error(`[PNG 导出] ${ph.name} 转换失败:`, e);
-                failures.push({ name: ph.name, reason: "convert-failed" });
-              }
-            }
-            return { successCount, failCount: failures.length, failures };
-          })();
         } else {
           outcome = await (async (): Promise<ExportOutcome> => {
             let successCount = 0;
@@ -551,34 +520,23 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       }
       exportProgress.value = 100;
       const { successCount, failCount, failures } = outcome;
-      const animatedSkipped = failures.filter(f => f.reason === "animated-unsupported").length;
-      const otherFailCount = failCount - animatedSkipped;
       if (failCount === 0) {
         exportStatus.value = `已导出 ${successCount} 张照片`;
         showExportDone("导出完成", "success");
-      } else if (successCount === 0 && otherFailCount === 0) {
-        exportStatus.value = "动图不支持 PNG 导出，请改用单文件或多文件导出保留动画";
-        showExportDone("动图未导出（PNG 不支持动画）", "error");
       } else if (successCount === 0) {
         const reasonText = failures[0]
           ? {
               "data-missing": "照片数据缺失",
               "pack-failed": "容器打包失败",
               "decrypt-failed": "照片解密或完整性校验失败",
-              "convert-failed": "图片转换失败",
               "write-failed": "写入失败",
-              "animated-unsupported": "动图不支持 PNG 导出",
               "unknown": "未知错误",
             }[failures[0].reason]
           : "未知错误";
         exportStatus.value = `导出失败：${failCount} 张（${reasonText}）`;
         showExportDone(`导出失败（${failCount} 张）`, "error");
-      } else if (otherFailCount === 0) {
-        exportStatus.value = `已导出 ${successCount} 张，${animatedSkipped} 张动图已跳过`;
-        showExportDone(`已导出 ${successCount} 张，${animatedSkipped} 张动图未导出`, "error");
       } else {
-        const animatedNote = animatedSkipped > 0 ? `，含 ${animatedSkipped} 张动图跳过` : "";
-        exportStatus.value = `已导出 ${successCount} 张，失败 ${failCount} 张${animatedNote}`;
+        exportStatus.value = `已导出 ${successCount} 张，失败 ${failCount} 张`;
         showExportDone(`部分导出成功（失败 ${failCount} 张）`, "error");
       }
       setTimeout(() => {

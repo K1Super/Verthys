@@ -66,6 +66,19 @@ pub struct PhotoParsePreview {
     pub created_at: i64,
 }
 
+/// 备份预览结果：照片清单 + 可选的分类清单与指纹。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoParseOutcome {
+    pub previews: Vec<PhotoParsePreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_warning: Option<String>,
+}
+
 /// 批量读取网格展示元数据与缩略图（worker 内解密，前端不再接触记录密文）。
 #[tauri::command]
 pub async fn photo_meta_get(
@@ -151,7 +164,7 @@ pub async fn photo_parse_start(
     state: State<'_, AppState>,
     path: String,
     token: String,
-) -> Result<Vec<PhotoParsePreview>, String> {
+) -> Result<PhotoParseOutcome, String> {
     require_unlocked(&app, &state, "photo_parse_start")?;
     if path.trim().is_empty() {
         return Err("未选择备份文件".to_string());
@@ -183,7 +196,7 @@ pub async fn photo_parse_start(
             .error
             .unwrap_or_else(|| "备份文件解析失败".to_string()));
     }
-    Ok(reply
+    let previews = reply
         .photo_previews
         .unwrap_or_default()
         .into_iter()
@@ -196,5 +209,22 @@ pub async fn photo_parse_start(
             chunk_count: p.chunk_count,
             created_at: p.created_at,
         })
-        .collect())
+        .collect();
+    let catalog_raw = reply.photo_catalog;
+    let catalog = catalog_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let catalog_warning = reply.photo_catalog_warning.or_else(|| {
+        if catalog_raw.is_some() && catalog.is_none() {
+            Some("分类清单结构非法，导入时将跳过分类".to_string())
+        } else {
+            None
+        }
+    });
+    Ok(PhotoParseOutcome {
+        previews,
+        catalog,
+        catalog_hash: reply.photo_catalog_hash,
+        catalog_warning,
+    })
 }
