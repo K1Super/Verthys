@@ -169,6 +169,33 @@ fn test_import_session_refuses_when_settlement_persist_fails() {
 }
 
 #[test]
+fn test_unfinished_import_freezes_orphan_candidates() {
+    /* 未结束会话意味着最后一批 committed 归属可能未写入 WAL：
+     * 任何 owner=0 都不得被 GC 回收。 */
+    let dir = tempdir().unwrap();
+    let verthys_path = make_verthys_path(dir.path());
+
+    let mut ledger = crate::repository::verthys_chunks::ChunkLedger::default();
+    ledger.set_owner(7, 0);
+    crate::repository::verthys_chunks::save_chunk_ledger(&verthys_path, &ledger)
+        .unwrap();
+    write_wal_text(
+        &verthys_path,
+        "{\"kind\":\"begin\",\"import_id\":\"imp-crash\",\"ts\":1}\n",
+    );
+
+    let outcome = settle_chunk_owners(&verthys_path).unwrap();
+    assert!(outcome.frozen >= 1, "未结束会话必须冻结孤儿候选");
+
+    let load = crate::repository::verthys_chunks::load_chunk_ledger_state(&verthys_path)
+        .unwrap();
+    assert_eq!(
+        load.ledger.owner_of(7),
+        Some(crate::repository::verthys_chunks::UNVERIFIABLE_OWNER)
+    );
+}
+
+#[test]
 fn test_settlement_does_not_launder_stale_ledger() {
     /* 旧结构版本台账不能经结算路径被重写为当前版本：否则旧归属
      * （例如未展开瘦身块集留下的 owner=0）会被固化，后续重建失效。 */

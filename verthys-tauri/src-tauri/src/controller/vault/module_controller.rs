@@ -15,7 +15,6 @@ use crate::controller::vault::verthys_controller::{
     load_existing_container_password, reconcile_and_save, require_unlocked,
     KEY_MATERIAL_MISSING_CODE, KEY_MATERIAL_MISSING_MESSAGE,
 };
-use crate::repository::verthys_chunks::{self, ChunkLedgerState};
 use crate::state::AppState;
 
 const MODULE_COUNT: u32 = 3;
@@ -279,20 +278,7 @@ pub async fn verthys_module_delete(
         if let Some(vpath) = state.verthys_session_path() {
             let app_for_cleanup = app.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                match verthys_chunks::load_chunk_ledger_state(&vpath) {
-                    Ok(load) if load.state == ChunkLedgerState::Ready => {
-                        let mut ledger = load.ledger;
-                        reconcile_and_save(&app_for_cleanup, &vpath, &mut ledger);
-                    }
-                    Ok(load) => log::warn!(
-                        "[v4_module_delete] 台账缺失或需重建（{:?}），跳过模块销毁后的对账",
-                        load.state
-                    ),
-                    Err(e) => log::warn!(
-                        "[v4_module_delete] 台账读取失败，跳过模块销毁后的对账: {}",
-                        e
-                    ),
-                }
+                reconcile_and_save(&app_for_cleanup, &vpath);
             })
             .await;
         }

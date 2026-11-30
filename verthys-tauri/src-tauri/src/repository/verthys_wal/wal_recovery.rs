@@ -164,7 +164,9 @@ pub(super) fn apply_settlement(
         }
     }
 
-    if snapshot.has_unsettleable_commits {
+    /* 未结束的导入会话说明 WAL 可能缺少最后一批 committed 归属：
+     * 此时任何 owner=0 都不能证明无引用，必须冻结。 */
+    if snapshot.has_unsettleable_commits || snapshot.active_import_id.is_some() {
         for chunk_id in ledger.garbage_ids() {
             ledger.set_owner(
                 chunk_id,

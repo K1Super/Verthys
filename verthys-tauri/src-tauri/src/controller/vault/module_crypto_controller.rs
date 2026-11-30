@@ -191,27 +191,31 @@ pub async fn verthys_module_key_unlock(
     /* 解锁成功后解除台账冻结：冻结条目来自模块锁定期间的台账重建，
      * 不解冻会让这些块永久退出孤儿回收。仅在确有冻结条目时扫描一次，
      * 正常路径无额外开销；重建失败保持冻结（安全），下次解锁再试。 */
-    if resp.ok && resp.unlocked == Some(true) {
+    if resp.ok && resp.unlocked == Some(true) && !state.has_import_session() {
         if let Some(vpath) = state.verthys_session_path() {
             let app_for_heal = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let heal = tauri::async_runtime::spawn_blocking(move || {
                 match crate::repository::verthys_chunks::load_chunk_ledger_state(&vpath) {
                     Ok(load)
                         if load.state
                             == crate::repository::verthys_chunks::ChunkLedgerState::Ready
-                            && load.ledger.has_unverifiable() =>
+                            && (load.ledger.has_unverifiable()
+                                || load.ledger.is_partial()) =>
                     {
                         match crate::controller::vault::verthys_controller::rebuild_chunk_ledger(
                             &app_for_heal,
                             &vpath,
                         ) {
-                            Ok(stats) if stats.frozen_records == 0 => log::info!(
-                                "[module_key_unlock] 台账冻结已解除: owned={} orphan={}",
-                                stats.owned_records,
-                                stats.orphan_candidates
-                            ),
+                            Ok(stats) if !stats.partial && stats.frozen_records == 0 => {
+                                log::info!(
+                                    "[module_key_unlock] 台账已完整重建: owned={} orphan={}",
+                                    stats.owned_records,
+                                    stats.orphan_candidates
+                                )
+                            }
                             Ok(stats) => log::info!(
-                                "[module_key_unlock] 台账部分解冻: 仍有 {} 条无法证明归属",
+                                "[module_key_unlock] 台账仍为部分视图: partial={} frozen={}",
+                                stats.partial,
                                 stats.frozen_records
                             ),
                             Err(e) => log::warn!(
@@ -225,8 +229,14 @@ pub async fn verthys_module_key_unlock(
                         log::warn!("[module_key_unlock] 台账读取失败，跳过解冻: {}", e)
                     }
                 }
-            })
-            .await;
+            });
+            /* 解冻重建只是维护动作：超时后转入后台继续，不阻塞解锁响应。 */
+            match tokio::time::timeout(Duration::from_secs(10), heal).await {
+                Ok(_) => {}
+                Err(_) => log::warn!(
+                    "[module_key_unlock] 台账解冻重建超过 10s，已转入后台继续"
+                ),
+            }
         }
     }
     Ok(resp)

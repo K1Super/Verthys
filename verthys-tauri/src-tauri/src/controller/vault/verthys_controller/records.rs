@@ -11,7 +11,7 @@ use crate::constants::import_writer as wconst;
 use crate::constants::record_types::TYPE_FILEVERTHYS_META;
 use crate::controller::types::{EnumerateBatch, VerthysResponse};
 use crate::controller::vault::verthys_batch_controller::collect_live_record_ids;
-use crate::repository::verthys_chunks::ChunkLedger;
+use crate::repository::verthys_chunks::{ChunkLedger, UNVERIFIABLE_OWNER};
 use crate::state::AppState;
 use std::collections::HashSet;
 use tauri::State;
@@ -472,6 +472,17 @@ fn owner_proof_missing(
     }
 }
 
+/// 规范化删除输入：拒绝台账占位值，去掉 0 并排序去重。
+fn sanitize_delete_input_ids(ids: Vec<u64>) -> Result<Vec<u64>, &'static str> {
+    if ids.iter().any(|id| *id == UNVERIFIABLE_OWNER) {
+        return Err("记录 ID 非法");
+    }
+    let mut input_ids: Vec<u64> = ids.into_iter().filter(|id| *id != 0).collect();
+    input_ids.sort_unstable();
+    input_ids.dedup();
+    Ok(input_ids)
+}
+
 /// 批量删除记录，一次性传递 ID 列表，worker 在单次事务内完成删除。
 ///
 /// 级联展开：输入通常是索引记录 ID（照片/文件 meta）。删除面由三路取并集：
@@ -492,9 +503,13 @@ pub async fn verthys_delete_records(
         return Ok(VerthysResponse::err("delete_records", &msg));
     }
 
-    let mut input_ids: Vec<u64> = ids.into_iter().filter(|id| *id != 0).collect();
-    input_ids.sort_unstable();
-    input_ids.dedup();
+    let mut input_ids = match sanitize_delete_input_ids(ids) {
+        Ok(ids) => ids,
+        Err(message) => {
+            log::warn!("[verthys_delete_records] 拒绝非法记录 ID: {}", message);
+            return Ok(VerthysResponse::err("delete_records", message));
+        }
+    };
     if input_ids.is_empty() {
         return Ok(VerthysResponse::ok("delete_records"));
     }
@@ -518,6 +533,13 @@ pub async fn verthys_delete_records(
             ));
         }
     };
+    /* 按存活集合先行过滤：已在容器中不存在的输入不应再触发展开
+     * （尤其是台账中仍残留的旧 owner 条目），保持删除幂等。 */
+    input_ids.retain(|id| live.contains(id));
+    if input_ids.is_empty() {
+        log::info!("[verthys_delete_records] 输入记录均已不存在，删除幂等完成");
+        return Ok(VerthysResponse::ok("delete_records"));
+    }
     let input_set: HashSet<u64> = input_ids.iter().copied().collect();
 
     /* 第一权威：照片 meta 自带的派生记录引用（不依赖台账）。 */
@@ -548,7 +570,7 @@ pub async fn verthys_delete_records(
      * 重建可能遍历大量 meta 并解密，必须离开异步执行线程。 */
     let ledger_app = app.clone();
     let ledger_vpath = vpath.clone();
-    let (mut ledger, ledger_source, _rebuilt) = match tauri::async_runtime::spawn_blocking(move || {
+    let (ledger, ledger_source, _rebuilt) = match tauri::async_runtime::spawn_blocking(move || {
         load_or_rebuild_ledger(&ledger_app, &ledger_vpath)
     })
     .await
@@ -636,13 +658,24 @@ pub async fn verthys_delete_records(
     let resp_json = state.send_with_timeout(&req.to_string(), timeout)?;
     let mut resp: VerthysResponse =
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
+    if !resp.ok
+        && matches!(
+            resp.error.as_deref(),
+            Some("ERR_00000017") | Some("ERR_0000001D")
+        )
+    {
+        /* 模块锁定/策略拒绝是可操作状态：保留原始错误码供诊断，提示改为
+         * 用户能执行的下一步，避免界面只显示 ERR_00000017。 */
+        resp.error_code = resp.error.take();
+        resp.error = Some("请先解锁对应模块后再删除".to_string());
+    }
     if resp.ok {
         resp.processed_count = Some(all_ids.len() as u64);
         /* 删除成功后对账台账：移除已删条目，把失主块标为孤儿候选。
          * 落盘失败只记日志，下一次删除/GC 会再次对账并收敛。 */
         if matches!(ledger_source, super::ledger::LedgerSource::Disk) {
-            ledger.remove_many(&all_ids);
-            reconcile_and_save(&app, &vpath, &mut ledger);
+            /* 对账入口自行重载磁盘台账并按存活集合收敛，无需在此先改内存副本。 */
+            reconcile_and_save(&app, &vpath);
         } else {
             /* 活跃导入会话：同步内存台账，避免会话结束时把已删块写回磁盘 */
             let mut guard = state.lock_import_session();
@@ -702,6 +735,15 @@ pub async fn verthys_has_record_by_type(
 mod tests {
     use super::*;
     use crate::repository::verthys_chunks::UNVERIFIABLE_OWNER;
+
+    #[test]
+    fn delete_input_rejects_unverifiable_placeholder() {
+        assert!(sanitize_delete_input_ids(vec![UNVERIFIABLE_OWNER]).is_err());
+        assert_eq!(
+            sanitize_delete_input_ids(vec![0, 3, 1, 3]).unwrap(),
+            vec![1, 3]
+        );
+    }
 
     #[test]
     fn explicit_chunk_inputs_prove_file_delete_under_frozen_ledger() {

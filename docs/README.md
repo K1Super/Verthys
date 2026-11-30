@@ -1,6 +1,6 @@
 # docs — 文档导航与治理
 
-> 状态：现行 · 最后核验：2026-11-26 · 维护人：K1Super
+> 状态：现行 · 最后核验：2026-12-01 · 维护人：K1Super
 >
 > 本目录只索引仓库中实际存在的文档；被索引的每份文档都必须是现行契约、操作规程或仍在生效的规范。
 
@@ -32,6 +32,7 @@
 - 代码审查维度附录：[references/review-standards.md](references/review-standards.md)
 - 版本号与命名契约：[references/versioning.md](references/versioning.md)
 - 拾光照片分类随备份迁移（定稿待实施）：[PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md)
+- 拾光视频能力生产执行方案（评审中）：[VIDEO_MEDIA_PRODUCTION_PLAN.md](VIDEO_MEDIA_PRODUCTION_PLAN.md)
 - 测试分层与跑法：[TESTING.md](TESTING.md)
 - 密钥与解锁数据流：[DATA_FLOW.md](DATA_FLOW.md)
 - 配置项与环境变量：[CONFIGURATION.md](CONFIGURATION.md)
@@ -67,6 +68,7 @@
 | [../CHANGELOG.md](../CHANGELOG.md) | 可发布变更记录 | 现行 |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 需求规格（SRS/PRD），可验收 | 现行 |
 | [PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md) | 拾光照片分类随加密备份迁移、导出链路加固、冲突策略与结构落点 | 定稿（待实施） |
+| [VIDEO_MEDIA_PRODUCTION_PLAN.md](VIDEO_MEDIA_PRODUCTION_PLAN.md) | 拾光视频导入、播放、导出、VENC 备份、删除与结构治理的执行方案与门禁 | 评审中 |
 | [photo_export_performance_plan.md](photo_export_performance_plan.md) | 照片导出数据面性能根治：临时文件直写、去 base64、流式批次与原子落盘 | P0 已实施 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 总体设计与模块职责 | 现行 |
 | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) | ADR 索引与历史决策 | 现行（含历史条目） |

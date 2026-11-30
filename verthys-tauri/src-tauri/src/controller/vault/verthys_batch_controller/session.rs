@@ -108,7 +108,7 @@ pub async fn verthys_import_begin(
             &reconcile_app,
             &session_vpath,
         )
-        .map_err(|e| format!("块台账不可用且重建失败: {}", e))?;
+        .map_err(|e| format!("块台账不可用: {}", e))?;
         ImportSession::new(&session_vpath, &session_id)
     })
     .await

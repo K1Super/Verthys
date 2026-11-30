@@ -401,7 +401,12 @@ export async function verthysDeleteRecord(id: number): Promise<boolean> {
  *  只做一次重加密和一次全局 HMAC 更新 */
 export async function verthysDeleteRecords(ids: number[]): Promise<boolean> {
   const r = await ipc<VerthysResponse>("verthys_delete_records", { ids });
-  return r.ok;
+  if (!r.ok) {
+    /* 删除失败原因必须上抛：台账不可用/模块未解锁等属于用户可操作状态，
+     * 统一折叠为 false 会让界面只能提示“请重试”，无法给出下一步。 */
+    throw new Error(r.error ?? "删除失败");
+  }
+  return true;
 }
 
 /** 获取已加载的轻量摘要记录数

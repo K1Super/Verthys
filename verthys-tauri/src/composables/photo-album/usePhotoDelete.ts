@@ -262,9 +262,11 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
 
     try {
       let deleted = false;
+      let failure = "";
       try {
         deleted = await deletePromise;
       } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
         console.warn("[deleteByMetaIds] deleteAndPersistBatch 失败", e);
       }
       if (!deleted) {
@@ -272,7 +274,9 @@ export function usePhotoDelete(params: UsePhotoDeleteParams) {
         replaceShallowArray(photos, sortByMetaId([...photos.value, ...photosToRemove]));
         onViewStructureChanged?.();
         setModuleCache("photos", toPhotoCacheEntries(photos.value));
-        showError("删除未生效（数据仍保留），请重试");
+        /* 后端给出的“模块未解锁/台账不可用”等状态可直接指导用户；
+         * 仅在无具体原因时回退通用重试提示。 */
+        showError(failure || "删除未生效（数据仍保留），请重试");
         return false;
       }
 

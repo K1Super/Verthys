@@ -47,7 +47,7 @@ pub const UNVERIFIABLE_OWNER: u64 = u64::MAX;
 /// 归属判定规则发生会影响既有条目的变化时必须递增：旧快照可能把本应
 /// 归属明确的外置块记成 owner=0（例如未展开瘦身块集时的块），直接信任
 /// 会让孤儿回收误删存活数据。版本落后一律标记为 Stale 并强制重建。
-pub const CHUNK_LEDGER_SCHEMA_VERSION: u32 = 2;
+pub const CHUNK_LEDGER_SCHEMA_VERSION: u32 = 3;
 
 /// 台账日志追加与快照压缩的进程内串行锁。
 ///
@@ -62,10 +62,15 @@ fn ledger_io_lock() -> &'static Mutex<()> {
 ///
 /// chunk 记录 lid（键）→ owner meta lid（值）。owner 为 0 表示块已上传
 /// 但尚未被任何 meta 引用。仅由导入单写者线程持有与修改。
-#[derive(Default, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct ChunkLedger {
     /// 块记录 ID → 拥有者记录 ID（0 = 未被引用）
     entries: HashMap<u64, u64>,
+    /// 是否为部分重建：某模块未解锁/已删除，其记录未被枚举。
+    ///
+    /// 部分台账可安全用于删除与回收（未枚举模块的块不会出现在台账中，
+    /// 因此不会被当作孤儿），但不能被视为完整视图；模块解锁后需重建补全。
+    partial: bool,
 }
 
 impl ChunkLedger {
@@ -100,6 +105,16 @@ impl ChunkLedger {
     /// 都可能留下冻结块，调用方必须 fail-closed。
     pub fn has_unverifiable(&self) -> bool {
         self.entries.values().any(|owner| *owner == UNVERIFIABLE_OWNER)
+    }
+
+    /// 台账是否为部分视图（有模块未被枚举）
+    pub fn is_partial(&self) -> bool {
+        self.partial
+    }
+
+    /// 标记台账完整性（重建完成时调用）
+    pub fn set_partial(&mut self, partial: bool) {
+        self.partial = partial;
     }
 
     /// 返回 owner==0（未被任何 meta 引用）的块记录 ID，升序
@@ -156,6 +171,9 @@ struct ChunkLedgerFile {
     /// 结构版本；旧文件无此字段时按 0 处理并触发重建
     #[serde(default)]
     version: u32,
+    /// 是否为部分重建（旧文件缺省 false）
+    #[serde(default)]
+    partial: bool,
     entries: Vec<(u64, u64)>,
 }
 
@@ -188,7 +206,15 @@ fn apply_journal_file(path: &Path, ledger: &mut ChunkLedger) -> Result<(), Strin
         }
         match serde_json::from_str::<ChunkLedgerChange>(line) {
             Ok(change) => {
-                ledger.entries.insert(change.c, change.o);
+                /* 归属只允许“从无/孤儿变为有主”，禁止日志把已有主或冻结
+                 * 条目降级：快照已落盘但日志删除失败时，残留的旧
+                 * (chunk,0) 行不得覆盖快照中的新归属或冻结值。 */
+                match ledger.entries.get(&change.c).copied() {
+                    Some(existing) if existing != 0 => {}
+                    _ => {
+                        ledger.entries.insert(change.c, change.o);
+                    }
+                }
             }
             Err(e) => {
                 let is_last = idx + 1 == lines.len();
@@ -212,6 +238,7 @@ fn parse_ledger_file(path: &Path) -> Result<(ChunkLedger, u32), String> {
     let file: ChunkLedgerFile =
         serde_json::from_str(&text).map_err(|e| format!("块台账解析失败: {}", e))?;
     let mut ledger = ChunkLedger::default();
+    ledger.partial = file.partial;
     for (chunk_id, owner_id) in file.entries {
         ledger.entries.insert(chunk_id, owner_id);
     }
@@ -233,30 +260,79 @@ pub enum ChunkLedgerState {
 }
 
 /// 台账加载结果（台账 + 可用性状态）
+#[derive(Debug)]
 pub struct ChunkLedgerLoad {
     pub ledger: ChunkLedger,
     pub state: ChunkLedgerState,
 }
 
+/// 台账加载错误：必须区分“损坏”与“版本过新”。
+///
+/// 版本过新表示当前应用是旧版本，重建会以旧语义覆盖新台账，必须
+/// fail-closed；损坏才允许走重建。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChunkLedgerError {
+    Io(String),
+    UnsupportedVersion(u32),
+}
+
+impl ChunkLedgerError {
+    pub fn is_unsupported_version(&self) -> bool {
+        matches!(self, Self::UnsupportedVersion(_))
+    }
+}
+
+impl std::fmt::Display for ChunkLedgerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(message) => write!(f, "{}", message),
+            Self::UnsupportedVersion(version) => write!(
+                f,
+                "块台账版本 {} 高于当前应用支持的版本 {}，已拒绝加载以避免降级覆盖",
+                version, CHUNK_LEDGER_SCHEMA_VERSION
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChunkLedgerError {}
+
+impl From<ChunkLedgerError> for String {
+    fn from(error: ChunkLedgerError) -> Self {
+        error.to_string()
+    }
+}
+
 /// 从磁盘加载台账并返回可用性状态；损坏向上传播，缺失返回 Missing + 空台账
-pub fn load_chunk_ledger_state(verthys_path: &str) -> Result<ChunkLedgerLoad, String> {
+pub fn load_chunk_ledger_state(
+    verthys_path: &str,
+) -> Result<ChunkLedgerLoad, ChunkLedgerError> {
+    let _guard = ledger_io_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    load_chunk_ledger_state_unlocked(verthys_path)
+}
+
+fn load_chunk_ledger_state_unlocked(
+    verthys_path: &str,
+) -> Result<ChunkLedgerLoad, ChunkLedgerError> {
     let primary = container_layout::chunk_ledger_file_for(verthys_path);
     let journal = container_layout::chunk_ledger_journal_file_for(verthys_path);
     let snapshot_exists = primary.exists();
     let journal_exists = journal.exists();
     let missing = !snapshot_exists && !journal_exists;
     let mut stale = false;
+    let mut snapshot_entries = 0usize;
     let mut ledger = if snapshot_exists {
-        let (ledger, version) = parse_ledger_file(&primary)?;
+        let (ledger, version) =
+            parse_ledger_file(&primary).map_err(ChunkLedgerError::Io)?;
         if version > CHUNK_LEDGER_SCHEMA_VERSION {
-            return Err(format!(
-                "块台账版本 {} 高于当前应用支持的版本 {}",
-                version, CHUNK_LEDGER_SCHEMA_VERSION
-            ));
+            return Err(ChunkLedgerError::UnsupportedVersion(version));
         }
         if version < CHUNK_LEDGER_SCHEMA_VERSION {
             stale = true;
         }
+        snapshot_entries = ledger.entries.len();
         ledger
     } else {
         /* 只有追加日志时缺少完整基快照：日志是增量变更，不能单独作为
@@ -265,7 +341,12 @@ pub fn load_chunk_ledger_state(verthys_path: &str) -> Result<ChunkLedgerLoad, St
         ChunkLedger::default()
     };
 
-    apply_journal_file(&journal, &mut ledger)?;
+    apply_journal_file(&journal, &mut ledger).map_err(ChunkLedgerError::Io)?;
+    /* 空快照 + 非空日志说明上次会话只落了增量：快照不是完整视图，
+     * 必须重建，否则旧记录的外置块归属会永久缺失。 */
+    if snapshot_entries == 0 && !ledger.is_empty() {
+        stale = true;
+    }
     Ok(ChunkLedgerLoad {
         ledger,
         state: if missing {
@@ -283,7 +364,9 @@ pub fn load_chunk_ledger_state(verthys_path: &str) -> Result<ChunkLedgerLoad, St
 /// 仅适用于“空台账不影响正确性”的路径（状态展示、会话初始化）。删除与
 /// 孤儿回收必须使用 [`load_chunk_ledger_state`] 区分缺失与真空台账。
 pub fn load_chunk_ledger(verthys_path: &str) -> Result<ChunkLedger, String> {
-    Ok(load_chunk_ledger_state(verthys_path)?.ledger)
+    Ok(load_chunk_ledger_state(verthys_path)
+        .map_err(|e| e.to_string())?
+        .ledger)
 }
 
 /// 台账与存活记录集合的对账结果（观测用）
@@ -370,6 +453,13 @@ pub fn save_chunk_ledger(verthys_path: &str, ledger: &ChunkLedger) -> Result<(),
     let _guard = ledger_io_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    save_chunk_ledger_unlocked(verthys_path, ledger)
+}
+
+fn save_chunk_ledger_unlocked(
+    verthys_path: &str,
+    ledger: &ChunkLedger,
+) -> Result<(), String> {
     container_layout::ensure_sidecar_dir(verthys_path)?;
     let path = container_layout::chunk_ledger_file_for(verthys_path);
     let mut tmp = path.clone();
@@ -384,6 +474,7 @@ pub fn save_chunk_ledger(verthys_path: &str, ledger: &ChunkLedger) -> Result<(),
     entries.sort_unstable();
     let payload = ChunkLedgerFile {
         version: CHUNK_LEDGER_SCHEMA_VERSION,
+        partial: ledger.partial,
         entries,
     };
     let json = serde_json::to_string(&payload).map_err(|e| format!("块台账序列化失败: {}", e))?;
@@ -402,7 +493,8 @@ pub fn save_chunk_ledger(verthys_path: &str, ledger: &ChunkLedger) -> Result<(),
     std::fs::rename(&tmp, &path).map_err(|e| format!("块台账 rename 失败: {}", e))?;
 
     /* 快照已持久，日志可安全删除；删除失败时保留日志也无害——
-     * 重放是幂等的，下次压缩仍会清理。 */
+     * 加载侧只允许日志把孤儿提升为有主，不会用旧 (chunk,0) 覆盖
+     * 快照中的新归属或冻结值。 */
     let journal = container_layout::chunk_ledger_journal_file_for(verthys_path);
     if let Err(e) = std::fs::remove_file(&journal) {
         if e.kind() != std::io::ErrorKind::NotFound {
@@ -410,6 +502,30 @@ pub fn save_chunk_ledger(verthys_path: &str, ledger: &ChunkLedger) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// 在单次台账 I/O 锁内完成「加载 → 按存活集合对账 → 原子保存」。
+///
+/// 删除与模块销毁可能并发触发对账；分开调用 load/save 会让两个旧快照
+/// 互相覆盖。此入口把读改写收口到同一临界区。
+pub fn reconcile_chunk_ledger_file(
+    verthys_path: &str,
+    live: &HashSet<u64>,
+) -> Result<LedgerReconcile, String> {
+    let _guard = ledger_io_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let load = load_chunk_ledger_state_unlocked(verthys_path).map_err(|e| e.to_string())?;
+    if load.state != ChunkLedgerState::Ready {
+        return Ok(LedgerReconcile::default());
+    }
+    let mut ledger = load.ledger;
+    let stats = reconcile_chunk_ledger(&mut ledger, live);
+    if stats.removed == 0 && stats.orphaned == 0 {
+        return Ok(stats);
+    }
+    save_chunk_ledger_unlocked(verthys_path, &ledger)?;
+    Ok(stats)
 }
 
 // ===== 单元测试 =====
@@ -448,6 +564,27 @@ mod tests {
     }
 
     #[test]
+    fn test_empty_snapshot_with_journal_is_stale() {
+        let dir = tempdir().unwrap();
+        let verthys_path = make_verthys_path(dir.path());
+        container_layout::ensure_sidecar_dir(&verthys_path).unwrap();
+        let path = container_layout::chunk_ledger_file_for(&verthys_path);
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":{},"entries":[]}}"#,
+                CHUNK_LEDGER_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        append_chunk_ledger_entries(&verthys_path, &[(7, 11)]).unwrap();
+
+        let load = load_chunk_ledger_state(&verthys_path).unwrap();
+        assert_eq!(load.state, ChunkLedgerState::Stale);
+        assert_eq!(load.ledger.owner_of(7), Some(11));
+    }
+
+    #[test]
     fn test_load_state_rejects_or_invalidates_old_schema() {
         let dir = tempdir().unwrap();
         let verthys_path = make_verthys_path(dir.path());
@@ -473,7 +610,8 @@ mod tests {
             CHUNK_LEDGER_SCHEMA_VERSION + 1
         );
         std::fs::write(&path, future).unwrap();
-        assert!(load_chunk_ledger_state(&verthys_path).is_err());
+        let err = load_chunk_ledger_state(&verthys_path).unwrap_err();
+        assert!(err.is_unsupported_version(), "未来版本必须可识别且禁止重建");
     }
 
     #[test]
@@ -512,6 +650,69 @@ mod tests {
         assert_eq!(loaded.entries.get(&10), Some(&0));
         assert_eq!(loaded.entries.get(&20), Some(&99));
         assert_eq!(loaded.entries.get(&30), Some(&88));
+    }
+
+    #[test]
+    fn test_reconcile_file_is_persisted_under_lock() {
+        let dir = tempdir().unwrap();
+        let verthys_path = make_verthys_path(dir.path());
+
+        let mut ledger = ChunkLedger::default();
+        ledger.set_owner(1, 100);
+        ledger.set_owner(2, 200);
+        ledger.set_owner(4, 100);
+        save_chunk_ledger(&verthys_path, &ledger).unwrap();
+
+        let live: HashSet<u64> = [1u64, 2, 3, 100].into_iter().collect();
+        let stats = reconcile_chunk_ledger_file(&verthys_path, &live).unwrap();
+        assert_eq!(stats.removed, 1);
+        assert_eq!(stats.orphaned, 1);
+
+        let loaded = load_chunk_ledger(&verthys_path).unwrap();
+        assert_eq!(loaded.owner_of(1), Some(100));
+        assert_eq!(loaded.owner_of(2), Some(0));
+        assert_eq!(loaded.owner_of(4), None);
+    }
+
+    #[test]
+    fn test_stale_journal_cannot_downgrade_snapshot_or_frozen() {
+        /* 快照已落盘但日志删除失败时，旧 (chunk,0) 行不得把新归属/
+         * 冻结值覆盖回孤儿候选。 */
+        let dir = tempdir().unwrap();
+        let verthys_path = make_verthys_path(dir.path());
+
+        let mut ledger = ChunkLedger::default();
+        ledger.set_owner(7, 99);
+        ledger.set_owner(8, UNVERIFIABLE_OWNER);
+        save_chunk_ledger(&verthys_path, &ledger).unwrap();
+
+        append_chunk_ledger_entries(&verthys_path, &[(7, 0), (8, 0), (9, 0)])
+            .unwrap();
+
+        let loaded = load_chunk_ledger(&verthys_path).unwrap();
+        assert_eq!(loaded.owner_of(7), Some(99), "有主块不得被旧日志降级");
+        assert_eq!(
+            loaded.owner_of(8),
+            Some(UNVERIFIABLE_OWNER),
+            "冻结值不得被旧日志覆盖"
+        );
+        assert_eq!(loaded.owner_of(9), Some(0), "新孤儿候选应正常应用");
+    }
+
+    #[test]
+    fn test_partial_flag_roundtrip() {
+        let dir = tempdir().unwrap();
+        let verthys_path = make_verthys_path(dir.path());
+
+        let mut ledger = ChunkLedger::default();
+        ledger.set_owner(7, 11);
+        ledger.set_partial(true);
+        save_chunk_ledger(&verthys_path, &ledger).unwrap();
+
+        let load = load_chunk_ledger_state(&verthys_path).unwrap();
+        assert_eq!(load.state, ChunkLedgerState::Ready);
+        assert!(load.ledger.is_partial());
+        assert_eq!(load.ledger.owner_of(7), Some(11));
     }
 
     #[test]
