@@ -128,6 +128,13 @@ pub const PHOTO_READ_SHM_HEADER_SIZE: usize = 64;
 pub const PHOTO_READ_SHM_SIZE: usize =
     PHOTO_READ_SHM_HEADER_SIZE + PB_PHOTO_CHUNK_SIZE_BYTES as usize + SHM_AUTH_BLOCK_LEN;
 
+// ===== 视频读取 SHM（单块明文传输） =====
+/// 视频读取段容量：头部 + 单块视频明文上限 + 认证块
+///
+/// 视频 8MiB 块不得复用照片 4MiB 段；读取侧以显式期望尺寸校验。
+pub const VIDEO_READ_SHM_SIZE: usize =
+    PHOTO_READ_SHM_HEADER_SIZE + PB_VIDEO_CHUNK_SIZE_BYTES as usize + SHM_AUTH_BLOCK_LEN;
+
 // ===== 编译期常量断言宏（等价 const_assert_eq!）=====
 /// 编译期常量相等断言（无需外部 crate）
 ///

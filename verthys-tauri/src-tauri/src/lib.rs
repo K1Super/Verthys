@@ -100,6 +100,7 @@ use controller::vault::rollback_anchor_controller::*;
 use controller::keys::keyfile_controller::*;
 use controller::vault::module_controller::*;
 use controller::media::photo_media_controller::*;
+use controller::media::video_media_controller::{video_stream_close, video_stream_open};
 use controller::filevault::file_import_controller::{file_import_cancel, file_import_start};
 use controller::vault::vault_rotate_controller::*;
 use controller::vault::preflight_controller::*;
@@ -360,6 +361,17 @@ fn run_main_ui(
         .manage(app_paths)
         .manage(security_commands::SecurityState::new())
         .manage(updater::UpdaterState::default())
+        /* 视频播放自定义协议：Windows 映射为 http://verthys-media.localhost。
+         * 异步 responder + 独立线程：worker 范围解密与 SHM 读取均为阻塞调用，
+         * 不得占用 WebView 协议线程。 */
+        .register_asynchronous_uri_scheme_protocol("verthys-media", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            std::thread::spawn(move || {
+                let response =
+                    controller::media::video_media_controller::handle_protocol(&app, request);
+                responder.respond(response);
+            });
+        })
         /* ===== 关闭响应优化：窗口级事件处理器 =====
          *
          * 前端 `await getCurrentWindow().hide()` 需一次 IPC 往返，后端事件
@@ -650,6 +662,9 @@ fn run_main_ui(
             photo_export_cancel,
             photo_restore_start,
             photo_restore_cancel,
+            // 视频播放会话（自定义协议 Range，明文不落盘）
+            video_stream_open,
+            video_stream_close,
             // 原生网格元数据、损坏探测与备份预览（桌面 JS 数据面已删除）
             photo_meta_get,
             photo_meta_probe,

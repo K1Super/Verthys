@@ -11,20 +11,21 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::AppHandle;
-
 use super::session::{SessionInner, WorkerSession};
 
 /// 与 VtyKernelState 的协议值对齐：3=ACTIVE。
 const KERNEL_STATE_ACTIVE: u32 = 3;
 /// 连续非 ACTIVE 采样次数达到该值才锁定。
 const LOSS_MISSES_TO_LOCK: u32 = 2;
-/// SECURE 预设代号（0=BALANCED, 1=SECURE, 2=PERFORMANCE, 3=CUSTOM）。
-const SECURE_PRESET_CODE: u32 = 1;
 /// 采样周期。
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// 单次状态查询超时。
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// SECURE 判定回调：由控制器层注入，避免基础设施反向依赖 controller。
+pub(crate) type SecureProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+/// 外部锁定回调：由控制器层注入，负责吊销会话与后续处置。
+pub(crate) type ExternalLock = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WatchAction {
@@ -61,14 +62,6 @@ pub(crate) fn kernel_watch_tick(
     (true, next, action)
 }
 
-/// 当前会话是否处于 SECURE。读取失败或未解锁时返回 false（不误锁）。
-fn secure_active(app: &AppHandle) -> bool {
-    matches!(
-        crate::security_commands::preset_persistence::read_preset_persist(app),
-        Ok(Some(persist)) if persist.code == SECURE_PRESET_CODE
-    )
-}
-
 /// 通过 worker 轻量操作读取内核状态；任何失败返回 None。
 fn query_kernel_state(session: &WorkerSession) -> Option<u32> {
     let response = session
@@ -90,7 +83,11 @@ fn query_kernel_state(session: &WorkerSession) -> Option<u32> {
 /// 线程只持有 `Weak`：会话被替换或销毁时，宿主持有的最后一个强引用释放即
 /// 触发 SessionInner Drop（关闭 Job 并终止 worker），而不是被看门狗线程
 /// 的强引用永久拖住。每轮采样临时升级，采样结束立即释放。
-pub(crate) fn start(session: WorkerSession, app: AppHandle) {
+pub(crate) fn start(
+    session: WorkerSession,
+    secure_probe: SecureProbe,
+    lock_action: ExternalLock,
+) {
     let weak: std::sync::Weak<SessionInner> = Arc::downgrade(&session.inner);
     let stop = session.stop_flag();
     drop(session);
@@ -119,18 +116,11 @@ pub(crate) fn start(session: WorkerSession, app: AppHandle) {
                         log::error!(
                             "[kernel-watchdog] worker 异常退出，执行会话锁定"
                         );
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            crate::security_commands::commands::session::perform_external_lock(
-                                app,
-                                "worker_exit",
-                            )
-                            .await;
-                        });
+                        lock_action("worker_exit");
                     }
                     break;
                 }
-                let secure = secure_active(&app);
+                let secure = secure_probe();
                 let state = if secure {
                     query_kernel_state(&session)
                 } else {
@@ -145,14 +135,7 @@ pub(crate) fn start(session: WorkerSession, app: AppHandle) {
                         "[kernel-watchdog] 内核保护连续 {} 次非 ACTIVE，执行会话锁定",
                         misses
                     );
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        crate::security_commands::commands::session::perform_external_lock(
-                            app,
-                            "kernel_lost",
-                        )
-                        .await;
-                    });
+                    lock_action("kernel_lost");
                     break;
                 }
             }

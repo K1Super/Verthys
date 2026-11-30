@@ -355,7 +355,7 @@ Vue 选择文件
 `open_video_file` 顺序：
 
 1. stat：为空、非普通文件、超过 16 GiB 拒绝。
-2. 内容嗅探：MP4/MOV 家族按 `ftyp` brand，WebM 按 EBML；不信任扩展名。
+2. 内容嗅探：MP4/MOV 家族按 ISO BMFF 顶层 box（`ftyp`/`styp`/`moov`/`mdat`/`moof`/`sidx`，跳过前置 `free`/`skip`/`wide`/`uuid`），WebM 按 EBML；不信任扩展名（扩展名仅决定嗅探失败时的视频语义错误，防止落入照片链路）。
 3. Media Foundation 探测：时长、宽高、旋转、视频编码、音频编码、HDR 标记。
 4. 封面：10%/25%/50% 采样，输出 400px 与 1280px JPEG。
 5. `entry_key`：沿用 `SHA256("file|" + name + "|" + size + "|" + mtime_ms)`。
@@ -1085,7 +1085,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ### 15.1 版本
 
-- 本次为功能新增，按 SemVer 升 minor 版本；目标迭代：4.8.0，发布阶段写入根 `VERSION`。
+- 本次为功能新增，按 SemVer 升 minor 版本；目标迭代：5.1.2，发布阶段写入根 `VERSION`。
 - 只编辑 `VERSION`，随后执行 `ci\sync_version.ps1`，审阅 diff；禁止手改
   `Cargo.toml`、`package.json`、`package-lock.json`、`config.ts` 版本。
 - `tauri.conf.json` 不承载产品版本；`ci\sync_version.ps1 -CheckOnly` 必须通过。

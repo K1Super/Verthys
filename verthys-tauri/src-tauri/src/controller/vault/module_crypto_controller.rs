@@ -247,9 +247,12 @@ pub async fn verthys_module_key_unlock(
 /// 不设解锁闸门：锁定态必须先清空 C 层模块会话缓存，闸门会阻断清理。
 #[tauri::command]
 pub async fn verthys_module_key_lock(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     module: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    /* 视频属于照片模块：模块级锁定同样必须立即停播并吊销全部令牌。 */
+    crate::controller::media::video_media_controller::revoke_all(&app).await;
     let module = module.unwrap_or_default();
     let module_id = if module.is_empty() {
         MODULE_ALL

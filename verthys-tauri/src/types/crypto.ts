@@ -24,7 +24,7 @@ export interface PhotoMeta {
   size: number;
   /** 缩略图 base64（JPEG 0.85 质量）；索引瘦身布局下为空串（缩略图在独立记录） */
   thumbB64: string;
-  /** 块引用：数据块在 verthys 中的记录 ID（旧格式密文使用） */
+  /** 块引用：数据块在 verthys 中的记录 ID（旧格式密文使用）；视频为空，逐块引用在媒体索引 */
   chunkIds: number[];
   /** 内联存储：加密 chunk 数据（base64），避免 ID 漂移导致数据丢失 */
   chunkDataB64?: string[];
@@ -56,6 +56,18 @@ export interface PhotoMeta {
   chunkSetId?: number;
   /** 索引瘦身布局：块总数（与块集内容交叉校验；列表路径不取块集即可展示） */
   chunkCount?: number;
+  /** 媒体类型：缺省或 "image" 为照片；"video" 为视频（逐块引用只在媒体索引） */
+  mediaKind?: "image" | "video";
+  /** 视频时长（毫秒）；照片为 0 或缺省 */
+  durationMs?: number;
+  /** 显示宽度（已按旋转元数据矫正） */
+  width?: number;
+  /** 显示高度（已按旋转元数据矫正） */
+  height?: number;
+  /** 视频编码标识（如 avc1 / hvc1）；照片缺省 */
+  codec?: string;
+  /** 该媒体的存储分块大小（字节）；视频固定为 8 MiB */
+  chunkSize?: number;
   /**
    * 动图标记（三态）：true = 已确认含多帧；false = 已确认静态；
    * 缺省 = 未探测（历史记录）。

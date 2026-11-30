@@ -21,23 +21,25 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::runtime::budget::{PB_MAX_FILE_CHUNK_SIZE_BYTES, PB_PHOTO_CHUNK_SIZE_BYTES};
+use crate::runtime::budget::{
+    PB_STAGED_CHUNK_PLAINTEXT, PB_STAGED_MAX_BYTES, PB_STAGED_MAX_CHUNKS,
+};
+use crate::runtime::module_keys::SEALED_CHUNK_OVERHEAD;
 use crate::runtime::ffi_types::VerthysRecordC;
 use crate::runtime::protocol::{Request, Response, StagedAddRecord};
 use crate::runtime::worker::Worker;
 
 /// 单 job 暂存块上限：正常分组提交（16 块/组）不会触顶。
-const STAGED_MAX_CHUNKS: usize = 16;
-/// 两类内容分块口径的较大值：暂存上限必须同时覆盖照片块与文件块，
-/// 任一常量上调都不会让满批的最后一块被上限拒绝。
-const STAGED_CHUNK_PLAINTEXT: usize = if PB_PHOTO_CHUNK_SIZE_BYTES > PB_MAX_FILE_CHUNK_SIZE_BYTES {
-    PB_PHOTO_CHUNK_SIZE_BYTES as usize
-} else {
-    PB_MAX_FILE_CHUNK_SIZE_BYTES as usize
-};
-/// 暂存字节上限按最大块数 × 单块密文上界推导，避免块数上限与字节上限
-/// 互相矛盾。
-const STAGED_MAX_BYTES: usize = STAGED_MAX_CHUNKS * (STAGED_CHUNK_PLAINTEXT + 128);
+const STAGED_MAX_CHUNKS: usize = PB_STAGED_MAX_CHUNKS as usize;
+/// 暂存单块明文上限：与视频 8MiB 分块同源，照片/文件块均落在其内。
+const STAGED_CHUNK_PLAINTEXT: usize = PB_STAGED_CHUNK_PLAINTEXT as usize;
+/// 暂存单块密文上限：明文上限 + 封装固定开销。
+///
+/// 开销必须取自封装实现（含 6 字节内容域标签），不能只按分片头/nonce/tag
+/// 推导；否则完整 8MiB 视频块会因少算 6 字节而被拒绝。
+const STAGED_CHUNK_SEALED_MAX: usize = STAGED_CHUNK_PLAINTEXT + SEALED_CHUNK_OVERHEAD;
+/// 暂存字节上限：由跨层预算精确给定（64MiB + 64KiB）。
+const STAGED_MAX_BYTES: usize = PB_STAGED_MAX_BYTES as usize;
 /// 暂存块存活窗口：提交延迟超过该值视为异常，拒绝继续。
 const STAGED_TTL: Duration = Duration::from_secs(120);
 /// 单次暂存提交的块数上限（与 add_records 对齐）。
@@ -132,6 +134,9 @@ pub(crate) fn stage(
     let mut registry = lock_registry();
     let set = registry.entry(job_id.to_string()).or_default();
     set.prune();
+    if sealed.len() > STAGED_CHUNK_SEALED_MAX {
+        return Err("暂存单块超出上限".to_string());
+    }
     if set.chunks.len() >= STAGED_MAX_CHUNKS
         || set.bytes.saturating_add(sealed.len()) > STAGED_MAX_BYTES
     {
@@ -291,10 +296,78 @@ mod tests {
 
     #[test]
     fn staged_capacity_covers_full_batch() {
-        /* 16 块 × (最大分块明文 + 分片头 28B + nonce 24B + tag 16B)
-         * 必须落在暂存字节上限内；否则凑满一批时最后一块会被拒绝。 */
-        let sealed_max = STAGED_CHUNK_PLAINTEXT + 28 + 24 + 16;
-        assert!(STAGED_MAX_CHUNKS * sealed_max <= STAGED_MAX_BYTES);
+        use crate::runtime::budget::{
+            PB_PHOTO_CHUNK_SIZE_BYTES, PB_PHOTO_UPLOAD_BATCH, PB_VIDEO_UPLOAD_BATCH,
+        };
+        let overhead = SEALED_CHUNK_OVERHEAD;
+        /* 视频一批 8 块 × (8MiB + 实际封装开销) 必须落在暂存字节上限内；
+         * 否则第 8 块会被拒绝。 */
+        let video_sealed = STAGED_CHUNK_PLAINTEXT + overhead;
+        assert!(PB_VIDEO_UPLOAD_BATCH as usize * video_sealed <= STAGED_MAX_BYTES);
+        /* 照片一批 16 块 × (4MiB + 开销) 同样落在预算内。 */
+        let photo_sealed = PB_PHOTO_CHUNK_SIZE_BYTES as usize + overhead;
+        assert!(PB_PHOTO_UPLOAD_BATCH as usize * photo_sealed <= STAGED_MAX_BYTES);
+        /* 第 9 块视频与第 17 块照片必须被块数上限显式拒绝。 */
+        assert!(PB_VIDEO_UPLOAD_BATCH < STAGED_MAX_CHUNKS as u64);
+        assert!(PB_PHOTO_UPLOAD_BATCH <= STAGED_MAX_CHUNKS as u64);
+    }
+
+    #[test]
+    fn full_video_chunk_sealed_size_fits_single_chunk_limit() {
+        /* 完整 8MiB 视频块封装后含内容域标签 6B，单块上限必须恰好容纳
+         * （上限只差 1 字节就会让所有满块视频在导入阶段被拒绝）。 */
+        let full_chunk = STAGED_CHUNK_PLAINTEXT + SEALED_CHUNK_OVERHEAD;
+        assert_eq!(full_chunk, STAGED_CHUNK_SEALED_MAX);
+        let job_id = "stage-full-video-chunk";
+        clear(job_id);
+        stage(
+            job_id,
+            &"a".repeat(64),
+            "b".repeat(64),
+            Zeroizing::new(vec![0u8; full_chunk]),
+        )
+        .expect("完整 8MiB 视频块必须可暂存");
+        assert!(
+            stage(
+                job_id,
+                &"c".repeat(64),
+                "d".repeat(64),
+                Zeroizing::new(vec![0u8; full_chunk + 1]),
+            )
+            .is_err(),
+            "超出封装上限的块必须被拒绝",
+        );
+        clear(job_id);
+    }
+
+    #[test]
+    fn staged_budget_rejects_ninth_video_chunk() {
+        use crate::runtime::budget::PB_VIDEO_UPLOAD_BATCH;
+        let job_id = "stage-video-budget";
+        clear(job_id);
+        let sealed_len = STAGED_CHUNK_PLAINTEXT + SEALED_CHUNK_OVERHEAD;
+        for i in 0..PB_VIDEO_UPLOAD_BATCH {
+            let key = format!("{:064x}", i);
+            stage(
+                job_id,
+                &key,
+                key.clone(),
+                Zeroizing::new(vec![0u8; sealed_len]),
+            )
+            .unwrap();
+        }
+        let ninth = format!("{:064x}", PB_VIDEO_UPLOAD_BATCH);
+        assert!(
+            stage(
+                job_id,
+                &ninth,
+                ninth.clone(),
+                Zeroizing::new(vec![0u8; sealed_len]),
+            )
+            .is_err(),
+            "第 9 块 8MiB 视频必须被暂存上限拒绝",
+        );
+        clear(job_id);
     }
 
     #[test]
@@ -318,16 +391,41 @@ mod tests {
     fn stage_rejects_over_byte_limit() {
         let job_id = "stage-bytes";
         clear(job_id);
+        /* 单块上限生效后，字节上限在装满 8 个满块后再装第 9 块时触发；
+         * 与视频批次边界同一口径。 */
+        for i in 0..8 {
+            let key = format!("{:064x}", i);
+            stage(
+                job_id,
+                &key,
+                key.clone(),
+                Zeroizing::new(vec![0u8; STAGED_CHUNK_SEALED_MAX]),
+            )
+            .unwrap();
+        }
+        let ninth = format!("{:064x}", 8);
+        assert!(stage(
+            job_id,
+            &ninth,
+            ninth.clone(),
+            Zeroizing::new(vec![0u8; STAGED_CHUNK_SEALED_MAX]),
+        )
+        .is_err());
+        clear(job_id);
+    }
+
+    #[test]
+    fn oversized_single_chunk_is_rejected() {
+        let job_id = "stage-single";
+        clear(job_id);
         let key = "a".repeat(64);
-        stage(
+        assert!(stage(
             job_id,
             &key,
-            "b".repeat(64),
-            Zeroizing::new(vec![0u8; STAGED_MAX_BYTES]),
+            key.clone(),
+            Zeroizing::new(vec![0u8; STAGED_CHUNK_SEALED_MAX + 1]),
         )
-        .unwrap();
-        let next = "c".repeat(64);
-        assert!(stage(job_id, &next, next.clone(), Zeroizing::new(vec![1u8; 1])).is_err());
+        .is_err());
         clear(job_id);
     }
 

@@ -51,8 +51,13 @@ pub(crate) fn handle_meta_get(worker: &Worker, req: &Request) -> Response {
             }
         };
         /* 缩略图是派生展示数据：记录缺失/损坏时降级为空缩略图，
-         * 不能把整条照片元数据判为失败（否则照片会从网格消失）。 */
-        let mut thumb_b64 = load_thumb_b64(worker, &meta).ok().flatten();
+         * 不能把整条照片元数据判为失败（否则照片会从网格消失）。
+         * 仅需元数据字段的调用（媒体类型识别）跳过缩略图读取。 */
+        let mut thumb_b64 = if req.skip_thumb {
+            None
+        } else {
+            load_thumb_b64(worker, &meta).ok().flatten()
+        };
         if let Some(thumb) = thumb_b64.as_ref() {
             let next = thumb_budget.saturating_add(thumb.len());
             if thumb.len() > MAX_SINGLE_THUMB_BYTES || next > MAX_THUMB_BUDGET_BYTES {
@@ -74,6 +79,11 @@ pub(crate) fn handle_meta_get(worker: &Worker, req: &Request) -> Response {
             animated: meta.animated,
             created_at: meta.created_at,
             slim,
+            media_kind: meta.media_kind.clone(),
+            duration_ms: meta.duration_ms,
+            width: meta.width,
+            height: meta.height,
+            codec: std::mem::take(&mut meta.codec),
         });
     }
     let mut resp = Response::ok(OP_META_GET);

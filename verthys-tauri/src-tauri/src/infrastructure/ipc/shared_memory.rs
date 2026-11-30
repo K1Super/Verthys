@@ -255,10 +255,10 @@ pub fn read_shm_blob(
     shm_name: &str,
     payload_len: usize,
     auth_key: Option<&[u8]>,
+    expected_size: usize,
 ) -> Result<(Vec<u8>, bool), String> {
     use crate::infrastructure::shm_schema::{
-        PHOTO_READ_SHM_HEADER_SIZE, PHOTO_READ_SHM_MAGIC, PHOTO_READ_SHM_SIZE,
-        PHOTO_READ_SHM_VERSION,
+        PHOTO_READ_SHM_HEADER_SIZE, PHOTO_READ_SHM_MAGIC, PHOTO_READ_SHM_VERSION,
     };
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::CloseHandle;
@@ -270,13 +270,13 @@ pub fn read_shm_blob(
     let needed = PHOTO_READ_SHM_HEADER_SIZE
         .checked_add(payload_len)
         .ok_or_else(|| "payload length overflow".to_string())?;
-    if payload_len == 0 || needed > PHOTO_READ_SHM_SIZE {
+    if payload_len == 0 || expected_size == 0 || needed > expected_size {
         return Err("invalid payload length".to_string());
     }
     let auth_end = needed
         .checked_add(SHM_AUTH_BLOCK_LEN)
         .ok_or_else(|| "auth block overflow".to_string())?;
-    if auth_end > PHOTO_READ_SHM_SIZE {
+    if auth_end > expected_size {
         return Err("auth block overflow".to_string());
     }
 
@@ -294,7 +294,7 @@ pub fn read_shm_blob(
             note_cleanup_failure("CloseHandle", CloseHandle(handle));
             return Err("MapViewOfFile failed: null pointer".into());
         }
-        let lock_size = PHOTO_READ_SHM_SIZE;
+        let lock_size = expected_size;
         note_cleanup_failure("VirtualLock", VirtualLock(base as *const _, lock_size));
 
         let magic = *(base as *const u32);
@@ -350,6 +350,7 @@ pub fn read_shm_blob(
     _shm_name: &str,
     _payload_len: usize,
     _auth_key: Option<&[u8]>,
+    _expected_size: usize,
 ) -> Result<(Vec<u8>, bool), String> {
     Err("shared memory blob read not supported on non-Windows".into())
 }

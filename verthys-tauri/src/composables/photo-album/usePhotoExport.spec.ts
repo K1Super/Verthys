@@ -103,7 +103,9 @@ describe("usePhotoExport — 桌面原生链路", () => {
   it("E_EXPORT_TOO_LARGE 给出多文件模式提示", async () => {
     exportStartMock.mockResolvedValue({
       ok: false, exported: 0, failed: [], total: 1, elapsedMs: 1,
-      cancelled: false, errorCode: "E_EXPORT_TOO_LARGE", error: "too large",
+      cancelled: false,
+      errorCode: "E_EXPORT_TOO_LARGE",
+      error: "预计容器体积超过单文件上限，请改用多文件导出",
     });
     const ctx = makeExport([photo(1)]);
     scope = ctx.scope;
@@ -112,7 +114,10 @@ describe("usePhotoExport — 桌面原生链路", () => {
 
     await ctx.api.doExport();
 
-    expect(ctx.api.exportStatus.value).toContain("请改用多文件模式");
+    /* 原生链路已按容器版本给出准确原因，前端必须原样呈现而不是
+     * 套用旧版 2 GB 常量读数。 */
+    expect(ctx.api.exportStatus.value).toContain("超过单文件上限");
+    expect(ctx.api.exportStatus.value).toContain("多文件导出");
   });
 
   it("取消时状态如实显示已导出数量", async () => {
@@ -127,7 +132,7 @@ describe("usePhotoExport — 桌面原生链路", () => {
 
     await ctx.api.doExport();
 
-    expect(ctx.api.exportStatus.value).toContain("已导出 2 张");
+    expect(ctx.api.exportStatus.value).toContain("已导出 2 个");
   });
 
   it("原生失败明细按原因分类计入结果", async () => {
@@ -143,7 +148,7 @@ describe("usePhotoExport — 桌面原生链路", () => {
 
     await ctx.api.doExport();
 
-    expect(ctx.api.exportStatus.value).toContain("失败 1 张");
+    expect(ctx.api.exportStatus.value).toContain("失败 1 个");
   });
 });
 

@@ -11,11 +11,20 @@
 import type { VerthysCacheApi } from "./cache-contracts";
 import { TYPE_ID_BATCH_SIZE } from "./cache-contracts";
 
+/** 合并两组 ID（去重 + 升序）；类型索引契约要求结果严格单调 */
+function mergeSortedIds(base: readonly number[], extra: readonly number[]): number[] {
+  const merged = new Set<number>(base);
+  for (const id of extra) merged.add(id);
+  return [...merged].sort((a, b) => a - b);
+}
+
 export class TypeIdCache {
   /** 每个业务类型的完整 ID 列表（升序）；key 存在即代表该类型已成功枚举 */
   private readonly cache = new Map<number, number[]>();
   /** 同类型并发枚举复用同一 Promise，避免重复分页 IPC */
   private readonly inProgress = new Map<number, Promise<number[]>>();
+  /** 枚举在途期间新增的 ID：枚举完成后并入结果，避免新增记录被旧结果吞掉 */
+  private readonly appended = new Map<number, Set<number>>();
   /** 类型 ID 缓存绑定的容器路径：路径变化即整体失效 */
   private boundPath: string | null = null;
   /** 全量代际令牌：清空/路径切换时递增，丢弃在途旧结果 */
@@ -96,8 +105,38 @@ export class TypeIdCache {
       afterId = last;
     }
 
+    /* 枚举在途期间新增的记录：并入最终结果，保证本次缓存不吞掉新 ID。 */
+    const pending = this.appended.get(type);
+    if (pending) {
+      this.appended.delete(type);
+      const merged = mergeSortedIds(ids, [...pending]);
+      this.cache.set(type, merged);
+      return merged;
+    }
     this.cache.set(type, ids);
     return ids;
+  }
+
+  /**
+   * 并入本次会话新增的记录 ID（导入/还原成功后调用）。
+   *
+   * 与 clear 的区别：不递代际、不打断在途枚举。已缓存时立即并入；枚举在途
+   * 时暂存并在枚举完成时合并；尚未枚举时不记录——下次全量枚举自然包含。
+   */
+  append(type: number, ids: number[]): void {
+    if (ids.length === 0) return;
+    const cached = this.cache.get(type);
+    if (cached) {
+      this.cache.set(type, mergeSortedIds(cached, ids));
+      return;
+    }
+    if (!this.inProgress.has(type)) return;
+    let pending = this.appended.get(type);
+    if (!pending) {
+      pending = new Set<number>();
+      this.appended.set(type, pending);
+    }
+    for (const id of ids) pending.add(id);
   }
 
   /** 清空类型 ID 缓存；传 type 只失效该类型。 */
@@ -105,6 +144,7 @@ export class TypeIdCache {
     if (type !== undefined) {
       this.cache.delete(type);
       this.inProgress.delete(type);
+      this.appended.delete(type);
       this.generationByType.set(type, (this.generationByType.get(type) ?? 0) + 1);
       return;
     }
@@ -114,6 +154,7 @@ export class TypeIdCache {
   private clearInternal(): void {
     this.cache.clear();
     this.inProgress.clear();
+    this.appended.clear();
     this.generationByType.clear();
     this.boundPath = null;
     this.generation += 1;

@@ -99,6 +99,9 @@ pub(crate) struct Request {
     // 批量删除 ID 列表（delete_records 操作，合并为单次 flush）
     #[serde(default)]
     pub(crate) ids: Vec<u64>,
+    /// 跳过缩略图读取（photo_meta_get：仅需元数据字段的筛选/类型识别场景）
+    #[serde(default)]
+    pub(crate) skip_thumb: bool,
     // unlock 操作的 flags 位域（预热状态透传）
     // 0x01 = 索引区已预热，0x02 = 允许加载持久化缓存
     #[serde(default)]
@@ -161,9 +164,15 @@ pub(crate) struct Request {
     /// 照片导入/读取 job 标识（仅 photo_import_job_* / photo_read_job_* 消费）
     #[serde(default)]
     pub(crate) job_id: String,
-    /// 照片 meta 记录 ID（仅 photo_read_job_begin 消费）
+    /// 照片 meta 记录 ID（仅 photo_read_job_begin / video_stream_job_begin 消费）
     #[serde(default)]
     pub(crate) meta_id: u64,
+    /// 视频范围读取起始偏移（仅 video_stream_job_read 消费）
+    #[serde(default)]
+    pub(crate) offset: u64,
+    /// 视频范围读取长度（仅 video_stream_job_read 消费）
+    #[serde(default)]
+    pub(crate) len: u32,
     /// 批量路径授权列表（仅 authorize_path_batch 消费）
     #[serde(default)]
     pub(crate) paths: Vec<String>,
@@ -174,6 +183,9 @@ pub(crate) struct Request {
     /// 照片导入完成时回填的块记录 ID（仅 photo_import_job_finish 消费）
     #[serde(default)]
     pub(crate) chunk_ids: Vec<u64>,
+    /// 视频媒体索引记录 ID（仅 photo_import_job_finish 消费；图片必须为 0）
+    #[serde(default)]
+    pub(crate) chunk_set_id: u64,
     /// 导出格式（original / venc-single / venc-multiple）
     #[serde(default)]
     pub(crate) format: String,
@@ -204,6 +216,12 @@ pub(crate) struct Request {
     /// 还原时跳过该张落库（仅 photo_restore_photo_finish 消费）
     #[serde(default)]
     pub(crate) skip_photo: bool,
+    /// 还原时跳过当前项的数据块上传（已存在或宿主侧失败；仅 next 消费）
+    #[serde(default)]
+    pub(crate) skip_current: bool,
+    /// 备份预览深度校验：true=认证全部块帧（仅 inspect start 消费）
+    #[serde(default)]
+    pub(crate) deep: bool,
     // 块序号（0 起）与块总数；seq < total 且 total > 0
     #[serde(default)]
     pub(crate) seq: u32,

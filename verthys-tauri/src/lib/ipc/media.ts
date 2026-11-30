@@ -19,10 +19,33 @@ import type {
   PhotoExportProgress,
   PhotoExportResult,
   PhotoCatalogInput,
+  VideoStreamOpen,
 } from "../../types/verthys";
 
 /* ================================================================== *
- * 原生照片导入 IPC 封装                                              *
+ * 视频播放会话 IPC 封装                                              *
+ *                                                                  *
+ * 宿主返回自定义协议 URL 与令牌；明文只经 Range 响应进入 WebView，    *
+ * 前端不接触密钥、不解密文件字节。                                    *
+ * ================================================================== */
+
+/** 打开视频播放会话（令牌绑定 metaId 与会话代际）。 */
+export async function videoStreamOpen(metaId: number): Promise<VideoStreamOpen> {
+  markFrontendIpcActive();
+  return ipc<VideoStreamOpen>("video_stream_open", { metaId });
+}
+
+/** 关闭播放会话；失败只告警，令牌由宿主兜底回收。 */
+export async function videoStreamClose(token: string): Promise<void> {
+  try {
+    await ipc("video_stream_close", { token });
+  } catch (e) {
+    console.warn("[videoStreamClose] 关闭播放会话失败", e);
+  }
+}
+
+/* ================================================================== *
+ * 原生清藏导入 IPC 封装                                              *
  *                                                                  *
  * 读取/加密/写入均由后端流水线完成，前端只传路径与进度 Channel。     *
  * 不设 IPC 超时：单次调用可能持续数分钟（大相册导入）。               *
@@ -194,10 +217,19 @@ export async function photoFullCancel(jobId: string): Promise<void> {
 
 /**
  * 批量读取网格展示元数据（worker 内解密记录并读取独立缩略图记录）。
+ *
+ * skipThumb：媒体类型识别等只消费元数据字段的场景必须跳过缩略图，
+ * 避免大库在筛选切换时产生无谓的缩略图读取与传输。
  */
-export async function photoMetaGet(metaIds: number[]): Promise<PhotoMetaBatch> {
+export async function photoMetaGet(
+  metaIds: number[],
+  options: { skipThumb?: boolean } = {},
+): Promise<PhotoMetaBatch> {
   markFrontendIpcActive();
-  const r = await ipc<PhotoMetaBatch>("photo_meta_get", { metaIds });
+  const r = await ipc<PhotoMetaBatch>("photo_meta_get", {
+    metaIds,
+    skipThumb: options.skipThumb === true,
+  });
   return {
     items: r.items ?? [],
     failedIds: r.failedIds ?? [],
@@ -215,13 +247,14 @@ export async function photoMetaProbe(metaIds: number[]): Promise<PhotoDamageScan
   };
 }
 
-/** 解析 .venc 清单预览（worker 流式认证，不把容器读入前端）。 */
+/** 解析 .venc 清单预览（worker 有界认证，不把容器读入前端）。 */
 export async function photoParseStart(
   path: string,
   token: string,
+  deep = false,
 ): Promise<PhotoParseOutcome> {
   markFrontendIpcActive();
-  const r = await ipc<PhotoParseOutcome>("photo_parse_start", { path, token });
+  const r = await ipc<PhotoParseOutcome>("photo_parse_start", { path, token, deep });
   return {
     previews: Array.isArray(r?.previews) ? r.previews : [],
     catalog: r?.catalog,

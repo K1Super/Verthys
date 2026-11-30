@@ -24,6 +24,12 @@ pub struct PhotoImportProgress {
     pub percent: u8,
     pub elapsed_ms: u64,
     pub phase: String,
+    /// 当前文件已处理字节（按块推进；0 表示不适用）
+    pub bytes_done: u64,
+    /// 当前文件总字节（未知为 0）
+    pub bytes_total: u64,
+    /// 当前媒体类型：image / video（空表示未进入文件）
+    pub media_kind: String,
 }
 
 /// 单张成功导入的照片
@@ -40,6 +46,10 @@ pub struct PhotoImportItem {
     pub mime: String,
     /// 照片明文 BLAKE3（分类恢复的内容身份）
     pub file_hash: String,
+    /// 媒体类型：image / video
+    pub media_kind: String,
+    /// 视频时长（毫秒）；图片为 0
+    pub duration_ms: u64,
     /// 三态：候选动图格式为 true/false；其他格式缺省（不序列化为 null）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animated: Option<bool>,
@@ -93,10 +103,15 @@ pub(super) struct WorkerReply {
     pub(super) error: Option<String>,
     #[serde(default)]
     pub(super) error_code: Option<String>,
+    /// 单容器体量估算（仅单文件导出 begin 返回）
+    #[serde(default)]
+    pub(super) estimated_bytes: Option<u64>,
     #[serde(default)]
     pub(super) photo: Option<PhotoPayload>,
     #[serde(default)]
     pub(super) photo_finish: Option<PhotoFinishPayload>,
+    #[serde(default)]
+    pub(super) photo_index: Option<PhotoIndexPayload>,
     #[serde(default)]
     pub(super) photo_read: Option<PhotoReadPayload>,
     #[serde(default)]
@@ -109,6 +124,8 @@ pub(super) struct WorkerReply {
     pub(super) photo_damage: Option<WorkerDamageScan>,
     #[serde(default)]
     pub(super) photo_previews: Option<Vec<WorkerVencPreview>>,
+    #[serde(default)]
+    pub(super) photo_inspect: Option<WorkerInspectPayload>,
     #[serde(default)]
     pub(super) photo_catalog: Option<String>,
     #[serde(default)]
@@ -134,6 +151,16 @@ pub(super) struct WorkerMetaItem {
     pub(super) animated: Option<bool>,
     pub(super) created_at: i64,
     pub(super) slim: bool,
+    #[serde(default)]
+    pub(super) media_kind: Option<String>,
+    #[serde(default)]
+    pub(super) duration_ms: u64,
+    #[serde(default)]
+    pub(super) width: u32,
+    #[serde(default)]
+    pub(super) height: u32,
+    #[serde(default)]
+    pub(super) codec: String,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +168,20 @@ pub(super) struct WorkerDamageScan {
     pub(super) checked: u64,
     pub(super) damaged: Vec<u64>,
     pub(super) inconclusive: u64,
+}
+
+/// 备份预览分步进度（inspect next 返回）
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) struct WorkerInspectPayload {
+    #[serde(default)]
+    pub(super) status: String,
+    #[serde(default)]
+    pub(super) checked_bytes: u64,
+    #[serde(default)]
+    pub(super) checked_frames: u32,
+    #[serde(default)]
+    pub(super) total_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +194,10 @@ pub(super) struct WorkerVencPreview {
     pub(super) thumb_b64: String,
     pub(super) chunk_count: u32,
     pub(super) created_at: i64,
+    #[serde(default)]
+    pub(super) media_kind: Option<String>,
+    #[serde(default)]
+    pub(super) duration_ms: Option<u64>,
 }
 
 /// 照片读取结果（worker 协议投影）
@@ -223,8 +268,27 @@ pub(super) struct PhotoPayload {
     pub(super) thumb_b64: Option<String>,
     #[serde(default)]
     pub(super) animated: Option<bool>,
+    /// 媒体类型：image / video（缺省按图片处理）
+    #[serde(default)]
+    pub(super) media_kind: Option<String>,
+    /// 当前文件已处理字节
+    #[serde(default)]
+    pub(super) processed_bytes: Option<u64>,
+    /// 当前文件总字节
+    #[serde(default)]
+    pub(super) total_bytes: Option<u64>,
+    /// 视频时长（毫秒）；图片缺省
+    #[serde(default)]
+    pub(super) duration_ms: Option<u64>,
     #[serde(default)]
     pub(super) error: Option<String>,
+}
+
+/// 媒体索引暂存引用（photo_import_job_index）
+#[derive(Deserialize)]
+pub(super) struct PhotoIndexPayload {
+    pub(super) chunk_key: String,
+    pub(super) chunk_hash: String,
 }
 
 /// worker 导出的单事件投影
@@ -238,8 +302,14 @@ pub(super) struct PhotoExportPayload {
     pub(super) file_name: Option<String>,
     #[serde(default)]
     pub(super) mime: Option<String>,
+    /// file_begin 的文件总字节（用于目标卷单文件上限预检）
+    #[serde(default)]
+    pub(super) size: Option<u64>,
     #[serde(default)]
     pub(super) total_bytes: Option<u64>,
+    /// file_progress 的当前文件已处理字节
+    #[serde(default)]
+    pub(super) processed_bytes: Option<u64>,
     #[serde(default)]
     pub(super) file_ok: Option<bool>,
     #[serde(default)]
@@ -260,6 +330,9 @@ pub(super) struct PhotoFinishPayload {
     pub(super) preview_record_name: Option<String>,
     #[serde(default)]
     pub(super) animated: Option<bool>,
+    /// 最终内容哈希（视频单遍累计；照片缺省时沿用块负载哈希）
+    #[serde(default)]
+    pub(super) file_hash: Option<String>,
 }
 
 /* ------------------------------------------------------------------ *
@@ -287,15 +360,64 @@ pub(super) struct FileProgress {
     pub(super) animated: Option<bool>,
     pub(super) chunk_ids: Vec<u64>,
     pub(super) chunk_hashes: Vec<String>,
+    /// 视频媒体索引记录 ID（照片为 None）
+    pub(super) index_chunk_id: Option<u64>,
+    /// 媒体类型：image / video（空按图片处理）
+    pub(super) media_kind: String,
+    /// 视频时长（毫秒）；图片为 0
+    pub(super) duration_ms: u64,
+    /// 当前文件已处理/总字节（进度展示）
+    pub(super) bytes_done: u64,
+    pub(super) bytes_total: u64,
     pub(super) buffer: Vec<ChunkBlob>,
     pub(super) abandoned: bool,
     pub(super) failure_recorded: bool,
+}
+
+impl FileProgress {
+    pub(super) fn is_video(&self) -> bool {
+        self.media_kind == "video"
+    }
+
+    /// 台账领属 ID：数据块 + 媒体索引记录（视频 meta 只引用索引 ID）。
+    pub(super) fn ownership_ids(&self) -> Vec<u64> {
+        let mut ids = self.chunk_ids.clone();
+        if let Some(index) = self.index_chunk_id {
+            if index != 0 {
+                ids.push(index);
+            }
+        }
+        ids
+    }
 }
 
 pub(super) enum MetaAppend {
     Imported(u64),
     Skipped,
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_ownership_covers_data_chunks_and_media_index() {
+        let mut file = FileProgress {
+            media_kind: "video".to_string(),
+            chunk_ids: vec![11, 12, 13],
+            index_chunk_id: Some(99),
+            ..Default::default()
+        };
+        assert_eq!(file.ownership_ids(), vec![11, 12, 13, 99]);
+        assert!(file.is_video());
+
+        // 图片不追加索引 ID，行为与既有台账一致
+        file.media_kind = "image".to_string();
+        file.index_chunk_id = None;
+        assert_eq!(file.ownership_ids(), vec![11, 12, 13]);
+        assert!(!file.is_video());
+    }
 }
 
 /* ------------------------------------------------------------------ *

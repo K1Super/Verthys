@@ -110,7 +110,18 @@ async fn run_import(
     let mut cancelled = false;
     let mut session_error: Option<String> = None;
 
-    emit_progress(&channel, &totals, PHASE_SCANNING, "", 0, 0, started.elapsed());
+    emit_progress(
+        &channel,
+        &totals,
+        PHASE_SCANNING,
+        "",
+        0,
+        0,
+        started.elapsed(),
+        0,
+        0,
+        "",
+    );
 
     // 建立导入会话；会话冲突（锁库/崩溃残留）时丢弃旧会话后重试一次
     let mut begin = match verthys_import_begin(app.clone(), app.state::<AppState>(), None, None).await {
@@ -286,6 +297,19 @@ async fn run_import(
                         file.file_hash = hash;
                     }
                     file.entry_key = photo.entry_key.clone().unwrap_or_default();
+                    file.media_kind = photo
+                        .media_kind
+                        .clone()
+                        .unwrap_or_else(|| "image".to_string());
+                    if let Some(bytes) = photo.processed_bytes {
+                        file.bytes_done = bytes;
+                    }
+                    if let Some(total) = photo.total_bytes {
+                        file.bytes_total = total;
+                    }
+                    if let Some(duration) = photo.duration_ms {
+                        file.duration_ms = duration;
+                    }
                     if photo.file_done {
                         file.thumb_b64 = photo.thumb_b64.clone().unwrap_or_default();
                         file.animated = photo.animated;
@@ -307,7 +331,7 @@ async fn run_import(
                                 "chunk-upload-failed",
                                 true,
                             );
-                        } else if file.buffer.len() >= CHUNK_BUFFER_LIMIT {
+                        } else if file.buffer.len() >= chunk_buffer_limit(&file.media_kind) {
                             if let Err(e) = flush_chunk_buffer(app, &mut file).await {
                                 log::warn!(
                                     "[photo_import] 文件 {} 块写入失败: {}",
@@ -357,34 +381,32 @@ async fn run_import(
                             }
                         }
 
-                        if file.abandoned {
-                            // 放弃文件仍需 finish 让 worker 清空当前游标，
-                            // 否则下一次 next 会因分块序号越界而报错
-                            let _ = finish_job(app, &job_id, &file.chunk_ids).await;
-                        } else {
-                            match finish_job(app, &job_id, &file.chunk_ids).await {
-                                Ok(finish) => match append_meta(app, &file, &finish).await {
-                                    MetaAppend::Imported(meta_id) => {
-                                        imported.push(PhotoImportItem {
-                                            meta_id,
-                                            name: finish.record_name.clone(),
-                                            display_name: file.file_name.clone(),
-                                            thumb_b64: file.thumb_b64.clone(),
-                                            size: file.size,
-                                            mime: file.mime.clone(),
-                                            file_hash: file.file_hash.clone(),
-                                            animated: file.animated,
-                                        });
-                                    }
-                                    MetaAppend::Skipped => {
-                                        // 条目键幂等跳过：本次未新增记录
-                                        totals.skipped += 1;
-                                    }
-                                    MetaAppend::Failed(e) => {
+                        /* 视频在两阶段落库前先上传媒体索引：finish 需要
+                         * 索引记录 ID 才能把 meta 指向块集；索引上传失败
+                         * 时文件失败，索引成为有界孤儿由 GC 回收。 */
+                        if !file.abandoned && file.is_video() {
+                            match index_job(
+                                app,
+                                "photo_import_job_index",
+                                &job_id,
+                                &file.chunk_ids,
+                            )
+                            .await
+                            {
+                                Ok(index) => {
+                                    if let Err(e) =
+                                        upload_media_index(app, &job_id, &mut file, index).await
+                                    {
+                                        log::warn!(
+                                            "[photo_import] 文件 {} 媒体索引写入失败: {}",
+                                            file.file_name,
+                                            e
+                                        );
+                                        file.abandoned = true;
                                         let reason = if is_storage_full(&e) {
                                             "storage-full"
                                         } else {
-                                            "server-rejected"
+                                            "chunk-upload-failed"
                                         };
                                         record_file_failure(
                                             &mut totals,
@@ -395,7 +417,73 @@ async fn run_import(
                                             !is_storage_full(&e),
                                         );
                                     }
-                                },
+                                }
+                                Err(e) => {
+                                    log::warn!(
+                                        "[photo_import] 文件 {} 媒体索引生成失败: {}",
+                                        file.file_name,
+                                        e
+                                    );
+                                    file.abandoned = true;
+                                    record_file_failure(
+                                        &mut totals,
+                                        &mut failed_records,
+                                        &mut file,
+                                        batch_offset,
+                                        "chunk-upload-failed",
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+
+                        if file.abandoned {
+                            // 放弃文件仍需 finish 让 worker 清空当前游标，
+                            // 否则下一次 next 会因分块序号越界而报错
+                            let _ = finish_job(app, &job_id, &file.chunk_ids, None).await;
+                        } else {
+                            let chunk_set_id = file.index_chunk_id;
+                            match finish_job(app, &job_id, &file.chunk_ids, chunk_set_id).await {
+                                Ok(finish) => {
+                                    if let Some(hash) = finish.file_hash.clone() {
+                                        file.file_hash = hash;
+                                    }
+                                    match append_meta(app, &file, &finish).await {
+                                        MetaAppend::Imported(meta_id) => {
+                                            imported.push(PhotoImportItem {
+                                                meta_id,
+                                                name: finish.record_name.clone(),
+                                                display_name: file.file_name.clone(),
+                                                thumb_b64: file.thumb_b64.clone(),
+                                                size: file.size,
+                                                mime: file.mime.clone(),
+                                                file_hash: file.file_hash.clone(),
+                                                media_kind: file.media_kind.clone(),
+                                                duration_ms: file.duration_ms,
+                                                animated: file.animated,
+                                            });
+                                        }
+                                        MetaAppend::Skipped => {
+                                            // 条目键幂等跳过：本次未新增记录
+                                            totals.skipped += 1;
+                                        }
+                                        MetaAppend::Failed(e) => {
+                                            let reason = if is_storage_full(&e) {
+                                                "storage-full"
+                                            } else {
+                                                "server-rejected"
+                                            };
+                                            record_file_failure(
+                                                &mut totals,
+                                                &mut failed_records,
+                                                &mut file,
+                                                batch_offset,
+                                                reason,
+                                                !is_storage_full(&e),
+                                            );
+                                        }
+                                    }
+                                }
                                 Err(e) => {
                                     log::warn!(
                                         "[photo_import] 文件 {} 收尾失败: {}",
@@ -428,6 +516,9 @@ async fn run_import(
                             current_chunk,
                             total_chunks,
                             started.elapsed(),
+                            file.bytes_done,
+                            file.bytes_total,
+                            &file.media_kind,
                         );
                         file = FileProgress::default();
                         continue;
@@ -441,6 +532,9 @@ async fn run_import(
                         current_chunk,
                         total_chunks,
                         started.elapsed(),
+                        file.bytes_done,
+                        file.bytes_total,
+                        &file.media_kind,
                     );
                 }
                 "deduped" => {
@@ -456,11 +550,20 @@ async fn run_import(
                         current_chunk,
                         total_chunks,
                         started.elapsed(),
+                        0,
+                        0,
+                        "",
                     );
                 }
                 "skipped" => {
                     let source = photo.file_name.clone().unwrap_or_default();
                     let reason_text = photo.error.clone().unwrap_or_default();
+                    /* 记录原始技术原因（不含文件名/路径），保证失败可从日志定位。 */
+                    log::warn!(
+                        "[photo_import] 文件跳过（批次内序号 {}）: {}",
+                        photo.file_index.unwrap_or(0),
+                        reason_text
+                    );
                     let (reason, retryable) = map_skipped_reason(&reason_text);
                     failed_records.push(PhotoImportFailure {
                         index: batch_offset.saturating_add(photo.file_index.unwrap_or(0)),
@@ -478,6 +581,9 @@ async fn run_import(
                         current_chunk,
                         total_chunks,
                         started.elapsed(),
+                        0,
+                        0,
+                        "",
                     );
                 }
                 "done" => break,
@@ -510,6 +616,9 @@ async fn run_import(
         0,
         0,
         started.elapsed(),
+        0,
+        0,
+        "",
     );
 
     // 会话成功仅当未取消、无失败、无会话级错误
@@ -542,6 +651,9 @@ async fn run_import(
         0,
         0,
         started.elapsed(),
+        0,
+        0,
+        "",
     );
 
     // end 失败不得声称成功：错误合入结果，不覆盖已记录的会话级错误

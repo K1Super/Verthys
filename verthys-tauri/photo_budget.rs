@@ -60,6 +60,60 @@ pub const PB_PHOTO_CHUNK_SIZE_BYTES: u64 = 4_194_304;
 /// 照片单文件上限（字节）：产品边界，不是样本尺寸
 pub const PB_PHOTO_MAX_BYTES: u64 = 104_857_600;
 
+/// C 层单块明文上限（字节）：视频分块准入校验
+pub const PB_CHUNK_PLAIN_MAX_BYTES: u64 = 16_777_216;
+
+/// 视频存储分块大小（字节）
+pub const PB_VIDEO_CHUNK_SIZE_BYTES: u64 = 8_388_608;
+
+/// 视频单文件上限（字节）
+pub const PB_VIDEO_MAX_BYTES: u64 = 17_179_869_184;
+
+/// 视频最大块数
+pub const PB_VIDEO_MAX_CHUNKS: u64 = 2_048;
+
+/// 单次播放 Range 响应上限（字节）
+pub const PB_VIDEO_RANGE_MAX_BYTES: u64 = 8_388_608;
+
+/// 媒体索引明文上限（字节）
+pub const PB_MEDIA_INDEX_PLAIN_MAX_BYTES: u64 = 8_388_608;
+
+/// 视频 1280px 预览 JPEG 上限（字节）
+pub const PB_VIDEO_PREVIEW_JPEG_MAX_BYTES: u64 = 2_097_152;
+
+/// VENC 媒体版本容器上限（字节）
+pub const PB_VENC_MEDIA_MAX_CONTAINER_BYTES: u64 = 274_877_906_944;
+
+/// VENC 媒体版本单帧上限（字节）
+pub const PB_VENC_MEDIA_MAX_FRAME_BYTES: u64 = 16_777_216;
+
+/// VENC 媒体版本帧数上限
+pub const PB_VENC_MEDIA_MAX_FRAMES: u64 = 1_048_576;
+
+/// VENC 媒体版本单次备份项目上限
+pub const PB_VENC_MEDIA_MAX_ITEMS: u64 = 10_000;
+
+/// VENC 媒体版本单项上限（字节）
+pub const PB_VENC_MEDIA_MAX_ITEM_BYTES: u64 = 17_179_869_184;
+
+/// 暂存块数上限（单 job）
+pub const PB_STAGED_MAX_CHUNKS: u64 = 16;
+
+/// 暂存字节上限（单 job）
+pub const PB_STAGED_MAX_BYTES: u64 = 67_174_400;
+
+/// 暂存单块明文上限（字节）
+pub const PB_STAGED_CHUNK_PLAINTEXT: u64 = 8_388_608;
+
+/// 宿主单批上传块数：视频
+pub const PB_VIDEO_UPLOAD_BATCH: u64 = 8;
+
+/// 宿主单批上传块数：照片
+pub const PB_PHOTO_UPLOAD_BATCH: u64 = 16;
+
+/// 视频读取共享内存段容量（字节）：头部 + 视频块 + 认证块
+pub const PB_VIDEO_READ_SHM_SIZE: u64 = 8_388_704;
+
 /// 单批块上传载荷上限（字节，base64 口径）
 pub const PB_MAX_CHUNK_BATCH_B64: u64 = 12_578_816;
 
@@ -134,4 +188,19 @@ const _: () = {
     pb_assert(PB_MAX_EXPORT_SINGLE_BYTES >= PB_WRITE_FILE_CHUNK_BYTES);
     // 统一口径：读写上限与导出上限必须同源（任一漂移即编译失败）
     pb_assert(PB_MAX_EXPORT_SINGLE_BYTES == PB_USER_FILE_SIZE_LIMIT);
+    // 视频分块、块数与媒体索引/暂存预算
+    pb_assert(PB_VIDEO_CHUNK_SIZE_BYTES <= PB_CHUNK_PLAIN_MAX_BYTES);
+    pb_assert(PB_VIDEO_MAX_BYTES % PB_VIDEO_CHUNK_SIZE_BYTES == 0);
+    pb_assert(PB_VIDEO_MAX_CHUNKS == PB_VIDEO_MAX_BYTES / PB_VIDEO_CHUNK_SIZE_BYTES);
+    pb_assert(PB_VIDEO_RANGE_MAX_BYTES <= PB_VIDEO_CHUNK_SIZE_BYTES);
+    pb_assert(PB_VENC_MEDIA_MAX_ITEM_BYTES == PB_VIDEO_MAX_BYTES);
+    pb_assert(PB_VENC_MEDIA_MAX_FRAME_BYTES >= PB_VIDEO_CHUNK_SIZE_BYTES + 74);
+    pb_assert(PB_VENC_MEDIA_MAX_CONTAINER_BYTES >= PB_VENC_MEDIA_MAX_ITEM_BYTES);
+    pb_assert(PB_STAGED_CHUNK_PLAINTEXT == PB_VIDEO_CHUNK_SIZE_BYTES);
+    pb_assert(PB_STAGED_MAX_BYTES == 64 * 1024 * 1024 + 64 * 1024);
+    pb_assert(PB_STAGED_MAX_BYTES >= PB_VIDEO_UPLOAD_BATCH * (PB_VIDEO_CHUNK_SIZE_BYTES + 74));
+    pb_assert(PB_STAGED_MAX_BYTES >= PB_PHOTO_UPLOAD_BATCH * (PB_PHOTO_CHUNK_SIZE_BYTES + 74));
+    pb_assert(PB_STAGED_MAX_CHUNKS == PB_PHOTO_UPLOAD_BATCH);
+    pb_assert(PB_VIDEO_UPLOAD_BATCH < PB_STAGED_MAX_CHUNKS);
+    pb_assert(PB_VIDEO_READ_SHM_SIZE == 64 + PB_VIDEO_CHUNK_SIZE_BYTES + 32);
 };

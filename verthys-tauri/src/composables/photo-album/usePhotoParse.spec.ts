@@ -19,6 +19,8 @@ vi.mock("../../lib/verthys", () => ({
 vi.mock("../../lib/util/keyManager", () => ({
   persistVerthysDetailed: vi.fn(async () => ({ kind: "ok" })),
   setModuleCache: vi.fn(),
+  appendTypeIds: vi.fn(),
+  TYPE_PHOTO_META: 1,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./utils", async (importOriginal) => {

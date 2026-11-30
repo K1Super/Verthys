@@ -28,6 +28,45 @@ export const MAX_FILE_CHUNK_SIZE_BYTES = 4194304;
 /** 照片单文件上限（字节）：导入闸门按此拒绝超限文件 */
 export const PHOTO_MAX_BYTES = 104857600;
 
+/** 视频存储分块大小（字节） */
+export const VIDEO_CHUNK_SIZE_BYTES = 8388608;
+
+/** 视频单文件上限（字节） */
+export const VIDEO_MAX_BYTES = 17179869184;
+
+/** 视频最大块数 */
+export const VIDEO_MAX_CHUNKS = 2048;
+
+/** 单次播放 Range 响应上限（字节） */
+export const VIDEO_RANGE_MAX_BYTES = 8388608;
+
+/** 媒体索引明文上限（字节） */
+export const MEDIA_INDEX_PLAIN_MAX_BYTES = 8388608;
+
+/** 视频 1280px 预览 JPEG 上限（字节） */
+export const VIDEO_PREVIEW_JPEG_MAX_BYTES = 2097152;
+
+/** VENC 媒体版本容器上限（字节） */
+export const VENC_MEDIA_MAX_CONTAINER_BYTES = 274877906944;
+
+/** VENC 媒体版本单帧上限（字节） */
+export const VENC_MEDIA_MAX_FRAME_BYTES = 16777216;
+
+/** VENC 媒体版本帧数上限 */
+export const VENC_MEDIA_MAX_FRAMES = 1048576;
+
+/** VENC 媒体版本单次备份项目上限 */
+export const VENC_MEDIA_MAX_ITEMS = 10000;
+
+/** VENC 媒体版本单项上限（字节） */
+export const VENC_MEDIA_MAX_ITEM_BYTES = 17179869184;
+
+/** 宿主单批上传块数：视频 */
+export const VIDEO_UPLOAD_BATCH = 8;
+
+/** 宿主单批上传块数：照片 */
+export const PHOTO_UPLOAD_BATCH = 16;
+
 /** 单文件体量上限（字节）：用户授权文件读写（含分片）与单文件导出的统一上限 */
 export const USER_FILE_SIZE_LIMIT = 2147483648;
 

@@ -1,56 +1,73 @@
 /*
- * media/import_job.rs — 原生照片导入 job
+ * media/import/job — 导入 job 生命周期与推进
  *
- * 数据面：worker 负责读文件、哈希、400px 缩略图、动图探测、分块封装；
- * 宿主按拉取节奏取走密文块并写入容器。2048px 预览不进入导入关键路径，
- * 由首次查看的读取 job 懒生成。job 状态只驻留内存，进程退出即失效；
- * 已写入的块由宿主台账/WAL 与孤儿 GC 结算。
+ * 单一职责：job 注册表、文件游标与预取、begin/next/cancel/end 处理、响应装配。
+ * 不负责：单文件打开与照片准备（photo）、键派生（keys）、收尾落库（finish）。
  */
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::runtime::budget::{PB_MAX_RECORD_NAME_BYTES, PB_PHOTO_CHUNK_SIZE_BYTES, PB_PHOTO_MAX_BYTES};
 use crate::runtime::module_keys;
 use crate::runtime::path_grants;
-use crate::runtime::protocol::{base64_encode, MediaFinishPayload, MediaNextPayload, Request, Response};
+use crate::runtime::protocol::{MediaNextPayload, Request, Response};
 use crate::runtime::worker::Worker;
 
-use super::animated;
-use super::decoder;
-use super::mime;
-use super::staged;
+use super::super::staged;
+use super::super::video::{self, ContainerKind};
+use super::keys::{chunk_key, file_name};
+use super::photo::{is_jpeg_path, open_file, stat_entry_key};
 
 const MAX_JOB_PATHS: usize = 10_000;
 const MAX_OPEN_JOBS: usize = 4;
-const HASH_BUF_BYTES: usize = 1024 * 1024;
-const CHUNK_BYTES: usize = PB_PHOTO_CHUNK_SIZE_BYTES as usize;
 /// 空闲 job 回收窗口：宿主异常退出后不得永久占用 job 槽与文件句柄。
 const JOB_IDLE_TTL: Duration = Duration::from_secs(600);
 
-struct FileCursor {
-    file: File,
-    name: String,
-    mime: String,
-    size: u64,
-    file_hash: String,
-    entry_key: String,
-    total_chunks: u32,
-    next_chunk: u32,
-    thumb_b64: String,
-    animated: Option<bool>,
-    created_at: i64,
-    chunk_hashes: Vec<String>,
-    verify_hasher: blake3::Hasher,
+pub(super) struct FileCursor {
+    pub(super) file: File,
+    pub(super) name: String,
+    pub(super) mime: String,
+    pub(super) size: u64,
+    pub(super) file_hash: String,
+    pub(super) entry_key: String,
+    pub(super) total_chunks: u32,
+    pub(super) next_chunk: u32,
+    pub(super) thumb_b64: String,
+    pub(super) animated: Option<bool>,
+    pub(super) created_at: i64,
+    pub(super) chunk_hashes: Vec<String>,
+    pub(super) verify_hasher: blake3::Hasher,
+    /// 媒体类型：图片 / 视频；收尾据此决定 meta 布局。
+    pub(super) media_kind: String,
+    /// 视频时长（毫秒）；图片为 0。
+    pub(super) duration_ms: u64,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    /// 视频编码标识；图片为空。
+    pub(super) codec: String,
+    /// 该媒体的存储分块大小。
+    pub(super) chunk_size: u64,
+    /// index 阶段的幂等引用：同一 job 重试返回同一暂存块键与哈希。
+    pub(super) index_ref: Option<MediaIndexRef>,
+    /// 源文件路径：收尾时复核大小与 mtime 未变（视频不做整文件预哈希）。
+    pub(super) path: std::path::PathBuf,
+    /// 打开时的文件修改时间（Unix 毫秒）。
+    pub(super) mtime_ms: u64,
+    /// 视频 1280px 预览 JPEG；随 meta 同批写入派生记录。
+    pub(super) preview_jpeg: Option<Vec<u8>>,
+}
+
+/// 媒体索引暂存引用。
+pub(super) struct MediaIndexRef {
+    pub(super) chunk_ids: Vec<u64>,
+    pub(super) chunk_key: String,
+    pub(super) chunk_hash: String,
 }
 
 /// 单文件预取（哈希 + 缩略图 + 动图探测）的等待上限。
@@ -65,23 +82,23 @@ const PREFETCH_WAIT: Duration = Duration::from_secs(300);
 const PREFETCH_DEPTH: usize = 2;
 
 /// 预取槽：索引固定为启动预取时的待打开位置，结果经单向通道回传。
-struct PrefetchSlot {
+pub(super) struct PrefetchSlot {
     index: usize,
     rx: std::sync::mpsc::Receiver<Result<FileCursor, String>>,
 }
 
-struct Job {
-    job_id: String,
-    paths: Vec<String>,
+pub(super) struct Job {
+    pub(super) job_id: String,
+    pub(super) paths: Vec<String>,
     /// 宿主已提交的条目键：命中即跳过，不读文件、不解码。
-    committed: HashSet<String>,
-    next_path: usize,
-    current: Option<FileCursor>,
+    pub(super) committed: HashSet<String>,
+    pub(super) next_path: usize,
+    pub(super) current: Option<FileCursor>,
     /// 接下来若干文件的预取结果：宿主处理当前文件期间提前完成
     /// 读盘/哈希/缩略图；按索引有序消费。
-    prefetch: VecDeque<PrefetchSlot>,
-    cancelled: bool,
-    last_touch: Instant,
+    pub(super) prefetch: VecDeque<PrefetchSlot>,
+    pub(super) cancelled: bool,
+    pub(super) last_touch: Instant,
 }
 
 static JOBS: std::sync::LazyLock<Mutex<HashMap<String, Job>>> =
@@ -162,9 +179,10 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
     if seq >= cursor.total_chunks {
         return error(OP, "当前文件分块状态异常");
     }
-    let start = seq as u64 * CHUNK_BYTES as u64;
+    let is_video = cursor.media_kind == "video";
+    let start = seq as u64 * cursor.chunk_size;
     let remaining = cursor.size.saturating_sub(start);
-    let len = remaining.min(CHUNK_BYTES as u64) as usize;
+    let len = remaining.min(cursor.chunk_size) as usize;
     if len == 0 {
         return error(OP, "当前文件分块为空");
     }
@@ -172,20 +190,43 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
     let mut plain = Zeroizing::new(vec![0u8; len]);
     if let Err(e) = cursor.file.read_exact(&mut plain[..]) {
         staged::clear(&job.job_id);
-        return skipped_response(&job.job_id, job.next_path.saturating_sub(1), &cursor.name, format!("读取照片块失败: {}", e));
+        let what = if is_video { "读取视频块失败" } else { "读取照片块失败" };
+        return skipped_response(
+            &job.job_id,
+            job.next_path.saturating_sub(1),
+            &cursor.name,
+            format!("{}: {}", what, e),
+        );
     }
 
-    let sealed = match module_keys::seal_photo_chunk(
-        worker,
-        &cursor.file_hash,
-        seq,
-        cursor.total_chunks,
-        &plain,
-    ) {
+    let sealed = if is_video {
+        module_keys::seal_media_chunk(
+            worker,
+            &cursor.entry_key,
+            seq,
+            cursor.total_chunks,
+            &plain,
+        )
+    } else {
+        module_keys::seal_photo_chunk(
+            worker,
+            &cursor.file_hash,
+            seq,
+            cursor.total_chunks,
+            &plain,
+        )
+    };
+    let sealed = match sealed {
         Ok(data) => data,
         Err(e) => {
             staged::clear(&job.job_id);
-            return skipped_response(&job.job_id, job.next_path.saturating_sub(1), &cursor.name, format!("加密照片块失败: {:?}", e));
+            let what = if is_video { "加密视频块失败" } else { "加密照片块失败" };
+            return skipped_response(
+                &job.job_id,
+                job.next_path.saturating_sub(1),
+                &cursor.name,
+                format!("{}: {:?}", what, e),
+            );
         }
     };
     cursor.verify_hasher.update(&plain[..]);
@@ -222,72 +263,14 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
         thumb_b64: if file_done { Some(cursor.thumb_b64.clone()) } else { None },
         animated: if file_done { cursor.animated } else { None },
         created_at: if file_done { Some(cursor.created_at) } else { None },
+        media_kind: Some(cursor.media_kind.clone()),
+        processed_bytes: Some(start + len as u64),
+        total_bytes: Some(cursor.size),
+        duration_ms: is_video.then_some(cursor.duration_ms),
         error: None,
     };
     job.current = Some(cursor);
     photo_response(OP, payload)
-}
-
-pub(crate) fn handle_finish(worker: &Worker, req: &Request) -> Response {
-    const OP: &str = "photo_import_job_finish";
-    let mut jobs = lock_jobs();
-    let Some(job) = jobs.get_mut(&req.job_id) else {
-        return error(OP, "job 不存在或已结束");
-    };
-    let Some(cursor) = job.current.take() else {
-        return error(OP, "没有待收尾的文件");
-    };
-    if req.chunk_ids.len() != cursor.total_chunks as usize {
-        return error(OP, "块记录数与该文件块数不一致");
-    }
-    if req.chunk_ids.contains(&0) {
-        return error(OP, "存在未分配的块记录 ID");
-    }
-
-    let digest = cursor.verify_hasher.finalize().to_hex().to_string();
-    if digest != cursor.file_hash {
-        return error(OP, "源文件在导入过程中发生变化，已拒绝收尾");
-    }
-    /* 收尾成功：本文件的暂存与幂等映射不再需要，立即释放内存。 */
-    staged::clear(&req.job_id);
-
-    let meta = PhotoMetaOut {
-        name: &cursor.name,
-        mime: &cursor.mime,
-        size: cursor.size,
-        thumb_b64: &cursor.thumb_b64,
-        chunk_ids: &req.chunk_ids,
-        chunk_data_b64: Vec::new(),
-        chunk_hashes: &cursor.chunk_hashes,
-        file_hash: &cursor.file_hash,
-        entry_key: &cursor.entry_key,
-        created_at: cursor.created_at,
-        animated: cursor.animated,
-    };
-    let meta_json = match serde_json::to_vec(&meta) {
-        Ok(v) => Zeroizing::new(v),
-        Err(e) => return error(OP, &format!("序列化照片索引失败: {}", e)),
-    };
-    let sealed = match module_keys::seal_photo_meta(worker, &meta_json) {
-        Ok(v) => v,
-        Err(e) => return error(OP, &format!("加密照片索引失败: {:?}", e)),
-    };
-    let record_name = match meta_record_name(&cursor.name) {
-        Ok(name) => name,
-        Err(e) => return error(OP, &e),
-    };
-
-    /* 预览不再随导入写入：首次查看由读取 job 从解密字节懒生成并回写，
-     * 导入关键路径只承担索引与缩略图。 */
-    let mut resp = Response::ok(OP);
-    resp.photo_finish = Some(MediaFinishPayload {
-        meta_b64: base64_encode(&sealed),
-        record_name,
-        preview_b64: None,
-        preview_record_name: None,
-        animated: None,
-    });
-    resp
 }
 
 pub(crate) fn handle_cancel(req: &Request) -> Response {
@@ -321,7 +304,7 @@ pub(crate) fn handle_end(req: &Request) -> Response {
 /// 优先消费预取结果：预取在宿主写上一张照片期间并行完成读盘/哈希/缩略图，
 /// 命中时本函数只剩一次通道接收。预取索引与待打开位置不一致（取消/重排）
 /// 时丢弃并回退同步打开，语义与未启用预取完全一致。
-fn open_next(job: &mut Job) -> Result<Option<MediaNextPayload>, String> {
+pub(super) fn open_next(job: &mut Job) -> Result<Option<MediaNextPayload>, String> {
     /* 过期槽（取消/重排后索引不再匹配）直接丢弃，不阻塞后续推进。 */
     while let Some(front) = job.prefetch.front() {
         if front.index < job.next_path {
@@ -384,7 +367,7 @@ fn open_next(job: &mut Job) -> Result<Option<MediaNextPayload>, String> {
                 )));
             }
         }
-        match open_file(Path::new(&path)) {
+        match open_media_file(Path::new(&path)) {
             Ok(cursor) => {
                 job.current = Some(cursor);
                 start_prefetch(job);
@@ -436,7 +419,7 @@ fn start_prefetch(job: &mut Job) {
                 /* 预取线程 panic 必须转成显式失败：否则接收方会一直等到
                  * PREFETCH_WAIT 超时才推进，单张异常会拖住整批导入。 */
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    open_file(Path::new(&path))
+                    open_media_file(Path::new(&path))
                 }))
                 .unwrap_or_else(|_| Err("照片预取线程异常".to_string()));
                 let _ = tx.send(result);
@@ -448,166 +431,28 @@ fn start_prefetch(job: &mut Job) {
     }
 }
 
-/// JPEG 魔数判定：只有 JPEG 走缩放解码，可安全并行预取。
-fn is_jpeg_path(path: &Path) -> bool {
-    let mut head = [0u8; 2];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut head))
-        .is_ok()
-        && head == [0xFF, 0xD8]
-}
-
-/// 仅用元数据计算条目键；文件不可 stat 或为空时返回 None。
-/// 公式必须与 `open_file` 的 entry_key 一致，否则去重会漏判。
-fn stat_entry_key(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    let size = meta.len();
-    if size == 0 {
-        return None;
-    }
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    Some(entry_key(&file_name(path), size, mtime_ms))
-}
-
-fn open_file(path: &Path) -> Result<FileCursor, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("读取文件属性失败: {}", e))?;
-    let size = meta.len();
-    if size == 0 {
-        return Err("文件为空".to_string());
-    }
-    if size > PB_PHOTO_MAX_BYTES {
-        return Err(format!(
-            "文件超过单张照片上限（{} > {} 字节）",
-            size, PB_PHOTO_MAX_BYTES
-        ));
-    }
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let mime_type = mime::detect_mime(path)?;
-    let file_hash = blake3_file_hash(path)?;
-    /* 导入路径只生成网格缩略图；2048px 预览由首次查看懒生成，
-     * 避免为每张大图在关键路径上多付一次整图编码。 */
-    let thumb_b64 = decoder::generate_thumb_b64(path)?;
-    let animated = animated::detect(path, mime_type)?;
-    let name = file_name(path);
-    let entry_key = entry_key(&name, size, mtime_ms);
-    let total_chunks = chunk_count(size);
-
-    let mut file = File::open(path).map_err(|e| format!("打开文件失败: {}", e))?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("文件定位失败: {}", e))?;
-
-    Ok(FileCursor {
-        file,
-        name,
-        mime: mime_type.to_string(),
-        size,
-        file_hash,
-        entry_key,
-        total_chunks,
-        next_chunk: 0,
-        thumb_b64,
-        animated,
-        created_at: now_ms(),
-        chunk_hashes: Vec::with_capacity(total_chunks as usize),
-        verify_hasher: blake3::Hasher::new(),
-    })
-}
-
-fn blake3_file_hash(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("打开文件失败: {}", e))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = Zeroizing::new(vec![0u8; HASH_BUF_BYTES]);
-    loop {
-        let n = file
-            .read(&mut buf[..])
-            .map_err(|e| format!("读取文件失败: {}", e))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finalize().to_hex().to_string())
-}
-
-/* ------------------------------------------------------------------ *
- * 键与记录名                                                          *
- * ------------------------------------------------------------------ */
-
-fn chunk_count(size: u64) -> u32 {
-    size.div_ceil(CHUNK_BYTES as u64) as u32
-}
-
-fn entry_key(name: &str, size: u64, mtime_ms: u64) -> String {
-    sha256_hex(format!("file|{}|{}|{}", name, size, mtime_ms).as_bytes())
-}
-
-fn chunk_key(entry_key: &str, seq: u32) -> String {
-    sha256_hex(format!("chunk|{}|{}", entry_key, seq).as_bytes())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        out.push_str(&format!("{:02x}", b));
-    }
-    out
-}
-
-fn meta_record_name(name: &str) -> Result<String, String> {
-    let record = format!("meta_{}", name);
-    if record.len() <= PB_MAX_RECORD_NAME_BYTES as usize {
-        return Ok(record);
-    }
-    Err("文件名过长，无法生成照片记录名".to_string())
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("photo")
-        .to_string()
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
 /* ------------------------------------------------------------------ *
  * 响应装配                                                            *
  * ------------------------------------------------------------------ */
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PhotoMetaOut<'a> {
-    name: &'a str,
-    mime: &'a str,
-    size: u64,
-    thumb_b64: &'a str,
-    chunk_ids: &'a [u64],
-    chunk_data_b64: Vec<String>,
-    chunk_hashes: &'a [String],
-    file_hash: &'a str,
-    entry_key: &'a str,
-    created_at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    animated: Option<bool>,
+/// 按内容分派单文件打开：MP4/MOV 家族走视频探测，其它交给照片链路。
+///
+/// 嗅探失败但扩展名是视频时必须按视频显式拒绝：落入照片链路会撞上
+/// 100 MiB 照片上限，把“无法识别的视频容器”误报成“文件过大”。
+pub(super) fn open_media_file(path: &Path) -> Result<FileCursor, String> {
+    match video::detect_container(path)? {
+        ContainerKind::Mp4 => super::video::open_video_file(path),
+        ContainerKind::Rejected(reason) => Err(reason.to_string()),
+        ContainerKind::NotVideo => {
+            if video::has_video_extension(path) {
+                return Err("无法识别的视频容器（文件可能损坏或使用了非常规封装）".to_string());
+            }
+            open_file(path)
+        }
+    }
 }
 
-fn next_payload(job_id: &str, status: &str) -> MediaNextPayload {
+pub(super) fn next_payload(job_id: &str, status: &str) -> MediaNextPayload {
     MediaNextPayload {
         status: status.to_string(),
         job_id: Some(job_id.to_string()),
@@ -626,11 +471,15 @@ fn next_payload(job_id: &str, status: &str) -> MediaNextPayload {
         thumb_b64: None,
         animated: None,
         created_at: None,
+        media_kind: None,
+        processed_bytes: None,
+        total_bytes: None,
+        duration_ms: None,
         error: None,
     }
 }
 
-fn skipped_payload(job_id: &str, index: usize, name: String, reason: String) -> MediaNextPayload {
+pub(super) fn skipped_payload(job_id: &str, index: usize, name: String, reason: String) -> MediaNextPayload {
     let mut payload = next_payload(job_id, "skipped");
     payload.file_index = Some(index as u32);
     payload.file_name = Some(name);
@@ -659,7 +508,7 @@ fn photo_response(op: &str, payload: MediaNextPayload) -> Response {
     resp
 }
 
-fn error(op: &str, message: &str) -> Response {
+pub(super) fn error(op: &str, message: &str) -> Response {
     let mut resp = Response::ok(op);
     resp.ok = false;
     resp.error = Some(message.to_string());
@@ -672,108 +521,6 @@ fn prune_stale(jobs: &mut HashMap<String, Job>) {
     staged::prune_all();
 }
 
-fn lock_jobs() -> std::sync::MutexGuard<'static, HashMap<String, Job>> {
+pub(super) fn lock_jobs() -> std::sync::MutexGuard<'static, HashMap<String, Job>> {
     JOBS.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chunk_count_covers_product_boundaries() {
-        let mib = 1024 * 1024u64;
-        assert_eq!(chunk_count(1), 1);
-        assert_eq!(chunk_count(CHUNK_BYTES as u64), 1);
-        assert_eq!(chunk_count(CHUNK_BYTES as u64 + 1), 2);
-        assert_eq!(chunk_count(18_591_252), 5);
-        assert_eq!(chunk_count(25_616_712), 7);
-        assert_eq!(chunk_count(50 * mib), 13);
-        assert_eq!(chunk_count(PB_PHOTO_MAX_BYTES), 25);
-        assert_eq!(chunk_count(PB_PHOTO_MAX_BYTES + 1), 26);
-    }
-
-    #[test]
-    fn entry_and_chunk_keys_are_stable_and_metadata_bound() {
-        let a = entry_key("a.jpg", 10, 1000);
-        let b = entry_key("a.jpg", 10, 1000);
-        let c = entry_key("a.jpg", 10, 1001);
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-        assert_eq!(chunk_key(&a, 0), chunk_key(&b, 0));
-        assert_ne!(chunk_key(&a, 0), chunk_key(&a, 1));
-    }
-
-    #[test]
-    fn meta_record_name_is_bounded() {
-        assert_eq!(meta_record_name("a.jpg").unwrap(), "meta_a.jpg");
-        let long = "x".repeat(PB_MAX_RECORD_NAME_BYTES as usize);
-        assert!(meta_record_name(&long).is_err());
-    }
-
-    #[test]
-    fn prefetch_serves_next_file_in_order() {
-        let dir = std::env::temp_dir().join(format!("vty-prefetch-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let a = dir.join("a.jpg");
-        let b = dir.join("b.jpg");
-        let c = dir.join("c.jpg");
-        let img = image::RgbImage::from_fn(8, 8, |x, y| {
-            image::Rgb([(x * 20) as u8, (y * 20) as u8, 128])
-        });
-        img.save(&a).unwrap();
-        img.save(&b).unwrap();
-        img.save(&c).unwrap();
-
-        let job_id = format!("prefetch-test-{}", std::process::id());
-        let paths = vec![
-            a.to_string_lossy().to_string(),
-            b.to_string_lossy().to_string(),
-            c.to_string_lossy().to_string(),
-        ];
-        path_grants::authorize_job_target("photo_import", &job_id, &paths).unwrap();
-
-        let mut job = Job {
-            job_id: job_id.clone(),
-            paths,
-            committed: HashSet::new(),
-            next_path: 0,
-            current: None,
-            prefetch: VecDeque::new(),
-            cancelled: false,
-            last_touch: Instant::now(),
-        };
-
-        assert!(open_next(&mut job).unwrap().is_none(), "首个文件应打开成功");
-        assert_eq!(job.current.as_ref().unwrap().name, "a.jpg");
-        assert_eq!(job.prefetch.len(), 2, "打开首文件后应填满 2 路预取");
-
-        // 模拟宿主写完首文件后继续拉取：预取结果直接就绪，不重复读盘
-        job.current = None;
-        assert!(open_next(&mut job).unwrap().is_none(), "预取命中应直接就绪");
-        assert_eq!(job.current.as_ref().unwrap().name, "b.jpg");
-        assert_eq!(job.prefetch.len(), 1, "消费一个槽后应只剩末文件");
-
-        job.current = None;
-        assert!(open_next(&mut job).unwrap().is_none(), "末文件应正常打开");
-        assert_eq!(job.current.as_ref().unwrap().name, "c.jpg");
-        assert!(job.prefetch.is_empty(), "末文件不产生预取");
-
-        path_grants::revoke_job(&job_id);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn staged_next_payload_has_no_inline_ciphertext() {
-        let mut payload = next_payload("job-1", "chunk");
-        payload.chunk_key = Some("a".repeat(64));
-        payload.chunk_hash = Some("b".repeat(64));
-        payload.chunk_staged = Some(true);
-        let json = serde_json::to_value(&payload).unwrap();
-        assert!(json.get("chunk_b64").is_none());
-        assert_eq!(
-            json.get("chunk_staged").and_then(|value| value.as_bool()),
-            Some(true)
-        );
-    }
 }

@@ -432,8 +432,24 @@ pub async fn worker_init(
             /* 运行中内核保护丢失看门狗：每个 worker 会话一个线程，
              * 仅在 SECURE 且曾 ACTIVE 时连续两次非 ACTIVE 触发外部锁定。 */
             let watchdog_session = session.clone();
+            let probe_app = app.clone();
+            let secure_probe: crate::worker::kernel_watchdog::SecureProbe =
+                Arc::new(move || {
+                    crate::security_commands::preset_persistence::is_secure_preset(&probe_app)
+                });
+            let lock_app = app.clone();
+            let lock_action: crate::worker::kernel_watchdog::ExternalLock =
+                Arc::new(move |reason: &'static str| {
+                    let app = lock_app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::security_commands::commands::session::perform_external_lock(
+                            app, reason,
+                        )
+                        .await;
+                    });
+                });
             state.set_session(Some(session));
-            crate::worker::kernel_watchdog::start(watchdog_session, app.clone());
+            crate::worker::kernel_watchdog::start(watchdog_session, secure_probe, lock_action);
 
             // 转移到 Ready 状态
             state

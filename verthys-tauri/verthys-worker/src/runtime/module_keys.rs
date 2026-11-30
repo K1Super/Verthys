@@ -48,6 +48,13 @@ const CHUNK_TAG_LEN: usize = 16;
 const CONTENT_TAG_MAGIC: &[u8; 5] = b"VT4C\x01";
 const CONTENT_TAG_LEN: usize = CONTENT_TAG_MAGIC.len() + 1;
 
+/// 一次分片封装后的固定字节开销：内容域标签 + 分片头 + nonce + 认证标签。
+///
+/// 暂存/读取预算必须按该值推导单块上限；只算分片头与密码学开销会漏掉
+/// 内容域标签，使完整 8 MiB 视频块恰好超限而被拒绝。
+pub(crate) const SEALED_CHUNK_OVERHEAD: usize =
+    CONTENT_TAG_LEN + CHUNK_PREFIX_LEN + CHUNK_NONCE_LEN + CHUNK_TAG_LEN;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModuleId {
     Photo,
@@ -182,15 +189,67 @@ pub(crate) fn seal_photo_chunk(
         .map_err(map_ffi_error)
 }
 
+/// 视频分片域标识：由条目键确定性派生，重试稳定且不依赖文件内容。
+fn video_uuid_from_entry_key(entry_key: &str) -> Result<[u8; 16], VencError> {
+    if entry_key.len() != 64 || !entry_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(VencError::Invalid);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"verthys/v4/file-uuid/video");
+    hasher.update(entry_key.as_bytes());
+    let digest = hasher.finalize();
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&digest[..16]);
+    Ok(uuid)
+}
+
+/// 原生导入：按条目键封装一块视频数据。
+///
+/// 视频不预哈希，分片域由条目键派生而非内容哈希；块序号与总数仍由
+/// 分片头认证，读取侧按 `chunk` 种类解封。
+pub(crate) fn seal_media_chunk(
+    worker: &Worker,
+    entry_key: &str,
+    seq: u32,
+    total: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, VencError> {
+    if payload.is_empty() {
+        return Err(VencError::Invalid);
+    }
+    validate_position(seq, total)?;
+    let code = kind_code("chunk").ok_or(VencError::Invalid)?;
+    let uuid = video_uuid_from_entry_key(entry_key)?;
+    let inner = tag_content(code, payload);
+    worker
+        .call_chunk_seal(0, &uuid, seq, total, &inner)
+        .map_err(map_ffi_error)
+}
+
 /// 原生导入：封装照片索引。索引使用随机分片域，与任何文件内容解耦。
 pub(crate) fn seal_photo_meta(worker: &Worker, payload: &[u8]) -> Result<Vec<u8>, VencError> {
-    seal_random_domain(worker, "meta", payload)
+    seal_photo_record(worker, "meta", payload)
 }
 
 /// 派生缓存：封装 2048px 预览。预览与 meta/chunk 使用不同种类标签，
 /// 读取侧种类错配一律认证失败。
 pub(crate) fn seal_photo_preview(worker: &Worker, payload: &[u8]) -> Result<Vec<u8>, VencError> {
-    seal_random_domain(worker, "preview", payload)
+    seal_photo_record(worker, "preview", payload)
+}
+
+/// 原生封装单段记录布局（meta / preview / chunkset / thumb / catalog）。
+///
+/// 分块布局由 `seal_photo_chunk` 承担位置与序号；本入口只接受固定 (0,1)
+/// 的单段种类，防止调用方把分块密文伪装成记录。
+pub(crate) fn seal_photo_record(
+    worker: &Worker,
+    kind: &str,
+    payload: &[u8],
+) -> Result<Vec<u8>, VencError> {
+    if matches!(kind, "chunk" | "slim_chunk" | "v2_chunk" | "v2_check") {
+        return Err(VencError::Invalid);
+    }
+    seal_random_domain(worker, kind, payload)
 }
 
 fn seal_random_domain(worker: &Worker, kind: &str, payload: &[u8]) -> Result<Vec<u8>, VencError> {
@@ -712,6 +771,16 @@ mod tests {
         let r2 = photo_file_uuid(&request(serde_json::json!({}))).unwrap();
         assert_ne!(r1, [0u8; 16]);
         assert_ne!(r1, r2);
+    }
+
+    #[test]
+    fn video_uuid_is_stable_and_entry_bound() {
+        let a = video_uuid_from_entry_key(&"a".repeat(64)).unwrap();
+        let b = video_uuid_from_entry_key(&"a".repeat(64)).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, video_uuid_from_entry_key(&"b".repeat(64)).unwrap());
+        assert!(video_uuid_from_entry_key("short").is_err());
+        assert!(video_uuid_from_entry_key(&"z".repeat(64)).is_err());
     }
 
     #[test]

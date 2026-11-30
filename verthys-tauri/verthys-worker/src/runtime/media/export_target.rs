@@ -8,7 +8,7 @@
  * 宿主侧即使因句柄共享冲突未能删除，也不会留下明文暂存。
  */
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 
 use serde::Deserialize;
 
@@ -94,6 +94,28 @@ impl ExportTarget {
         file.write_all(data)
             .map_err(|e| format!("写入导出暂存失败: {}", e))?;
         self.bytes_written = self.bytes_written.saturating_add(data.len() as u64);
+        Ok(())
+    }
+
+    /// 当前写入位置（字节）：单容器检查点据此记录回滚边界。
+    pub(crate) fn position(&self) -> u64 {
+        self.bytes_written
+    }
+
+    /// 截断到指定长度并把写指针移到新末尾。
+    ///
+    /// `set_len` 不移动文件指针：若不显式 seek，后续写入会落在旧偏移，
+    /// 在截断位置与旧偏移之间留下空洞并破坏容器。
+    pub(crate) fn truncate(&mut self, len: u64) -> Result<(), String> {
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| "导出暂存已关闭".to_string())?;
+        file.set_len(len)
+            .map_err(|e| format!("截断导出暂存失败: {}", e))?;
+        file.seek(SeekFrom::Start(len))
+            .map_err(|e| format!("定位导出暂存失败: {}", e))?;
+        self.bytes_written = len;
         Ok(())
     }
 
@@ -194,6 +216,23 @@ mod tests {
         drop(host);
 
         assert_eq!(std::fs::read(&path).unwrap(), b"concurrent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncate_rewinds_and_rewrites_from_new_end() {
+        let (dir, path) = temp_case("truncate");
+        let expected = current_id(&path);
+        path_grants::authorize("photo_export", "write", &path).unwrap();
+
+        let mut target = ExportTarget::open(&path, expected).unwrap();
+        target.write_all(b"abcdef").unwrap();
+        assert_eq!(target.position(), 6);
+        target.truncate(2).unwrap();
+        assert_eq!(target.position(), 2);
+        target.write_all(b"XY").unwrap();
+        assert_eq!(target.sync_and_close().unwrap(), 4);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abXY");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

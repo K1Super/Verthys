@@ -21,13 +21,15 @@ use tauri::State;
 
 use super::export_naming::export_file_name;
 use super::export_progress::{
-    emit_export_progress, ExportCounts, PhotoExportProgress, EXPORT_PHASE_CANCELLED,
+    emit_export_progress, ExportBytes, ExportCounts, PhotoExportProgress, EXPORT_PHASE_CANCELLED,
     EXPORT_PHASE_EXPORTING, EXPORT_PHASE_FINISHING, EXPORT_PHASE_SCANNING,
 };
 use super::export_target::{
     abort_export_temp, authorize_export_target_async, cleanup_stale_export_temps,
-    create_export_temp_async, submit_export_target, ActiveExportFile, ExportFileId, ExportTemp,
+    create_export_temp_async, submit_export_target, ActiveExportFile, ExportTemp,
 };
+use crate::util::disk::get_volume_filesystem;
+use crate::util::file_identity::ExportFileId;
 use super::*;
 
 /* ------------------------------------------------------------------ *
@@ -35,9 +37,11 @@ use super::*;
  * ------------------------------------------------------------------ */
 
 const EXPORT_BEGIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// 单次 next 可能读取、校验并写入整张照片（100MiB 上限）
-const EXPORT_NEXT_TIMEOUT: Duration = Duration::from_secs(300);
+/// 单次 next 只推进一个 64 MiB / 250 ms 批次；超时即视为 worker 失联
+const EXPORT_NEXT_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPORT_END_TIMEOUT: Duration = Duration::from_secs(15);
+/// FAT32 单文件上限（4 GiB - 1）：超过时必须在落盘前拒绝。
+const FAT32_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024 - 1;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,6 +243,19 @@ async fn run_export(
     } else {
         Some(PathBuf::from(&dest))
     };
+    /* FAT32 单文件上限按卷一次性判定：单文件模式探测目标文件所在目录，
+     * 多文件/原图探测导出目录；未知文件系统不拦截，交由写盘失败路径处理，
+     * 避免误拒正常卷。 */
+    let volume_probe = if single {
+        Path::new(&dest).parent().map(|parent| parent.to_path_buf())
+    } else {
+        Some(PathBuf::from(&dest))
+    };
+    let dest_fat32 = volume_probe
+        .as_deref()
+        .and_then(get_volume_filesystem)
+        .map(|fs| fs.eq_ignore_ascii_case("FAT32"))
+        .unwrap_or(false);
     let mut used_names: HashSet<String> = HashSet::new();
     let mut active: Option<ActiveExportFile> = None;
     // venc-single 只有一个目标文件：任一写盘失败都必须回滚整批成功计数
@@ -246,6 +263,9 @@ async fn run_export(
     let mut single_begin_target: Option<(String, ExportFileId)> = None;
     let mut single_write_failed = false;
     let mut single_ok_photos: Vec<(u32, String)> = Vec::new();
+    // 单文件容器的字节进度：已完成项大小 + 当前项已处理字节
+    let mut single_done_bytes = 0u64;
+    let mut single_item_total: Option<u64> = None;
     // 只有 finish 成功（目标文件已原子替换）才允许保留成功计数
     let mut single_finalized = false;
 
@@ -260,6 +280,7 @@ async fn run_export(
         "",
         EXPORT_PHASE_SCANNING,
         started,
+        None,
     );
 
     /* 暂存残留清理每个 job 每目录执行一次：多文件导出不得逐文件全目录枚举。 */
@@ -356,6 +377,19 @@ async fn run_export(
         return early_failure(total, started, message);
     }
 
+    /* 单容器预检：FAT32 卷无法容纳超过 4 GiB-1 的文件，按 worker 估算在
+     * 写入任何数据前拒绝，并提示改用 NTFS/exFAT 或多文件模式。 */
+    if single && dest_fat32 && begin_reply.estimated_bytes.unwrap_or(0) > FAT32_MAX_FILE_BYTES {
+        let message =
+            "目标卷为 FAT32，单文件不能超过 4 GB，请改用 NTFS/exFAT 或改用多文件导出".to_string();
+        let _ = end_export_job(app, job_id).await;
+        if let Some(temp) = single_temp.take() {
+            abort_export_temp(temp);
+        }
+        audit_export_event(app, &dest, false, None, Some(message.clone()));
+        return early_failure(total, started, message);
+    }
+
     loop {
         if cancel.load(Ordering::SeqCst) {
             cancelled = true;
@@ -407,6 +441,32 @@ async fn run_export(
                 let file_name = export_file_name(&format, &raw_name, &mime, &mut used_names);
                 let target = dir.join(file_name);
                 let target_text = target.to_string_lossy().to_string();
+                let file_size = event.size.unwrap_or(0);
+                /* FAT32 无法容纳超过 4 GiB-1 的单文件：不创建暂存，直接回传
+                 * skip，避免写到上限才失败并留下半成品。 */
+                if dest_fat32 && file_size > FAT32_MAX_FILE_BYTES {
+                    log::warn!("[photo_export] FAT32 单文件上限: {}", target_text);
+                    audit_export_event(
+                        app,
+                        &target_text,
+                        false,
+                        None,
+                        Some("FAT32 单文件上限".to_string()),
+                    );
+                    if let Err(e) = submit_export_target(app, job_id, index, None).await {
+                        log::warn!("[photo_export] 跳过目标提交失败: {}", e);
+                        session_error = Some(e);
+                        break;
+                    }
+                    if failed_indices.insert(index) {
+                        failures.push(PhotoExportFailure {
+                            index,
+                            name: raw_name,
+                            reason: "target-filesystem".to_string(),
+                        });
+                    }
+                    continue;
+                }
                 match create_export_temp_async(target_text.clone(), job_id.to_string(), index)
                     .await
                 {
@@ -604,6 +664,36 @@ async fn run_export(
                     }
                 }
             }
+            "file_progress" => {
+                let name = event.file_name.unwrap_or_default();
+                let processed = event.processed_bytes.unwrap_or(0);
+                let file_total = event.total_bytes.unwrap_or(0);
+                let bytes = if single {
+                    single_item_total = Some(file_total);
+                    ExportBytes {
+                        done: single_done_bytes.saturating_add(processed),
+                        total: None,
+                    }
+                } else {
+                    ExportBytes {
+                        done: processed,
+                        total: Some(file_total),
+                    }
+                };
+                emit_export_progress(
+                    &channel,
+                    ExportCounts {
+                        total,
+                        done,
+                        failed: failures.len() as u64,
+                        exported,
+                    },
+                    &name,
+                    EXPORT_PHASE_EXPORTING,
+                    started,
+                    Some(bytes),
+                );
+            }
             "photo" => {
                 let index = event.file_index.unwrap_or(0);
                 let name = event.name.unwrap_or_default();
@@ -622,16 +712,25 @@ async fn run_export(
                                 exported += 1;
                                 single_ok_photos.push((index, name.clone()));
                             }
+                            if let Some(item_total) = single_item_total.take() {
+                                single_done_bytes =
+                                    single_done_bytes.saturating_add(item_total);
+                            }
                         }
                         /* 多文件/原图的成功计数已在 file_end rename 成功时完成；
                          * photo ok 只推进进度，防止重复计数或未落盘却计为成功。 */
                     }
-                    Some("failed") if failed_indices.insert(index) => {
-                        failures.push(PhotoExportFailure {
-                            index,
-                            name: name.clone(),
-                            reason: event.reason.unwrap_or_else(|| "unknown".to_string()),
-                        });
+                    Some("failed") => {
+                        if single {
+                            single_item_total = None;
+                        }
+                        if failed_indices.insert(index) {
+                            failures.push(PhotoExportFailure {
+                                index,
+                                name: name.clone(),
+                                reason: event.reason.unwrap_or_else(|| "unknown".to_string()),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -647,6 +746,7 @@ async fn run_export(
                     &name,
                     EXPORT_PHASE_EXPORTING,
                     started,
+                    None,
                 );
             }
             "done" => break,
@@ -708,6 +808,7 @@ async fn run_export(
             EXPORT_PHASE_FINISHING
         },
         started,
+        None,
     );
 
     PhotoExportResult {

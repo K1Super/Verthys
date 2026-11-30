@@ -6,7 +6,9 @@
  * 还原四条流水线共用本模块，禁止各自复制协议细节。
  */
 
-use crate::constants::record_types::{TYPE_PHOTO_CHUNK, TYPE_PHOTO_PREVIEW};
+use crate::constants::record_types::{
+    TYPE_PHOTO_CHUNK, TYPE_PHOTO_CHUNK_SET, TYPE_PHOTO_PREVIEW,
+};
 use crate::controller::vault::verthys_batch_controller::submit_writer_cmd;
 use crate::state::import_writer::{self, BatchAppendOutcome, ChunkAppendOutcome, WriterCommand};
 use crate::state::AppState;
@@ -125,11 +127,14 @@ pub(super) async fn end_job(app: &tauri::AppHandle, job_id: &str) -> Result<(), 
     }
 }
 
-/// 收尾单文件：worker 校验块数与增量哈希后返回 meta 密文
+/// 收尾单文件：worker 校验块数与增量哈希后返回 meta 密文。
+///
+/// 视频必须携带 `chunk_set_id`（宿主上传媒体索引后获得）；照片为 None。
 pub(super) async fn finish_job(
     app: &tauri::AppHandle,
     job_id: &str,
     chunk_ids: &[u64],
+    chunk_set_id: Option<u64>,
 ) -> Result<PhotoFinishPayload, String> {
     let raw = send_worker(
         app,
@@ -137,6 +142,7 @@ pub(super) async fn finish_job(
             "op": "photo_import_job_finish",
             "job_id": job_id,
             "chunk_ids": chunk_ids,
+            "chunk_set_id": chunk_set_id.unwrap_or(0),
         }),
         FINISH_TIMEOUT,
     )
@@ -150,6 +156,70 @@ pub(super) async fn finish_job(
     reply
         .photo_finish
         .ok_or_else(|| "照片收尾响应缺少结果".to_string())
+}
+
+/// 视频媒体索引阶段：worker 校验数据块数并暂存索引密文。
+///
+/// 导入与还原共用同一阶段协议，仅 op 不同；调用方显式传入避免两处漂移。
+pub(super) async fn index_job(
+    app: &tauri::AppHandle,
+    op: &str,
+    job_id: &str,
+    chunk_ids: &[u64],
+) -> Result<PhotoIndexPayload, String> {
+    let raw = send_worker(
+        app,
+        serde_json::json!({
+            "op": op,
+            "job_id": job_id,
+            "chunk_ids": chunk_ids,
+        }),
+        FINISH_TIMEOUT,
+    )
+    .await?;
+    let reply = parse_reply(op, &raw)?;
+    if !reply.ok {
+        return Err(reply
+            .error
+            .unwrap_or_else(|| "视频索引生成失败".to_string()));
+    }
+    reply
+        .photo_index
+        .ok_or_else(|| "视频索引响应缺少结果".to_string())
+}
+
+/// 上传媒体索引为块集记录：密文留在 worker 暂存区，宿主只提交引用。
+pub(super) async fn upload_media_index(
+    app: &tauri::AppHandle,
+    job_id: &str,
+    file: &mut FileProgress,
+    index: PhotoIndexPayload,
+) -> Result<u64, String> {
+    let writer = import_writer::ensure(app)?;
+    let chunks = vec![ChunkBlob {
+        chunk_key: index.chunk_key,
+        data_b64: String::new(),
+        rtype: Some(TYPE_PHOTO_CHUNK_SET),
+        staged: true,
+        job_id: job_id.to_string(),
+        chunk_hash: index.chunk_hash,
+    }];
+    let (reply_tx, reply_rx) =
+        tokio::sync::oneshot::channel::<Result<ChunkAppendOutcome, String>>();
+    let cmd = WriterCommand::AppendChunks {
+        chunks,
+        reply: reply_tx,
+    };
+    let outcome = submit_writer_cmd(&writer, cmd, reply_rx).await?;
+    if !outcome.failed_indices.is_empty() || outcome.ids.len() != 1 {
+        return Err("媒体索引写入被拒绝".to_string());
+    }
+    let id = outcome.ids[0];
+    if id == 0 {
+        return Err("媒体索引未分配记录 ID".to_string());
+    }
+    file.index_chunk_id = Some(id);
+    Ok(id)
 }
 
 /* ------------------------------------------------------------------ *
@@ -231,7 +301,9 @@ pub(super) async fn append_meta(
         name: finish.record_name.clone(),
         entry_key: file.entry_key.clone(),
         data_b64: finish.meta_b64.clone(),
-        chunk_ids: Some(file.chunk_ids.clone()),
+        /* 视频 meta 只引用媒体索引 ID，但台账领属必须同时覆盖数据块与
+         * 索引记录；两者都在本会话上传，可被写者校验。 */
+        chunk_ids: Some(file.ownership_ids()),
         chunk_hashes: Some(file.chunk_hashes.clone()),
     }];
     /* 预览与 meta 共用条目键：同一批次提交，导入重试时一起幂等跳过。
@@ -294,8 +366,25 @@ pub(super) fn is_storage_full(msg: &str) -> bool {
 
 /// worker skipped 的原因文本 → 前端既有枚举
 pub(super) fn map_skipped_reason(reason: &str) -> (&'static str, bool) {
-    if reason.contains("超过单张照片上限") {
+    if reason.contains("超过单张照片上限") || reason.contains("超过单个视频上限") {
         ("file-too-large", false)
+    } else if reason.contains("容器暂不支持")
+        || reason.contains("视频容器")
+        || reason.contains("转封装")
+        || reason.contains("编码不受支持")
+        || reason.contains("视频解码不可用")
+        || reason.contains("音频轨不可解码")
+        || reason.contains("HDR")
+    {
+        ("unsupported-codec", false)
+    } else if reason.contains("探测")
+        || reason.contains("视频帧")
+        || reason.contains("打开视频")
+        || reason.contains("视频轨不可用")
+        || reason.contains("视频时长")
+        || reason.contains("视频尺寸")
+    {
+        ("probe-failed", false)
     } else if reason.contains("加密") {
         ("encrypt-failed", false)
     } else if reason.contains("授权") {
@@ -386,6 +475,9 @@ pub(super) fn emit_progress(
     current_chunk: u32,
     total_chunks: u32,
     elapsed: Duration,
+    bytes_done: u64,
+    bytes_total: u64,
+    media_kind: &str,
 ) {
     let percent = if phase == PHASE_FINISHING || phase == PHASE_DONE {
         100
@@ -408,7 +500,43 @@ pub(super) fn emit_progress(
         percent,
         elapsed_ms: elapsed.as_millis() as u64,
         phase: phase.to_string(),
+        bytes_done,
+        bytes_total,
+        media_kind: media_kind.to_string(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_skipped_reason;
+
+    #[test]
+    fn video_skip_reasons_map_to_stable_codes() {
+        assert_eq!(
+            map_skipped_reason("文件超过单个视频上限（10 > 5 字节）"),
+            ("file-too-large", false)
+        );
+        assert_eq!(
+            map_skipped_reason("AVI 容器暂不支持，请先转封装为 MP4"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("视频编码不受支持（仅 H.264 / HEVC）"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("音频轨不可解码，已拒绝导入"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("无法解码视频帧，已拒绝导入"),
+            ("probe-failed", false)
+        );
+        assert_eq!(
+            map_skipped_reason("读取视频块失败: 句柄无效"),
+            ("read-failed", false)
+        );
+    }
 }
 
 /* ------------------------------------------------------------------ *

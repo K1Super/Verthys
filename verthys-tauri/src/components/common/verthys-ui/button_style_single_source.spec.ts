@@ -42,8 +42,10 @@ const ruleOf = (block: string): string[] => block.match(/[^{}]+\{[^}]*\}/g) ?? [
 const globalSheet = read("../../../styles/components.css");
 const tokens = read("../../../styles/tokens.css");
 const actionButton = read("./ActionButton.vue");
-const photoAlbum = read("../../modules/PhotoAlbum.vue");
-const photoStyleBlock = photoAlbum.split("<style scoped>")[1] ?? "";
+const photoTopBar = read("../../modules/photo/PhotoTopBar.vue");
+const photoTopBarStyleBlock = photoTopBar.split("<style scoped>")[1] ?? "";
+const photoSelectionBar = read("../../modules/photo/PhotoSelectionBar.vue");
+const photoSelectionStyleBlock = photoSelectionBar.split("<style scoped>")[1] ?? "";
 
 describe("方形图标键：全局单源", () => {
   it("全局样式层定义了几何与主键皮肤", () => {
@@ -154,7 +156,7 @@ describe("星野键族：赤势 / 中性色相单源", () => {
 
   it("拾光选择入口走主键，删除键走 destructive、取消键走 neutral，本地不声明键面肤色", () => {
     const selectTags =
-      photoAlbum.match(/<ActionButton[^>]*class="select-top-btn"[^>]*>/g) ?? [];
+      photoTopBar.match(/<ActionButton[^>]*class="select-top-btn"[^>]*>/g) ?? [];
     expect(selectTags.length).toBe(1);
     expect(selectTags[0]).toContain("primary");
     const keys: Array<[string, string]> = [
@@ -162,12 +164,12 @@ describe("星野键族：赤势 / 中性色相单源", () => {
       ["select-cancel-btn", "neutral"],
     ];
     for (const [key, variant] of keys) {
-      const tags = photoAlbum.match(new RegExp(`<ActionButton[^>]*class="${key}"[^>]*>`, "g")) ?? [];
+      const tags = photoSelectionBar.match(new RegExp(`<ActionButton[^>]*class="${key}"[^>]*>`, "g")) ?? [];
       expect(tags.length, key).toBe(1);
       expect(tags[0], key).toContain(`variant="${variant}"`);
     }
-    expect(photoStyleBlock).not.toContain(".select-delete-btn");
-    expect(photoStyleBlock).not.toContain(".select-cancel-btn");
+    expect(photoSelectionStyleBlock).not.toContain(".select-delete-btn");
+    expect(photoSelectionStyleBlock).not.toContain(".select-cancel-btn");
   });
 });
 
@@ -280,14 +282,14 @@ describe("回退锚点管理弹窗：按钮族装配", () => {
 describe("拾光顶栏图标键：只使用共享组件样式", () => {
   it("五键全部由共享组件承载，模板中不再手写按钮元素", () => {
     for (const key of PHOTO_BAR_KEYS) {
-      expect(photoAlbum, key).toContain(`class="${key}"`);
-      expect(photoAlbum, key).not.toMatch(new RegExp(`<button[^>]*class="[^"]*${key}`));
+      expect(photoTopBar, key).toContain(`class="${key}"`);
+      expect(photoTopBar, key).not.toMatch(new RegExp(`<button[^>]*class="[^"]*${key}`));
     }
   });
 
   it("本地样式块不再声明几何（几何只来自全局 .btn-icon）", () => {
     for (const key of PHOTO_BAR_KEYS) {
-      const rules = photoStyleBlock.match(new RegExp(`\\.${key}[^{]*\\{[^}]*\\}`, "g")) ?? [];
+      const rules = photoTopBarStyleBlock.match(new RegExp(`\\.${key}[^{]*\\{[^}]*\\}`, "g")) ?? [];
       for (const rule of rules) {
         expect(rule, rule).not.toMatch(GEOMETRY_DECL);
       }
@@ -296,7 +298,7 @@ describe("拾光顶栏图标键：只使用共享组件样式", () => {
 
   it("本地保留的规则必须都是状态规则（状态限定符），不得新增静态肤色", () => {
     const keyRules = PHOTO_BAR_KEYS.flatMap(
-      (key) => photoStyleBlock.match(new RegExp(`\\.${key}[^{]*\\{[^}]*\\}`, "g")) ?? [],
+      (key) => photoTopBarStyleBlock.match(new RegExp(`\\.${key}[^{]*\\{[^}]*\\}`, "g")) ?? [],
     );
     expect(keyRules.length).toBeGreaterThan(0);
     for (const rule of keyRules) {

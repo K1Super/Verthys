@@ -98,6 +98,7 @@ export {
 /* ===== 两层缓存 API（摘要常驻 + 全量按需 LRU-50） ===== */
 export {
   ensureSummaryScan,
+  refreshSummaryNames,
   getSummaryIdsByType,
   getSummaryRecord,
   getAllSummaryIds,
@@ -118,6 +119,7 @@ export {
   clearAllVerthysCaches,
   ensureTypeIds,
   clearTypeIdCache,
+  appendTypeIds,
   resolveTypeIds,
 } from "../../cache/composition/verthys-cache";
 /* 后台任务 API 直连 core 层再导出（单向化，下游导入路径保持不变） */

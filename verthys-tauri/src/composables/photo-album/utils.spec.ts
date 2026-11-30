@@ -10,7 +10,10 @@ import { describe, it, expect } from "vitest";
 import {
   rehydrateEntries, diffNewIds, stripMetaRecordPrefix, sortByMetaId, prefetchRowIndices,
   makeThumbBlobUrl, makeThumbCssValue, thumbUrlOf, revokeThumbUrl, toPhotoCacheEntries,
-  sanitizeFileName, uniqueFileName,
+  sanitizeFileName, uniqueFileName, formatDuration, isVideoFileName, isVideoLikeFileName,
+  inferMediaKind, isVisibleForMediaFilter, mediaKindChangeAffectsView,
+  importedToPhotoEntries,
+  refineEntryKinds,
 } from "./utils";
 import type { PhotoEntry } from "./types";
 import type { PhotoMeta } from "../../lib/crypto";
@@ -234,5 +237,124 @@ describe("prefetchRowIndices", () => {
 
   it("总行数为 0 时返回空", () => {
     expect(prefetchRowIndices({ startRow: 0, endRow: 0 }, 0, "down", 2, 1)).toEqual([]);
+  });
+});
+
+describe("媒体类型与时长", () => {
+  it("视频扩展名识别大小写不敏感，图片与无扩展名不误判", () => {
+    expect(isVideoFileName("a.MP4")).toBe(true);
+    expect(isVideoFileName("a.mov")).toBe(true);
+    expect(isVideoFileName("a.m4v")).toBe(true);
+    expect(isVideoFileName("a.jpg")).toBe(false);
+    expect(isVideoFileName("a")).toBe(false);
+  });
+
+  it("时长展示覆盖秒、分与小时边界", () => {
+    expect(formatDuration(0)).toBe("");
+    expect(formatDuration(-1)).toBe("");
+    expect(formatDuration(42_000)).toBe("0:42");
+    expect(formatDuration(65_000)).toBe("1:05");
+    expect(formatDuration(3_723_000)).toBe("1:02:03");
+  });
+
+  it("预检上限判定覆盖被拒绝的视频容器", () => {
+    expect(isVideoLikeFileName("a.mkv")).toBe(true);
+    expect(isVideoLikeFileName("a.webm")).toBe(true);
+    expect(isVideoLikeFileName("a.AVI")).toBe(true);
+    expect(isVideoLikeFileName("a.mp4")).toBe(true);
+    expect(isVideoLikeFileName("a.jpg")).toBe(false);
+    /* 占位角标仍只认可播放容器，避免把不支持容器显示成视频 */
+    expect(isVideoFileName("a.mkv")).toBe(false);
+  });
+
+  it("未解密占位按记录名扩展名推断媒体类型（不可判定必须返回 undefined）", () => {
+    expect(inferMediaKind("meta_a.mp4")).toBe("video");
+    expect(inferMediaKind("meta_a.JPG")).toBe("image");
+    /* 名称缺失/扩展名未知不得默认成图片：否则视频筛选在权威值到位前为空 */
+    expect(inferMediaKind("")).toBeUndefined();
+    expect(inferMediaKind("meta_")).toBeUndefined();
+    expect(inferMediaKind("meta_a.unknown")).toBeUndefined();
+  });
+
+  it("媒体筛选可见性：未判定项只乐观纳入照片视图", () => {
+    expect(isVisibleForMediaFilter("image", "all")).toBe(true);
+    expect(isVisibleForMediaFilter("video", "all")).toBe(true);
+    expect(isVisibleForMediaFilter(undefined, "all")).toBe(true);
+
+    expect(isVisibleForMediaFilter("image", "image")).toBe(true);
+    expect(isVisibleForMediaFilter("video", "image")).toBe(false);
+    expect(isVisibleForMediaFilter(undefined, "image")).toBe(true);
+
+    expect(isVisibleForMediaFilter("video", "video")).toBe(true);
+    expect(isVisibleForMediaFilter("image", "video")).toBe(false);
+    /* 视频视图不得用乐观项凑数，必须等权威类型落定 */
+    expect(isVisibleForMediaFilter(undefined, "video")).toBe(false);
+  });
+
+  it("媒体类型跨类变化才废弃视图索引", () => {
+    expect(mediaKindChangeAffectsView(undefined, "image")).toBe(false);
+    expect(mediaKindChangeAffectsView(undefined, "video")).toBe(true);
+    expect(mediaKindChangeAffectsView("image", "video")).toBe(true);
+    expect(mediaKindChangeAffectsView("video", "image")).toBe(true);
+    expect(mediaKindChangeAffectsView("image", "image")).toBe(false);
+    expect(mediaKindChangeAffectsView(undefined, undefined)).toBe(false);
+  });
+
+  it("导入结果携带权威媒体字段与时长", () => {
+    const [entry] = importedToPhotoEntries([{
+      metaId: 9,
+      name: "meta_a.mp4",
+      displayName: "a.mp4",
+      thumbB64: "",
+      size: 1024,
+      mime: "video/mp4",
+      fileHash: "f".repeat(64),
+      mediaKind: "video",
+      durationMs: 42_000,
+    }]);
+    expect(entry.mediaKind).toBe("video");
+    expect(entry.durationMs).toBe(42_000);
+  });
+
+  it("缓存投影保留媒体类型与时长（回灌不丢筛选依据）", () => {
+    const entry: PhotoEntry = {
+      ...placeholder(31, "v.mp4"),
+      mediaKind: "video",
+      durationMs: 12_000,
+    };
+    const [cached] = toPhotoCacheEntries([entry]);
+    expect(cached.mediaKind).toBe("video");
+    expect(cached.durationMs).toBe(12_000);
+    const [restored] = rehydrateEntries([cached]);
+    expect(restored.mediaKind).toBe("video");
+  });
+
+  it("摘要名称回填后纠正未解密视频的类型（媒体筛选不再为空）", () => {
+    const entries = [
+      placeholder(1, ""),
+      placeholder(2, ""),
+      { ...placeholder(3, ""), loaded: true, name: "已解密.jpg", mediaKind: "image" as const },
+    ];
+    const names = new Map<number, string>([
+      [1, "meta_clip.mp4"],
+      [2, "meta_photo.jpg"],
+    ]);
+    const result = refineEntryKinds(entries, (metaId) => names.get(metaId) ?? "");
+    expect(result.changed).toBe(true);
+    expect(result.entries[0].mediaKind).toBe("video");
+    expect(result.entries[0].name).toBe("clip.mp4");
+    expect(result.entries[1].mediaKind).toBe("image");
+    expect(result.entries[1].name).toBe("photo.jpg");
+    /* 已解密条目以元数据权威值为准，不被摘要名称改写 */
+    expect(result.entries[2].name).toBe("已解密.jpg");
+    expect(result.entries[2].mediaKind).toBe("image");
+  });
+
+  it("摘要名称未回填时不改变条目（无名称可推断）", () => {
+    const entries = [placeholder(1, "")];
+    const result = refineEntryKinds(entries, () => "");
+    expect(result.changed).toBe(false);
+    expect(result.entries[0].mediaKind).toBeUndefined();
+    expect(result.entries[0].name).toBe("");
   });
 });

@@ -268,6 +268,13 @@ sequenceDiagram
     FE->>TC: photo_full_begin/next(metaId)
     WK->>DLL: 逐块 ChunkOpen
     WK-->>TC: 4MiB 明文块（末块整图 BLAKE3）
+    FE->>TC: video_stream_open(metaId)
+    TC->>WK: video_stream_job_begin（令牌会话 + 8MiB 共享内存）
+    TC-->>FE: verthys-media://<token>（仅 Range）
+    FE->>TC: Range 请求
+    TC->>WK: video_stream_job_read(offset, len)
+    WK->>DLL: 跨块 ChunkOpen（最多 8MiB）
+    WK-->>TC: 明文块（共享内存，不落盘）
 ```
 
 ### 7.3 导出与备份还原
@@ -288,15 +295,16 @@ sequenceDiagram
         TC->>WK: photo_export_job_target(temp, fileId)
     end
     WK->>DLL: 逐块 ChunkOpen
-    WK->>WK: 原图 / VENC 流式产出（v4 含加密分类帧）
+    WK->>WK: 原图 / VENC v5 媒体流式产出（有界批次，单文件检查点）
     WK->>WK: 直接写入已授权暂存 + sync_all + close
+    WK-->>TC: file_progress（≤64MiB / 250ms 批次）
     WK-->>TC: file_end(total_bytes)
     TC->>TC: FileId/总长校验 + rename（WRITE_MUTEX）
-    FE->>TC: photo_parse_start(path, token)
-    TC->>WK: photo_venc_inspect（流式清单与分类帧）
-    WK-->>TC: 预览清单 + 分类 + 分类指纹
+    FE->>TC: photo_parse_start(path, token, deep)
+    TC->>WK: photo_venc_inspect_start / next（有界扫描）
+    WK-->>TC: 进度（checked_bytes/frames）+ 预览清单 + 分类指纹
     FE->>TC: photo_restore_start(path, token, hashes, catalogHash)
-    WK->>WK: 逐帧认证 + 指纹比对 + 重封装
-    TC->>DLL: AddRecords（经单写者）
+    WK->>WK: 逐帧认证 + 指纹比对 + 重封装为媒体索引与 meta
+    TC->>DLL: AddRecords（数据块 + 媒体索引，经单写者）
     FE->>FE: 分类合并一次提交（同名复用、未归类补齐、冲突不覆盖）
 ```

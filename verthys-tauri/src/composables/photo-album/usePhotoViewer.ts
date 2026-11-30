@@ -206,6 +206,9 @@ export function usePhotoViewer(options: UsePhotoViewerOptions) {
   let dragImgEl: HTMLImageElement | null = null;
 
   const onView = async (ph: PhotoEntry) => {
+    /* 视频走独立播放数据面（P2 接入）；此处明确拒绝，避免把视频字节
+     * 送入图片查看器或触发原图分块读取。 */
+    if (ph.mediaKind === "video") return;
     const seq = ++viewRequestSeq;
     viewerName.value = ph.name;
     viewerBlurred.value = false;

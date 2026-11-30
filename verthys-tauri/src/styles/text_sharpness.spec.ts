@@ -32,7 +32,7 @@ const TEXT_BEARING_ENTRANCES: readonly { file: string; name: string }[] = [
   { file: "./security/qd-panel.css", name: "qd-core-dissolve" },
   { file: "../components/common/verthys-ui/VaultCardFilter.vue", name: "filter-panel-in" },
   { file: "../components/management/keys/ChangeKeyDialog.vue", name: "ck-axis-in" },
-  { file: "../components/modules/PhotoAlbum.vue", name: "select-bar-enter" },
+  { file: "../components/modules/photo/PhotoSelectionBar.vue", name: "select-bar-enter" },
 ];
 
 /** 已登记的「承载文字的揭示/过渡规则」：文件 + 选择器。

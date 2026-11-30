@@ -115,6 +115,13 @@ pub fn read_preset_persist(app: &tauri::AppHandle) -> Result<Option<PresetPersis
     read_preset_persist_for_path(&verthys_path)
 }
 
+/// 当前持久化预设是否为 SECURE。
+///
+/// 读取失败或未设置按 false 处理：看门狗等守护路径不得因配置不可读而误锁。
+pub(crate) fn is_secure_preset(app: &tauri::AppHandle) -> bool {
+    matches!(read_preset_persist(app), Ok(Some(persist)) if persist.code == 1)
+}
+
 /// 原子写入指定容器的受信预设配置。
 ///
 /// 写序列（互斥保护）：

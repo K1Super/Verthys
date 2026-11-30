@@ -299,7 +299,12 @@ async fn photo_full_next_inner(
             let key = state
                 .photo_read_key(&job_id)
                 .ok_or_else(|| "原图读取密钥缺失".to_string())?;
-            match read_shm_blob(shm_name, shm_len as usize, Some(&key[..])) {
+            match read_shm_blob(
+                shm_name,
+                shm_len as usize,
+                Some(&key[..]),
+                crate::infrastructure::shm_schema::PHOTO_READ_SHM_SIZE,
+            ) {
                 Ok((bytes, shm_done)) => {
                     if shm_done != done {
                         state.remove_photo_read_key(&job_id);

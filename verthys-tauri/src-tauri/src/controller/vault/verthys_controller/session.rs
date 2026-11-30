@@ -134,6 +134,9 @@ pub async fn verthys_lock(
         return Err(crate::state::SESSION_SUPERSEDED.to_string());
     }
 
+    /* 锁定成功：立即吊销播放令牌并结束视频流 job，杜绝锁定后继续读取明文。 */
+    crate::controller::media::video_media_controller::revoke_all(&app).await;
+
     /* 锁库即终止照片任务：本地取消标志为权威信号，worker 已随会话销毁。
      * 残留导入会话必须在这里丢弃，否则下一次解锁后 import_begin 恒
      * E_IMPORT_SESSION_BUSY，且删除级联会误用旧库内存台账。丢弃会话

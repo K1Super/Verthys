@@ -124,20 +124,24 @@ if ($a1Hits) {
 # 锚点 6/7：清藏导入已收敛到宿主 + worker 原生管线。
 #   - worker 必须以固定分块口径流式读取（禁整文件读载）；
 #   - 宿主导入控制器不得读取单条记录（记录读取仅限导出路径）。
-# 判定对象是导入数据面本体，不是展示层；缺失任一文件即视为锚点失效。
+# 判定对象是导入数据面本体，不是展示层；缺失任一模块路径即视为锚点失效。
+# 数据面已按职责拆分为子模块，检查范围覆盖模块根与全部子文件（语义不变）。
 $fvWorker = Join-Path $projectRoot "verthys-tauri\verthys-worker\src\runtime\file_import.rs"
-$fvHost = Join-Path $projectRoot "verthys-tauri\src-tauri\src\controller\file_import_controller.rs"
-if (-not (Test-Path $fvWorker) -or -not (Test-Path $fvHost)) {
+$fvWorkerDir = Join-Path $projectRoot "verthys-tauri\verthys-worker\src\runtime\file_import"
+$fvHost = Join-Path $projectRoot "verthys-tauri\src-tauri\src\controller\filevault\file_import_controller"
+if (-not (Test-Path $fvWorker) -or -not (Test-Path $fvWorkerDir) -or -not (Test-Path $fvHost)) {
     Write-Host "[锚点门][RED] 清藏原生导入数据面缺失（worker/宿主控制器必须同时存在）"
     $anchorRed = $true
 } else {
-    $workerText = Get-Content -LiteralPath $fvWorker -Raw
+    $workerText = (@(Get-ChildItem -LiteralPath $fvWorkerDir -Recurse -Filter *.rs) |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
     if ($workerText -notmatch 'PB_MAX_FILE_CHUNK_SIZE_BYTES' -or $workerText -notmatch 'read_exact') {
         Write-Host "[锚点门][RED] 清藏导入必须按分块口径流式读取（缺少分块常量或 read_exact）"
         $anchorRed = $true
     }
 
-    $bHits = Select-String -Path $fvHost -Pattern 'verthys_get_record|verthysGetRecord'
+    $bHits = Get-ChildItem -LiteralPath $fvHost -Recurse -Filter *.rs |
+        Select-String -Pattern 'verthys_get_record|verthysGetRecord'
     if ($bHits) {
         Write-Host "[锚点门][RED] 导入路径禁止读取单条记录（记录读取仅限导出路径）："
         $bHits | ForEach-Object { Write-Host ("  {0}:{1}" -f $_.Path, $_.LineNumber) }

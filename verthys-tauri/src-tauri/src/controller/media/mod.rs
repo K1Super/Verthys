@@ -6,3 +6,4 @@
  * 单写者落库、进度推送与原子写盘。
  */
 pub mod photo_media_controller;
+pub mod video_media_controller;

@@ -113,18 +113,55 @@ export class SummaryCache {
     this.tokens.invalidateActive();
   }
 
-  /** 实际执行摘要扫描（令牌校验 + 路径校验 + 逐批合并） */
-  private async run(): Promise<void> {
+  /**
+   * 回填缺失名称（模块密钥就绪后调用）。
+   *
+   * Why：全量摘要扫描发生在全局解锁阶段，早于模块密钥解锁；模块加密记录
+   * 的名称当时不可读，摘要以空名称入库，且增量扫描不会重读既有 ID。
+   * 列表的名称/媒体类型筛选依赖名称，缺失会让未解密视频被当作图片。
+   * 本方法自起始 ID 回扫一次，只补齐空名称，不覆盖已有名称与其他字段。
+   */
+  async refreshMissingNames(): Promise<void> {
+    markFrontendIpcActive();
+    for (;;) {
+      const release = await this.mutex.acquire();
+      let pending: Promise<void> | null = null;
+      try {
+        if (this.scanInProgress) {
+          pending = this.scanInProgress;
+        } else {
+          const wrapped = this.run(true).finally(() => {
+            this.scanInProgress = null;
+          });
+          this.scanInProgress = wrapped;
+          return wrapped;
+        }
+      } finally {
+        release();
+      }
+      await pending.catch(() => {});
+    }
+  }
+
+  /** 实际执行摘要扫描（令牌校验 + 路径校验 + 逐批合并）
+   *
+   * @param fillNamesOnly 只回填空名称（模块解锁后补扫）；false 为增量首扫
+   */
+  private async run(fillNamesOnly = false): Promise<void> {
     const token = this.tokens.create();
     this.scanVerthysPath = this.getCurrentPath();
     if (!this.scanVerthysPath) return;
 
-    const startId = this.maxSummaryId > 0 ? this.maxSummaryId + 1 : 0;
+    const startId = fillNamesOnly
+      ? 0
+      : this.maxSummaryId > 0
+        ? this.maxSummaryId + 1
+        : 0;
 
     try {
       // 摘要游标批量扫描（v2 格式，双缓冲流水线 + 共享内存零拷贝）
       const first = await this.api.scanSummaryOpen(startId, SCAN_BATCH_SIZE);
-      this.mergeBatch(first.records, token);
+      this.mergeBatch(first.records, token, fillNamesOnly);
 
       let exhausted = first.exhausted;
       while (!exhausted) {
@@ -133,7 +170,7 @@ export class SummaryCache {
           return;
         }
         const next = await this.api.scanSummaryNext(SCAN_BATCH_SIZE);
-        this.mergeBatch(next.records, token);
+        this.mergeBatch(next.records, token, fillNamesOnly);
         exhausted = next.exhausted;
       }
     } catch {
@@ -155,7 +192,11 @@ export class SummaryCache {
   }
 
   /** 合并一批摘要记录（校验令牌与路径 + 过滤待删 ID + 内存优先合并） */
-  private mergeBatch(records: SummaryRecord[], token: ScanToken): void {
+  private mergeBatch(
+    records: SummaryRecord[],
+    token: ScanToken,
+    fillNamesOnly = false,
+  ): void {
     for (const r of records) {
       if (!this.tokens.isValid(token) || this.isPathChanged(this.scanVerthysPath)) {
         // 属主保护失效（非属主 no-op，防误杀后继扫描）
@@ -164,7 +205,23 @@ export class SummaryCache {
       }
       // 过滤待删除 ID（磁盘存在也不写入前端缓存，防止删除记录回填）
       if (this.pendingDeletionIds.has(r.id)) continue;
-      this.mergeEntry(r);
+      if (fillNamesOnly) {
+        this.fillName(r);
+      } else {
+        this.mergeEntry(r);
+      }
+    }
+  }
+
+  /** 只回填空名称（模块解锁后补扫）；不覆盖已有名称、索引与其余字段。 */
+  private fillName(rec: SummaryRecord): void {
+    const old = this.cache.get(rec.id);
+    if (!old) {
+      this.setEntry(rec);
+      return;
+    }
+    if (!old.name && rec.name) {
+      this.cache.set(rec.id, { ...old, name: rec.name });
     }
   }
 

@@ -11,8 +11,9 @@ use crate::runtime::budget::PB_IPC_MAX_RESPONSE_LINE_BYTES;
 
 use super::payloads::{
     FileFinishPayload, FileNextPayload, MediaChildGroup, MediaDamageScan, MediaExportPayload,
-    MediaFinishPayload, MediaMetaItem, MediaNextPayload, MediaPreviewRecord, MediaReadPayload,
-    MediaVencPreview, StorageStatsEntry,
+    MediaFinishPayload, MediaIndexPayload, MediaInspectPayload, MediaMetaItem, MediaNextPayload,
+    MediaPreviewRecord, MediaReadPayload, MediaVencPreview, MediaVideoStreamPayload,
+    StorageStatsEntry,
 };
 use super::records::{
     AnchorEntry, AnchorReleaseOutcome, KernelStatusReport, RecordEntry, SecurityStatusReport,
@@ -184,6 +185,12 @@ pub(crate) struct Response {
     /// 照片导入收尾结果（仅 photo_import_job_finish 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_finish: Option<MediaFinishPayload>,
+    /// 媒体索引暂存引用（仅 photo_import_job_index 返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_index: Option<MediaIndexPayload>,
+    /// 视频范围读取结果（仅 video_stream_job_* 返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) video_stream: Option<MediaVideoStreamPayload>,
     /// 照片读取结果（仅 photo_read_job_* 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_read: Option<MediaReadPayload>,
@@ -202,9 +209,12 @@ pub(crate) struct Response {
     /// 元数据损坏扫描结果（仅 photo_meta_probe 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_damage: Option<MediaDamageScan>,
-    /// VENC 清单预览（仅 photo_venc_inspect 返回）
+    /// VENC 清单预览（仅 inspect next 完成时返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_previews: Option<Vec<MediaVencPreview>>,
+    /// 备份预览分步进度（仅 inspect next 返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) photo_inspect: Option<MediaInspectPayload>,
     /// 分类清单 JSON（仅预览或还原完成返回；已通过结构与上限校验）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) photo_catalog: Option<String>,
@@ -217,6 +227,9 @@ pub(crate) struct Response {
     /// 名称查找是否命中（仅 find_lid_by_name 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) found: Option<bool>,
+    /// 单容器导出体量估算（仅 photo_export_job_begin 的单文件模式返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) estimated_bytes: Option<u64>,
 }
 
 impl Response {
@@ -333,6 +346,8 @@ impl Response {
             file: None,
             file_finish: None,
             photo_finish: None,
+            photo_index: None,
+            video_stream: None,
             photo_read: None,
             photo_record: None,
             photo_export: None,
@@ -340,10 +355,12 @@ impl Response {
             photo_children: None,
             photo_damage: None,
             photo_previews: None,
+            photo_inspect: None,
             photo_catalog: None,
             photo_catalog_hash: None,
             photo_catalog_warning: None,
             found: None,
+            estimated_bytes: None,
             cleanup_pending: None,
         }
     }
@@ -483,6 +500,8 @@ impl Response {
             file: None,
             file_finish: None,
             photo_finish: None,
+            photo_index: None,
+            video_stream: None,
             photo_read: None,
             photo_record: None,
             photo_export: None,
@@ -490,10 +509,12 @@ impl Response {
             photo_children: None,
             photo_damage: None,
             photo_previews: None,
+            photo_inspect: None,
             photo_catalog: None,
             photo_catalog_hash: None,
             photo_catalog_warning: None,
             found: None,
+            estimated_bytes: None,
             cleanup_pending: None,
         }
     }

@@ -23,8 +23,9 @@ mod tests;
 pub(crate) use base64::{base64_decode, base64_encode};
 pub(crate) use payloads::{
     FileFinishPayload, FileNextPayload, MediaChildGroup, MediaDamageScan, MediaExportPayload,
-    MediaFinishPayload, MediaMetaItem, MediaNextPayload, MediaPreviewRecord, MediaReadPayload,
-    MediaVencPreview, StorageStatsEntry,
+    MediaInspectPayload,
+    MediaFinishPayload, MediaIndexPayload, MediaMetaItem, MediaNextPayload, MediaPreviewRecord,
+    MediaReadPayload, MediaVencPreview, MediaVideoStreamPayload, StorageStatsEntry,
 };
 pub(crate) use records::{
     AnchorEntry, AnchorReleaseOutcome, KernelStatusReport, RecordEntry, SecurityStatusReport,

@@ -5,7 +5,7 @@
  */
 import { isSlimPhotoMeta } from "../../constants/crypto_const";
 import type { PhotoImportItem } from "../../types/verthys";
-import type { PhotoEntry } from "./types";
+import type { MediaFilterKind, PhotoEntry } from "./types";
 
 /** Uint8Array → ArrayBuffer（类型安全转换） */
 export const toArrayBuffer = (buf: Uint8Array): ArrayBuffer => {
@@ -19,15 +19,108 @@ export const formatSize = (bytes: number): string => {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 };
 
+/** 视频扩展名：仅用于预检上限与未解密占位分类，准入由 worker 内容嗅探决定 */
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "m4v"]);
+
+/** 受支持的图片扩展名：未解密占位的媒体类型推断只在这里与视频集合内给出结论 */
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "apng"]);
+
+/** 文件名扩展名（小写，无扩展名返回空串） */
+const extensionOf = (name: string): string =>
+  name.split(".").pop()?.toLowerCase() || "";
+
+/** 是否视频文件名（预检与占位提示用） */
+export const isVideoFileName = (name: string): boolean =>
+  VIDEO_EXTENSIONS.has(extensionOf(name));
+
+/**
+ * 预检上限判定用：包含 worker 明确拒绝的视频容器。
+ *
+ * 这些文件最终仍会被 worker 拒绝并提示转封装；但在前端预检阶段必须按
+ * 视频上限判定，否则 200 MB 的 MKV 会撞上 100 MiB 照片上限，误报为
+ * “超过单文件大小上限”并掩盖真实原因。
+ */
+const VIDEO_LIKE_EXTENSIONS = new Set([
+  ...VIDEO_EXTENSIONS,
+  "mkv", "webm", "avi", "ts", "m2ts", "mts", "wmv", "asf", "flv",
+  "mpg", "mpeg", "mpe", "3gp", "3g2", "ogv", "vob", "rm", "rmvb",
+]);
+
+export const isVideoLikeFileName = (name: string): boolean =>
+  VIDEO_LIKE_EXTENSIONS.has(extensionOf(name));
+
 /** 根据文件名猜测 MIME 类型 */
 export const guessMime = (name: string): string => {
-  const ext = name.split(".").pop()?.toLowerCase() || "";
+  const ext = extensionOf(name);
   const map: Record<string, string> = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
     webp: "image/webp", gif: "image/gif", bmp: "image/bmp", apng: "image/apng",
+    mp4: "video/mp4", mov: "video/quicktime", m4v: "video/mp4",
   };
   return map[ext] || "application/octet-stream";
 };
+
+/** 视频时长展示：m:ss 或 h:mm:ss；非正值返回空串 */
+export const formatDuration = (ms: number): string => {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const totalSeconds = Math.round(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const ss = String(seconds).padStart(2, "0");
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${ss}`;
+  return `${minutes}:${ss}`;
+};
+
+/**
+ * 未解密占位的媒体类型推断：meta 记录名保留原文件名扩展名。
+ *
+ * 返回 undefined 表示"扩展名不可判定"（名称缺失/扩展名不在受支持集合内）。
+ * 调用方必须把 undefined 当作待判定，而不是图片：把未知项默认成图片会让
+ * 视频筛选在权威字段到位前显示为空，并在照片视图里混入视频。
+ * 容器准入不信任扩展名（由 worker 内容嗅探与解码探测决定）。
+ */
+export const inferMediaKind = (
+  recordName: string,
+): "image" | "video" | undefined => {
+  const name = stripMetaRecordPrefix(recordName);
+  if (!name) return undefined;
+  const ext = extensionOf(name);
+  if (!ext) return undefined;
+  if (VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  return undefined;
+};
+
+/**
+ * 媒体筛选可见性（视图索引的唯一判定源）。
+ *
+ * 未判定项（kind 缺失）只在"照片"筛选下乐观纳入：多数历史记录是图片，
+ * 排除会让照片列表在名称回填/按需解密前大面积缺失；纳入后由权威识别与
+ * 解密结果收敛，视频会随类型落定自动移出照片视图。
+ */
+export function isVisibleForMediaFilter(
+  kind: "image" | "video" | undefined,
+  filter: MediaFilterKind,
+): boolean {
+  if (filter === "all") return true;
+  if (kind === undefined) return filter === "image";
+  return kind === filter;
+}
+
+/**
+ * 媒体类型变化是否需要重建视图索引。
+ *
+ * 只有涉及视频的变化才改变成员关系：未判定→图片在"照片"下原本乐观可见、
+ * 在"视频"下原本不可见，成员集合不变；其余跨类型变化必须立即重建，
+ * 否则解密后视频会留在照片视图、或无法进入视频视图。
+ */
+export function mediaKindChangeAffectsView(
+  before: "image" | "video" | undefined,
+  after: "image" | "video" | undefined,
+): boolean {
+  return before !== after && (before === "video" || after === "video");
+}
 
 /** 跨平台文件名非法字符（Windows 保留字符 + 路径分隔符 + 控制字符） */
 const INVALID_FILENAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
@@ -274,6 +367,8 @@ export function toPhotoCacheEntries(entries: readonly PhotoEntry[]): PhotoEntry[
     loaded: false,
     failed: false,
     animated: p.animated,
+    mediaKind: p.mediaKind,
+    durationMs: p.durationMs,
   }));
 }
 
@@ -344,7 +439,38 @@ export function importedToPhotoEntries(
     size: formatSize(item.size),
     height: 180 + ((i * 23) % 100),
     animated: item.animated,
+    mediaKind: item.mediaKind === "video" ? "video" : "image",
+    durationMs: item.mediaKind === "video" ? (item.durationMs ?? 0) : undefined,
     loaded: true,
     failed: false,
   }));
+}
+
+/**
+ * 用摘要名称纠正未解密条目的名称与媒体类型。
+ *
+ * Why：媒体筛选与视频角标依赖 mediaKind，而未解密条目只能按记录名扩展名
+ * 推断。解锁阶段的摘要扫描早于模块密钥解锁，名称为空，这类条目会被当作
+ * 图片，导致视频筛选在按需解密前显示为空。摘要名称回填后必须据此收敛。
+ * 已解密条目（loaded）以元数据权威值为准，不参与纠正。
+ */
+export function refineEntryKinds(
+  entries: readonly PhotoEntry[],
+  recordNameOf: (metaId: number) => string,
+): { entries: PhotoEntry[]; changed: boolean } {
+  let changed = false;
+  const next = entries.map((entry) => {
+    const metaId = entry.metaId;
+    if (entry.loaded || typeof metaId !== "number" || metaId <= 0) return entry;
+    const recordName = recordNameOf(metaId);
+    if (!recordName) return entry;
+    const name = entry.name || stripMetaRecordPrefix(recordName);
+    /* 扩展名不可判定时保留既有类型：该类型可能来自权威识别，不能被
+     * 一次"无法推断"擦回未判定态。 */
+    const mediaKind = inferMediaKind(recordName) ?? entry.mediaKind;
+    if (entry.name === name && entry.mediaKind === mediaKind) return entry;
+    changed = true;
+    return { ...entry, name, mediaKind };
+  });
+  return { entries: changed ? next : [...entries], changed };
 }

@@ -98,6 +98,9 @@ pub(crate) async fn perform_external_lock(app: tauri::AppHandle, reason: &'stati
 
     log::warn!("[session_guard] 外部锁定序列开始: reason={}", reason);
 
+    /* 0. 立即吊销播放令牌并结束视频流 job：锁定后不得存在可读明文的会话。 */
+    crate::controller::media::video_media_controller::revoke_all(&app).await;
+
     /* 1. 请求 worker 锁库（有界）：flush 并清零会话密钥；失败也继续销毁。 */
     match state.send_with_timeout(r#"{"op":"lock"}"#, Duration::from_secs(3)) {
         Ok(_) => log::info!("[session_guard] worker 锁库完成: {}", reason),

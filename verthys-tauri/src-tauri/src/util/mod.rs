@@ -39,6 +39,9 @@ pub mod container_secret;
 pub mod contracts;
 #[path = "fs/disk.rs"]
 pub mod disk;
+/// Windows 文件身份（导出暂存身份校验）
+#[path = "fs/file_identity.rs"]
+pub mod file_identity;
 #[path = "types/error.rs"]
 pub mod error;
 /// 日志敏感负载脱敏（白名单字段保留，其余值只留类型与规模）

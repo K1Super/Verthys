@@ -25,6 +25,12 @@ pub struct PhotoExportProgress {
     pub percent: u8,
     pub elapsed_ms: u64,
     pub phase: String,
+    /// 当前进度对应的已处理字节（文件级；单文件模式为累计）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// 当前进度对应的总字节（总长未知时缺省）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -35,12 +41,20 @@ pub(super) struct ExportCounts {
     pub(super) exported: u64,
 }
 
+/// 字节进度：`total` 未知时缺省，不伪造总长。
+#[derive(Clone, Copy)]
+pub(super) struct ExportBytes {
+    pub(super) done: u64,
+    pub(super) total: Option<u64>,
+}
+
 pub(super) fn emit_export_progress(
     channel: &Channel<PhotoExportProgress>,
     counts: ExportCounts,
     current_name: &str,
     phase: &str,
     started: Instant,
+    bytes: Option<ExportBytes>,
 ) {
     let ExportCounts {
         total,
@@ -65,5 +79,7 @@ pub(super) fn emit_export_progress(
         percent,
         elapsed_ms: started.elapsed().as_millis() as u64,
         phase: phase.to_string(),
+        bytes_done: bytes.map(|value| value.done),
+        bytes_total: bytes.and_then(|value| value.total),
     });
 }

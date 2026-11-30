@@ -147,6 +147,28 @@ describe("VerthysCacheDomain 权威类型 ID", () => {
     expect(vi.mocked(api.listIdsByType)).toHaveBeenCalledTimes(2);
   });
 
+  it("新增记录 ID 并入已缓存的类型列表（不重新枚举）", async () => {
+    vi.mocked(api.listIdsByType).mockResolvedValue({ ids: [1, 3], exhausted: true });
+    await domain.ensureTypeIds(0x01);
+
+    domain.appendTypeIds(0x01, [2, 3, 4]);
+    await expect(domain.ensureTypeIds(0x01)).resolves.toEqual([1, 2, 3, 4]);
+    expect(vi.mocked(api.listIdsByType)).toHaveBeenCalledTimes(1);
+  });
+
+  it("枚举在途时新增的 ID 合并进最终结果", async () => {
+    let release!: (page: { ids: number[]; exhausted: boolean }) => void;
+    const pending = new Promise<{ ids: number[]; exhausted: boolean }>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(api.listIdsByType).mockReturnValue(pending);
+
+    const loading = domain.ensureTypeIds(0x01);
+    domain.appendTypeIds(0x01, [5, 6]);
+    release({ ids: [1], exhausted: true });
+    await expect(loading).resolves.toEqual([1, 5, 6]);
+  });
+
   it("拒绝非严格升序响应，避免游标死循环", async () => {
     vi.mocked(api.listIdsByType).mockResolvedValue({
       ids: [2, 2],
@@ -386,6 +408,27 @@ describe("VerthysCacheDomain 摘要扫描", () => {
 
     expect(domain.getSummaryIdsByType(2)).toEqual([1, 2]);
     expect(domain.getSummaryRecord(2)?.name).toBe("s2");
+    expect(api.scanSummaryClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("模块解锁后回填缺失名称，不覆盖已有名称", async () => {
+    /* 解锁时模块未解码名称为空；模块就绪后的回扫必须补齐，
+     * 否则未解密视频会被当作图片，媒体筛选在解密前显示为空。 */
+    domain.addSummaryRecord({ ...summary(1), name: "" });
+    domain.addSummaryRecord({ ...summary(2), name: "已命名" });
+    vi.mocked(api.scanSummaryOpen).mockResolvedValueOnce({
+      records: [
+        { ...summary(1), name: "meta_clip.mp4" },
+        { ...summary(2), name: "覆盖尝试" },
+      ],
+      exhausted: true,
+    });
+
+    await domain.refreshSummaryNames();
+
+    expect(domain.getSummaryRecord(1)?.name).toBe("meta_clip.mp4");
+    expect(domain.getSummaryRecord(2)?.name).toBe("已命名");
+    expect(api.scanSummaryOpen).toHaveBeenCalledWith(0, expect.any(Number));
     expect(api.scanSummaryClose).toHaveBeenCalledTimes(1);
   });
 

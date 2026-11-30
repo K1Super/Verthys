@@ -1,7 +1,7 @@
 //! 原生导出与备份还原端到端：original 明文、venc 容器、还原校验、
 //! 预览 hash 不匹配拒绝与错误令牌拒绝。
 
-use crate::controller::media::photo_media_controller::file_id_from_file;
+use crate::util::file_identity::file_id_from_file;
 use crate::worker::WorkerSession;
 
 use super::common::{

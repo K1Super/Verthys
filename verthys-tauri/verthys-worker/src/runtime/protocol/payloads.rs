@@ -42,8 +42,50 @@ pub(crate) struct MediaNextPayload {
     pub(crate) animated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) created_at: Option<i64>,
+    /// 媒体类型：image / video（宿主据此选择上传批次与索引阶段）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) media_kind: Option<String>,
+    /// 当前文件已处理字节（按块推进）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) processed_bytes: Option<u64>,
+    /// 当前文件总字节
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) total_bytes: Option<u64>,
+    /// 视频时长（毫秒）；图片缺省
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+}
+
+/// 视频范围读取结果：明文在共享内存中，响应只携带定位与展示元数据。
+#[derive(Serialize)]
+pub(crate) struct MediaVideoStreamPayload {
+    pub(crate) status: String,
+    pub(crate) offset: u64,
+    pub(crate) len: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) shm_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) shm_len: Option<u64>,
+    pub(crate) eof: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<u32>,
+}
+
+/// 媒体索引阶段结果：索引密文在 worker 暂存区的引用（宿主据此提交块集记录）。
+#[derive(Serialize)]
+pub(crate) struct MediaIndexPayload {
+    pub(crate) chunk_key: String,
+    pub(crate) chunk_hash: String,
 }
 
 /// 照片导入收尾结果：已封装的 meta 密文与记录名，可选预览密文。
@@ -60,6 +102,9 @@ pub(crate) struct MediaFinishPayload {
     /// 还原产物的动图三态（仅 photo_restore_photo_finish 返回）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) animated: Option<bool>,
+    /// 最终内容哈希（视频为单遍分块累计；照片与块负载一致）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) file_hash: Option<String>,
 }
 
 /// 清藏原生导入单步结果：chunk / empty / deduped / skipped / done / cancelled。
@@ -140,6 +185,21 @@ pub(crate) struct MediaMetaItem {
     pub(crate) created_at: i64,
     /// 索引瘦身布局标记
     pub(crate) slim: bool,
+    /// 媒体类型：缺省为图片；视频为 "video"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_kind: Option<String>,
+    /// 视频时长（毫秒）；图片为 0
+    #[serde(default)]
+    pub(crate) duration_ms: u64,
+    /// 显示宽度（已按旋转矫正）；图片缺省为 0
+    #[serde(default)]
+    pub(crate) width: u32,
+    /// 显示高度（已按旋转矫正）；图片缺省为 0
+    #[serde(default)]
+    pub(crate) height: u32,
+    /// 视频编码标识；图片为空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) codec: String,
 }
 
 /// 照片派生记录归属（仅 photo_meta_children 返回）。
@@ -160,7 +220,17 @@ pub(crate) struct MediaDamageScan {
     pub(crate) inconclusive: u64,
 }
 
-/// VENC 预览清单（仅 photo_venc_inspect 返回）。
+/// 备份预览分步进度（inspect next 返回）。
+#[derive(Serialize)]
+pub(crate) struct MediaInspectPayload {
+    /// scanning / done / cancelled
+    pub(crate) status: String,
+    pub(crate) checked_bytes: u64,
+    pub(crate) checked_frames: u32,
+    pub(crate) total_bytes: u64,
+}
+
+/// VENC 预览清单（inspect 完成时返回）。
 #[derive(Serialize)]
 pub(crate) struct MediaVencPreview {
     pub(crate) name: String,
@@ -170,6 +240,12 @@ pub(crate) struct MediaVencPreview {
     pub(crate) thumb_b64: String,
     pub(crate) chunk_count: u32,
     pub(crate) created_at: i64,
+    /// 媒体类型：image / video（缺省按图片处理）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) media_kind: Option<String>,
+    /// 视频时长（毫秒）；图片缺省
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) duration_ms: Option<u64>,
 }
 
 /// 照片读取结果：preview（一次返回整张预览）/ chunk（原图分块）/ done / cancelled。
@@ -218,9 +294,12 @@ pub(crate) struct MediaExportPayload {
     pub(crate) mime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) size: Option<u64>,
-    /// file_end 的实际总字节（宿主 rename 前比对）
+    /// file_progress 的当前文件总字节 / file_end 的实际总字节（宿主 rename 前比对）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) total_bytes: Option<u64>,
+    /// file_progress 的当前文件已处理字节（跨多次 next 单调递增）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) processed_bytes: Option<u64>,
     /// file_end 的成败：false 表示该文件必须中止
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file_ok: Option<bool>,

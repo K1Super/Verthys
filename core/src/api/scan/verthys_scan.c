@@ -27,6 +27,11 @@
 #include <string.h>
 #include <stdio.h>
 
+/* 摘要名称解码的记录体积上限：超过该体积的记录一律按数据块处理。
+ * 依据：照片数据块 4MiB、视频数据块 8MiB；元数据记录（含内联预览）
+ * 远低于该值。名称仅服务于列表与筛选，数据块名称无人消费。 */
+#define VTY_SUMMARY_NAME_MAX_BYTES (3u * 1024u * 1024u)
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -259,15 +264,24 @@ static VerthysResult scan_summary_fetch(VerthysScanCursor *cursor,
         if (done) { cursor->exhausted = 1; break; }
         if (leaf.record_id < cursor->start_lid) continue;
 
-        rc = vty_repo_read_name(cursor->vault_owner, &leaf, &name, &name_len);
-        if (rc != VTY_OK) {
-            /* 单条不可读（模块未解锁 / 记录段损坏）不得中止整个摘要扫描：
-             * 摘要只负责名称与索引元数据，类型由类型盲索引提供。跳过名称
-             * 解密但保留 lid/大小/偏移/哈希，列表仍能靠 ID 渲染并由按需
-             * 解密补齐名称。 */
+        /* 名称解码需要读取并解密整个记录段。数据块记录（照片 4MiB /
+         * 视频 8MiB）的名称不面向用户，按需回扫名称会造成 GB 级 I/O；
+         * 超阈值的记录只保留 lid/大小/偏移/哈希，名称留空，由按需解密
+         * 补齐。阈值需覆盖内联缩略图/预览的元数据记录。 */
+        if (leaf.data_len > VTY_SUMMARY_NAME_MAX_BYTES) {
             name = NULL;
             name_len = 0;
-            rc = VTY_OK;
+        } else {
+            rc = vty_repo_read_name(cursor->vault_owner, &leaf, &name, &name_len);
+            if (rc != VTY_OK) {
+                /* 单条不可读（模块未解锁 / 记录段损坏）不得中止整个摘要扫描：
+                 * 摘要只负责名称与索引元数据，类型由类型盲索引提供。跳过名称
+                 * 解密但保留 lid/大小/偏移/哈希，列表仍能靠 ID 渲染并由按需
+                 * 解密补齐名称。 */
+                name = NULL;
+                name_len = 0;
+                rc = VTY_OK;
+            }
         }
         /* 空名称在记录层带 1 字节占位分配；摘要输出用 NULL/0 表示
          * （释放接口按 name_len>0 判定）。 */

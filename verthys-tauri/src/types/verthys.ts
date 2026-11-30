@@ -719,6 +719,8 @@ export type PhotoImportFailureReason =
   | "chunk-upload-failed"
   | "server-rejected"
   | "storage-full"
+  | "unsupported-codec"
+  | "probe-failed"
   | "unknown";
 
 /** 原生导入进度（Tauri Channel 流式推送） */
@@ -743,6 +745,12 @@ export interface PhotoImportProgress {
   elapsedMs: number;
   /** 阶段：scanning / importing / finishing / done / cancelled */
   phase: "scanning" | "importing" | "finishing" | "done" | "cancelled";
+  /** 当前文件已处理字节（按块推进；0 表示不适用） */
+  bytesDone: number;
+  /** 当前文件总字节（未知为 0） */
+  bytesTotal: number;
+  /** 当前媒体类型：image / video（空表示未进入文件） */
+  mediaKind: string;
 }
 
 /** 单张成功导入的照片 */
@@ -763,6 +771,10 @@ export interface PhotoImportItem {
   fileHash: string;
   /** 动图标记（候选格式携带 true/false；其他格式缺省） */
   animated?: boolean;
+  /** 媒体类型：image / video（旧后端缺省按图片处理） */
+  mediaKind?: "image" | "video";
+  /** 视频时长（毫秒）；图片缺省 */
+  durationMs?: number;
 }
 
 /** 去重跳过但已存在的照片（分类可补到现有记录） */
@@ -782,6 +794,21 @@ export interface PhotoImportFailure {
   reason: PhotoImportFailureReason;
   /** 是否可通过重试恢复 */
   retryable: boolean;
+}
+
+/** 视频播放会话（video_stream_open） */
+export interface VideoStreamOpen {
+  /** 播放令牌（URL 路径；不落日志） */
+  token: string;
+  /** 播放地址（自定义协议，Range 传输） */
+  url: string;
+  /** 传输类型：range */
+  transport: string;
+  size: number;
+  mime: string;
+  durationMs: number;
+  width: number;
+  height: number;
 }
 
 /** 预览读取结果（photo_preview_get） */
@@ -808,6 +835,16 @@ export interface PhotoMetaItem {
   animated?: boolean;
   createdAt: number;
   slim: boolean;
+  /** 媒体类型：缺省为图片 */
+  mediaKind?: "image" | "video";
+  /** 视频时长（毫秒） */
+  durationMs?: number;
+  /** 显示宽度（已按旋转矫正） */
+  width?: number;
+  /** 显示高度（已按旋转矫正） */
+  height?: number;
+  /** 视频编码标识 */
+  codec?: string;
 }
 
 export interface PhotoMetaBatch {
@@ -831,6 +868,10 @@ export interface PhotoParsePreviewResult {
   thumbB64: string;
   chunkCount: number;
   createdAt: number;
+  /** 媒体类型：image / video（缺省按图片处理） */
+  mediaKind?: string;
+  /** 视频时长（毫秒）；图片缺省 */
+  durationMs?: number;
 }
 
 /** 备份预览结果（照片清单 + 可选分类清单与指纹） */
@@ -980,6 +1021,10 @@ export interface PhotoExportProgress {
   percent: number;
   elapsedMs: number;
   phase: "scanning" | "exporting" | "finishing" | "done" | "cancelled";
+  /** 当前文件已处理字节（单文件模式为累计）；缺省表示未进入文件 */
+  bytesDone?: number;
+  /** 当前文件总字节；总长未知时缺省 */
+  bytesTotal?: number;
 }
 
 /** 单张导出失败原因（与宿主/worker 契约一致） */
@@ -988,6 +1033,7 @@ export type PhotoExportFailureReason =
   | "pack-failed"
   | "decrypt-failed"
   | "write-failed"
+  | "target-filesystem"
   | "unknown";
 
 /** 单张导出失败明细 */

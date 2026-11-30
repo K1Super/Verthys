@@ -249,6 +249,11 @@ export class VerthysCacheDomain extends TypedEventEmitter<VerthysCacheEventMap> 
     return this.summary.ensure();
   }
 
+  /** 模块密钥就绪后回填摘要缺失名称（列表筛选/角标依赖名称） */
+  refreshSummaryNames(): Promise<void> {
+    return this.summary.refreshMissingNames();
+  }
+
   /** 请求取消进行中的摘要扫描（语义同记录扫描） */
   cancelSummaryScan(): void {
     this.summary.cancel();
@@ -304,6 +309,11 @@ export class VerthysCacheDomain extends TypedEventEmitter<VerthysCacheEventMap> 
   /** 清空类型 ID 缓存；传 type 只失效该类型 */
   clearTypeIdCache(type?: number): void {
     this.typeIds.clear(type);
+  }
+
+  /** 并入本次会话新增的记录 ID（导入/还原后调用，不打断在途枚举） */
+  appendTypeIds(type: number, ids: number[]): void {
+    this.typeIds.append(type, ids);
   }
 
   /* ==================== 6. 全量记录缓存（第二层：LRU-50） ==================== */

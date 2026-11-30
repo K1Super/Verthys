@@ -12,55 +12,19 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::controller::files::file_controller::{
     create_export_temp_for, rename_export_temp, resolve_export_final_target,
 };
 use crate::state::AppState;
+use crate::util::file_identity::{file_id_from_file, ExportFileId};
 
 use super::worker::{parse_reply, send_worker};
-
-/// Windows 文件身份：卷序列 + 文件索引高低位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportFileId {
-    pub volume_serial: u32,
-    pub file_index_high: u32,
-    pub file_index_low: u32,
-}
 
 fn active_targets() -> &'static Mutex<HashSet<PathBuf>> {
     static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-#[cfg(windows)]
-pub fn file_id_from_file(file: &File) -> Result<ExportFileId, String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle() as _), &mut info) }
-        .map_err(|e| format!("读取临时文件身份失败: {}", e))?;
-    Ok(ExportFileId {
-        volume_serial: info.dwVolumeSerialNumber,
-        file_index_high: info.nFileIndexHigh,
-        file_index_low: info.nFileIndexLow,
-    })
-}
-
-#[cfg(not(windows))]
-pub fn file_id_from_file(_file: &File) -> Result<ExportFileId, String> {
-    Ok(ExportFileId {
-        volume_serial: 0,
-        file_index_high: 0,
-        file_index_low: 0,
-    })
 }
 
 /// 一个导出文件的宿主侧临时目标。
@@ -299,11 +263,16 @@ fn schedule_temp_cleanup(path: PathBuf) {
     tauri::async_runtime::spawn(async move {
         /* 取消可能发生在 worker 仍在写大文件时：end 超时后句柄尚未释放，
          * 这里按 10 分钟窗口持续重试，直到 worker 关闭句柄或应用退出。 */
-        for _ in 0..1200 {
+        for attempt in 0..1200 {
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => return,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) => {}
+                Err(e) => {
+                    /* 句柄仍被 worker 占用：显式降级为继续重试，首次记录原因。 */
+                    if attempt == 0 {
+                        log::warn!("[photo_export] 暂存清理暂不可用，将继续重试: {}", e);
+                    }
+                }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }

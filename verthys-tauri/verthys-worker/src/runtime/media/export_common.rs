@@ -52,6 +52,13 @@ pub(super) struct PhotoOutcome {
     pub(super) reason: Option<&'static str>,
 }
 
+/// 单文件写入失败分类；`TooLarge` 表示容器超过单文件上限。
+pub(super) enum FileFailure {
+    Photo(&'static str),
+    TooLarge,
+    Fatal(String),
+}
+
 pub(super) fn failure(index: usize, name: String, reason: &'static str) -> PhotoOutcome {
     PhotoOutcome {
         index: index as u32,
@@ -89,6 +96,7 @@ pub(super) fn simple(status: &str) -> MediaExportPayload {
         mime: None,
         size: None,
         total_bytes: None,
+        processed_bytes: None,
         file_ok: None,
         name: None,
         reason: None,
@@ -104,6 +112,21 @@ pub(super) fn photo_event(outcome: &PhotoOutcome) -> MediaExportPayload {
     payload.name = Some(outcome.name.clone());
     payload.photo_status = Some(outcome.status.to_string());
     payload.reason = outcome.reason.map(|r| r.to_string());
+    payload
+}
+
+/// file_progress：当前文件已处理字节与总字节；不重建目标、不结束文件。
+pub(super) fn progress_event(
+    index: u32,
+    name: &str,
+    processed: u64,
+    total: u64,
+) -> MediaExportPayload {
+    let mut payload = simple("file_progress");
+    payload.file_index = Some(index);
+    payload.file_name = Some(name.to_string());
+    payload.processed_bytes = Some(processed);
+    payload.total_bytes = Some(total);
     payload
 }
 

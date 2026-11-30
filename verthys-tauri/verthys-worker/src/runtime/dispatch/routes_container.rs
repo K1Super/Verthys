@@ -1,5 +1,5 @@
 /*
- * dispatch/routes_v4.rs — V4 容器、PCR、keyfile 与模块路由
+ * dispatch/routes_container.rs — 容器、PCR、keyfile 与模块路由
  */
 
 use super::*;

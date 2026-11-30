@@ -30,7 +30,7 @@ const END_TIMEOUT: Duration = Duration::from_secs(30);
 /// 路径授权续期阈值：worker job 授权 TTL 为 600s，取一半滚动续期
 const GRANT_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 /// 块缓冲上限：凑满 16 块提交一组（worker 暂存区同容量）
-const CHUNK_BUFFER_LIMIT: usize = 16;
+const CHUNK_BUFFER_LIMIT: usize = crate::constants::shm::PB_PHOTO_UPLOAD_BATCH as usize;
 /// 容器卷空间余量：除块数据外还有索引与日志开销
 const DISK_HEADROOM_NUM: u64 = 105;
 const DISK_HEADROOM_DEN: u64 = 100;

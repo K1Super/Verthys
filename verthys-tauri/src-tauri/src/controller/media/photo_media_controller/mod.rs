@@ -27,15 +27,12 @@ mod catalog;
 mod export_naming;
 mod export_progress;
 mod export_target;
-#[cfg(test)]
-pub(crate) use export_target::file_id_from_file;
 mod import;
 mod meta;
 mod reader;
 mod export;
 mod restore;
 
-use restore::*;
 use types::*;
 use worker::*;
 
@@ -64,11 +61,21 @@ const END_TIMEOUT: Duration = Duration::from_secs(30);
 /// 路径授权续期阈值：worker TTL 为 600s，取一半时间滚动续期
 const GRANT_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
-/// 块缓冲上限：凑满 16 块（约 64MiB 明文）提交一组。
+/// 块缓冲上限：照片 16 块（约 64MiB 明文）、视频 8 块（8MiB/块）。
 ///
 /// 块密文驻留 worker 暂存区，宿主只持有引用；分组上限与 worker 暂存
 /// 块数上限同源，字节上限按单块密文上界推导，不放大宿主 base64/JSON 峰值。
-const CHUNK_BUFFER_LIMIT: usize = 16;
+const PHOTO_CHUNK_BUFFER_LIMIT: usize = crate::constants::shm::PB_PHOTO_UPLOAD_BATCH as usize;
+const VIDEO_CHUNK_BUFFER_LIMIT: usize = crate::constants::shm::PB_VIDEO_UPLOAD_BATCH as usize;
+
+/// 按媒体类型选择宿主单批提交块数。
+fn chunk_buffer_limit(media_kind: &str) -> usize {
+    if media_kind == "video" {
+        VIDEO_CHUNK_BUFFER_LIMIT
+    } else {
+        PHOTO_CHUNK_BUFFER_LIMIT
+    }
+}
 
 /// 照片 meta 记录类型（与前端 TYPE_PHOTO_META 同值）
 const PHOTO_META_RTYPE: u32 = 0x01;

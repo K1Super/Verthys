@@ -36,7 +36,7 @@ mod routes_media;
 mod routes_records;
 mod routes_scan;
 mod routes_security;
-mod routes_v4;
+mod routes_container;
 mod routes_rotate;
 
 /* 全量枚举遍历上界：与 C 层温缓存单段条目上限同值（100_000），
@@ -312,7 +312,7 @@ pub(crate) fn handle_request(worker: &mut Worker, req: &Request) -> Response {
     if let Some(resp) = routes_records::handle(worker, req) { return resp; }
     if let Some(resp) = routes_scan::handle(worker, req) { return resp; }
     if let Some(resp) = routes_security::handle(worker, req) { return resp; }
-    if let Some(resp) = routes_v4::handle(worker, req) { return resp; }
+    if let Some(resp) = routes_container::handle(worker, req) { return resp; }
     if let Some(resp) = routes_rotate::handle(worker, req) { return resp; }
     Response {
         ok: false,

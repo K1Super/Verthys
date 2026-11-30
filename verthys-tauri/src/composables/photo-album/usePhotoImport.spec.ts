@@ -6,19 +6,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { effectScope, shallowRef } from "vue";
 
-const { importStartMock, importCancelMock } = vi.hoisted(() => ({
+const { importStartMock, importCancelMock, diskSpaceMock, showErrorMock } = vi.hoisted(() => ({
   importStartMock: vi.fn(),
   importCancelMock: vi.fn(async () => {}),
+  diskSpaceMock: vi.fn(async () => ({ free_bytes: 1_000_000_000 })),
+  showErrorMock: vi.fn(),
 }));
 
 vi.mock("../../lib/verthys", () => ({
   userFileStat: vi.fn(async () => ({ size: 3, mtime_ms: 0 })),
   photoImportStart: importStartMock,
   photoImportCancel: importCancelMock,
+  checkDiskSpace: diskSpaceMock,
 }));
 vi.mock("../../lib/util/keyManager", () => ({
   persistVerthysDetailed: vi.fn(async () => ({ kind: "ok" })),
   setModuleCache: vi.fn(),
+  appendTypeIds: vi.fn(),
+  TYPE_PHOTO_META: 1,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./utils", async (importOriginal) => {
@@ -63,7 +68,7 @@ function makeTauri() {
     photos: shallowRef([]),
     isTauri: true,
     ensurePhotoKey: () => true,
-    showError: vi.fn(),
+    showError: showErrorMock,
   });
 }
 
@@ -79,6 +84,18 @@ describe("usePhotoImport — 原生导入", () => {
   afterEach(() => {
     scope.stop();
     vi.useRealTimers();
+  });
+
+  it("容器卷空间不足时在导入前拒绝", async () => {
+    (open as ReturnType<typeof vi.fn>).mockResolvedValue(["C:/a.jpg"]);
+    diskSpaceMock.mockResolvedValueOnce({ free_bytes: 1 });
+    const api = scope.run(() => makeTauri())!;
+    await api.onImport();
+
+    expect(importStartMock).not.toHaveBeenCalled();
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining("磁盘空间不足"),
+    );
   });
 
   it("桌面端只调用 photoImportStart，并把进度映射到 ref", async () => {
@@ -182,7 +199,8 @@ describe("usePhotoImport — 原生导入", () => {
     await api.onImport();
     expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast.mock.calls[0][0]).toContain("重复跳过");
-    expect(api.importStatus.value).toContain("重复跳过 2 张");
+    // 混合媒体后计数单位统一为「项目」（照片与视频共用导入链路）
+    expect(api.importStatus.value).toContain("重复跳过 2 个项目");
   });
 
   it("文件对话框连点只发起一次导入", async () => {

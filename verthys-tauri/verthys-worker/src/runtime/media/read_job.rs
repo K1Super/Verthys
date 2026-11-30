@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::runtime::budget::PB_PHOTO_MAX_BYTES;
+use crate::runtime::budget::{PB_PHOTO_MAX_BYTES, PB_VIDEO_MAX_BYTES};
 #[cfg(windows)]
 use crate::runtime::scan_shm::{ScanShm, PHOTO_READ_SHM_SIZE};
 use crate::runtime::module_keys;
@@ -85,15 +85,38 @@ pub(crate) fn handle_begin(
         Ok(meta) => meta,
         Err(e) => return error(OP, &e),
     };
-    if let Err(e) = source::resolve_chunk_refs(worker, &mut meta_record) {
-        return error(OP, &e);
+    /* 视频只走预览（封面）与独立播放数据面；原图读取必须明确拒绝，
+     * 不得把视频字节送入图片解码路径。 */
+    if mode == "full" && meta_record.is_video() {
+        let mut resp = error(OP, "视频不支持原图读取");
+        resp.error_code = Some("media-not-image".to_string());
+        return resp;
     }
-    let total = match meta_record.chunk_total() {
-        Ok(total) => total,
-        Err(e) => return error(OP, &e),
+    /* 视频预览只依赖内联封面与预览记录，不因媒体索引损坏而拿不到封面；
+     * 原图（仅照片）与后续完整读取仍必须解析索引。 */
+    if mode == "full" || !meta_record.is_video() {
+        if let Err(e) = source::resolve_chunk_refs(worker, &mut meta_record) {
+            return error(OP, &e);
+        }
+    }
+    let total = if meta_record.is_video() {
+        meta_record.chunk_count.unwrap_or(0)
+    } else {
+        match meta_record.chunk_total() {
+            Ok(total) => total,
+            Err(e) => return error(OP, &e),
+        }
     };
-    if meta_record.size == 0 || meta_record.size > PB_PHOTO_MAX_BYTES {
-        return error(OP, "照片大小超出原生读取范围");
+    if total == 0 {
+        return error(OP, "媒体块数非法");
+    }
+    let max_bytes = if meta_record.is_video() {
+        PB_VIDEO_MAX_BYTES
+    } else {
+        PB_PHOTO_MAX_BYTES
+    };
+    if meta_record.size == 0 || meta_record.size > max_bytes {
+        return error(OP, "媒体大小超出原生读取范围");
     }
 
     if mode == "preview" {
@@ -442,6 +465,14 @@ fn preview_for_meta(
         return Ok((base64_encode(&jpeg), true, None));
     }
 
+    /* 视频没有独立预览时只回退内联 400px 封面；绝不调用图片解码。 */
+    if meta.is_video() {
+        if meta.thumb_b64.is_empty() {
+            return Err("视频缺少封面".to_string());
+        }
+        return Ok((meta.thumb_b64.clone(), true, None));
+    }
+
     let jpeg = generate_preview(worker, meta)?;
     let payload = preview::build_payload(&meta.file_hash, &jpeg)?;
     let sealed = module_keys::seal_photo_preview(worker, &payload)
@@ -571,6 +602,12 @@ mod tests {
             thumb_id: 0,
             chunk_set_id: 0,
             chunk_count: None,
+            media_kind: None,
+            duration_ms: 0,
+            width: 0,
+            height: 0,
+            codec: String::new(),
+            chunk_size: None,
         }
     }
 

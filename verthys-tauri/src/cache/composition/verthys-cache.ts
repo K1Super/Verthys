@@ -294,6 +294,11 @@ export function ensureSummaryScan(): Promise<void> {
   return ensureDomain().ensureSummaryScan();
 }
 
+/** 回填摘要缺失名称（模块密钥就绪后调用；列表筛选/角标依赖名称） */
+export function refreshSummaryNames(): Promise<void> {
+  return ensureDomain().refreshSummaryNames();
+}
+
 /** 从摘要缓存中按类型获取记录 ID 列表（O(1) 索引查询，已排序）
  *
  * 仅用于历史迁移/诊断：摘要 type 恒为未知 0，业务列表请使用
@@ -313,6 +318,11 @@ export function ensureTypeIds(type: number): Promise<number[]> {
 /** 清空类型 ID 缓存；传 type 只失效该类型 */
 export function clearTypeIdCache(type?: number): void {
   ensureDomain().clearTypeIdCache(type);
+}
+
+/** 并入本次会话新增的记录 ID（导入/还原后调用，不打断在途枚举） */
+export function appendTypeIds(type: number, ids: number[]): void {
+  ensureDomain().appendTypeIds(type, ids);
 }
 
 /**

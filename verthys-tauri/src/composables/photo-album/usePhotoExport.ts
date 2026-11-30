@@ -43,6 +43,7 @@ type ExportFailureReason =
   | "pack-failed"     // 容器打包失败（清单越界/令牌加密失败）
   | "decrypt-failed"  // 明文导出解密失败
   | "write-failed"    // 落盘/下载失败
+  | "target-filesystem" // 目标卷不支持该文件大小（FAT32）
   | "unknown";        // 未分类失败
 
 /** 单条失败明细（按张定位，供结果摘要展示） */
@@ -420,12 +421,16 @@ export function usePhotoExport(params: UsePhotoExportParams) {
         if (native.errorCode === "E_EXPORT_TOO_LARGE") {
           const limitGb = MAX_EXPORT_SINGLE_BYTES / (1024 * 1024 * 1024);
           const limitText = `${Number.isInteger(limitGb) ? limitGb : limitGb.toFixed(1)} GB`;
-          exportStatus.value = `容器体积超过单文件上限 ${limitText}，请改用多文件模式`;
-          showExportDone(`容器体积超过单文件上限（${limitText}），请改用多文件模式`, "error");
+          /* 原生链路已给出按容器版本计算的准确原因（媒体版本上限与旧版不同），
+           * 仅在没有原因文本时回退到前端常量读数。 */
+          const message = native.error
+            || `容器体积超过单文件上限 ${limitText}，请改用多文件模式`;
+          exportStatus.value = message;
+          showExportDone(message, "error");
           exporting.value = false;
           return;
         } else if (native.cancelled) {
-          exportStatus.value = `导出已取消（已导出 ${native.exported} 张）`;
+          exportStatus.value = `导出已取消（已导出 ${native.exported} 个）`;
           showExportDone("导出已取消", "error");
           exporting.value = false;
           return;
@@ -438,7 +443,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
           const reasonOf = (reason: string): ExportFailureReason => {
             const known: ExportFailureReason[] = [
               "data-missing", "pack-failed", "decrypt-failed",
-              "write-failed",
+              "write-failed", "target-filesystem",
             ];
             return known.includes(reason as ExportFailureReason)
               ? (reason as ExportFailureReason)
@@ -521,7 +526,7 @@ export function usePhotoExport(params: UsePhotoExportParams) {
       exportProgress.value = 100;
       const { successCount, failCount, failures } = outcome;
       if (failCount === 0) {
-        exportStatus.value = `已导出 ${successCount} 张照片`;
+        exportStatus.value = `已导出 ${successCount} 个项目`;
         showExportDone("导出完成", "success");
       } else if (successCount === 0) {
         const reasonText = failures[0]
@@ -530,14 +535,15 @@ export function usePhotoExport(params: UsePhotoExportParams) {
               "pack-failed": "容器打包失败",
               "decrypt-failed": "照片解密或完整性校验失败",
               "write-failed": "写入失败",
+              "target-filesystem": "目标卷为 FAT32，单文件不能超过 4 GB",
               "unknown": "未知错误",
             }[failures[0].reason]
           : "未知错误";
-        exportStatus.value = `导出失败：${failCount} 张（${reasonText}）`;
-        showExportDone(`导出失败（${failCount} 张）`, "error");
+        exportStatus.value = `导出失败：${failCount} 个（${reasonText}）`;
+        showExportDone(`导出失败（${failCount} 个）`, "error");
       } else {
-        exportStatus.value = `已导出 ${successCount} 张，失败 ${failCount} 张`;
-        showExportDone(`部分导出成功（失败 ${failCount} 张）`, "error");
+        exportStatus.value = `已导出 ${successCount} 个，失败 ${failCount} 个`;
+        showExportDone(`部分导出成功（失败 ${failCount} 个）`, "error");
       }
       setTimeout(() => {
         exporting.value = false;

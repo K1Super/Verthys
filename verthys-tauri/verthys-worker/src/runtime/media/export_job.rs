@@ -19,23 +19,28 @@ use crate::runtime::protocol::{Request, Response};
 use crate::runtime::worker::Worker;
 
 use super::export_common::{
-    error, error_code, event, photo_event, simple, venc_error, Format, PhotoOutcome, OP_BEGIN,
-    OP_NEXT, OP_TARGET,
+    error, error_code, event, photo_event, progress_event, simple, venc_error, FileFailure, Format,
+    PhotoOutcome, OP_BEGIN, OP_NEXT, OP_TARGET,
 };
-use super::export_file::{prepare_file, write_pending, FileFailure};
-use super::export_single::{finish_single, write_single_photo, SingleFailure};
+use super::export_file::prepare_file;
+use super::export_single::{finish_single, start_single_item, step_single_item, SingleStep, StartResult};
+use super::export_stream::{step_pending, StepOutcome};
+use super::source::read_meta;
+use super::venc::{VencLimits, VENC_PREFIX_BYTES, VENC_VERSION_MEDIA};
 use super::export_state::Job;
 use super::export_target::ExportTarget;
 use super::venc::VencWriter;
 
 /// 并发导出 job 上限：导出与导入共享宿主槽位，worker 侧留少量余量。
 const MAX_EXPORT_JOBS: usize = 2;
-/// 空闲 job 回收窗口：单次 next 可能读取 100MiB 照片，阈值与长任务超时对齐。
+/// 空闲 job 回收窗口：单次 next 有界推进，阈值按整任务时长对齐。
 const JOB_IDLE_TTL: Duration = Duration::from_secs(600);
 /// 单次导出最多照片数。
 const MAX_EXPORT_IDS: usize = 10_000;
 /// 令牌最小长度（与前端 MIN_TOKEN_LENGTH 一致）。
 const MIN_TOKEN_LENGTH: usize = 8;
+/// 单容器逐项固定开销估算：媒体清单帧、缩略图与帧开销的保守上界。
+const SINGLE_ITEM_ESTIMATE_OVERHEAD: u64 = 4 * 1024 * 1024;
 
 static JOBS: std::sync::LazyLock<Mutex<HashMap<String, Job>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -44,7 +49,7 @@ static JOBS: std::sync::LazyLock<Mutex<HashMap<String, Job>>> =
  * 入口                                                                *
  * ------------------------------------------------------------------ */
 
-pub(crate) fn handle_begin(req: &Request) -> Response {
+pub(crate) fn handle_begin(worker: &Worker, req: &Request) -> Response {
     let job_id = req.job_id.trim();
     if job_id.is_empty() {
         return error(OP_BEGIN, "job_id 不能为空");
@@ -91,7 +96,16 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
         }
     }
 
-    let with_catalog = catalog.is_some();
+    /* 单容器体量必须在写盘前估算：预计超过媒体版本上限时直接拒绝，
+     * 不允许写到上限才发现失败。缺失项按逐项失败处理，不计入估算。 */
+    let estimated_bytes = if format == Format::VencSingle {
+        match estimate_single_container(worker, &req.ids) {
+            Ok(bytes) => Some(bytes),
+            Err(message) => return error_code(OP_BEGIN, "E_EXPORT_TOO_LARGE", &message),
+        }
+    } else {
+        None
+    };
 
     /* 先登记 job，再做可能耗时的 KDF/暂存打开：宿主 begin 超时后发出的
      * end 请求在本次 begin 返回后才出队，仍能找到 job 并释放目标句柄。 */
@@ -114,6 +128,7 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
                 container: None,
                 single_target: None,
                 single_any_ok: false,
+                single_item: None,
                 pending: None,
                 ready_photo: None,
                 finished: false,
@@ -148,12 +163,7 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
             return error(OP_BEGIN, &e);
         }
     };
-    let created = if with_catalog {
-        VencWriter::new_with_catalog(token.as_str())
-    } else {
-        VencWriter::new(token.as_str())
-    };
-    let (writer, prefix) = match created {
+    let (writer, prefix) = match VencWriter::new_media(token.as_str()) {
         Ok(created) => created,
         Err(e) => {
             lock_jobs().remove(job_id);
@@ -179,7 +189,28 @@ pub(crate) fn handle_begin(req: &Request) -> Response {
             }
         }
     }
-    Response::ok(OP_BEGIN)
+    let mut resp = Response::ok(OP_BEGIN);
+    resp.estimated_bytes = estimated_bytes;
+    resp
+}
+
+/// 单容器体量估算：按选中项 meta 大小 + 逐项固定开销累计。
+fn estimate_single_container(worker: &Worker, ids: &[u64]) -> Result<u64, String> {
+    let limits = VencLimits::for_version(VENC_VERSION_MEDIA)
+        .map_err(|_| "单文件容器上限不可用".to_string())?;
+    let mut estimated = VENC_PREFIX_BYTES as u64;
+    for id in ids {
+        let Ok(meta) = read_meta(worker, *id) else {
+            continue;
+        };
+        estimated = estimated
+            .saturating_add(meta.size)
+            .saturating_add(SINGLE_ITEM_ESTIMATE_OVERHEAD);
+        if estimated > limits.max_container_bytes {
+            return Err("预计容器体积超过单文件上限，请改用多文件导出".to_string());
+        }
+    }
+    Ok(estimated)
 }
 
 /// 宿主回传多文件/原图的暂存目标（或声明创建失败）。
@@ -207,7 +238,7 @@ pub(crate) fn handle_target(req: &Request) -> Response {
     if pending.file_index != index {
         return error(OP_TARGET, "导出目标序号不匹配");
     }
-    if pending.target.is_some() || pending.skip {
+    if pending.target.is_some() || pending.cursor.is_some() || pending.skip {
         return error(OP_TARGET, "导出目标重复提供");
     }
     if req.skip_target {
@@ -263,13 +294,13 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
                 }),
             );
         }
-        if pending.target.is_none() {
+        if pending.target.is_none() && pending.cursor.is_none() {
             job.pending = Some(pending);
             job.fatal = Some("导出目标未就绪".to_string());
             return error(OP_NEXT, "导出目标未就绪");
         }
         let category_index = job.catalog_index_by_id.get(&pending.id).copied();
-        let result = write_pending(
+        let result = step_pending(
             worker,
             job.format,
             job.token.as_str(),
@@ -278,7 +309,17 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
             &mut pending,
         );
         match result {
-            Ok(total) => {
+            Ok(StepOutcome::Progress { processed }) => {
+                let payload = progress_event(
+                    pending.file_index,
+                    &pending.name,
+                    processed,
+                    pending.size,
+                );
+                job.pending = Some(pending);
+                return event(OP_NEXT, payload);
+            }
+            Ok(StepOutcome::Done(total)) => {
                 let index = pending.file_index;
                 let name = pending.name.clone();
                 job.ready_photo = Some(PhotoOutcome {
@@ -318,52 +359,70 @@ pub(crate) fn handle_next(worker: &Worker, req: &Request) -> Response {
         }
     }
 
+    // ===== venc-single：逐项有界写入共享容器 =====
+    if job.format == Format::VencSingle {
+        if job.single_item.is_none() {
+            if job.index >= job.ids.len() {
+                return finish_single(job);
+            }
+            match start_single_item(worker, job) {
+                StartResult::Started => {}
+                StartResult::ItemFailed(outcome) => {
+                    return event(OP_NEXT, photo_event(&outcome));
+                }
+                StartResult::Finished(resp) => return *resp,
+                StartResult::Venc(err) => return venc_error(OP_NEXT, err),
+                StartResult::Fatal(message) => {
+                    job.fatal = Some(message.clone());
+                    return error(OP_NEXT, &message);
+                }
+            }
+        }
+        return match step_single_item(worker, job) {
+            SingleStep::Progress { processed } => {
+                let Some(item) = job.single_item.as_ref() else {
+                    job.fatal = Some("单文件导出状态非法".to_string());
+                    return error(OP_NEXT, "单文件导出状态非法");
+                };
+                event(
+                    OP_NEXT,
+                    progress_event(item.file_index, &item.name, processed, item.meta.size),
+                )
+            }
+            SingleStep::ItemOk { index, name } => event(
+                OP_NEXT,
+                photo_event(&PhotoOutcome {
+                    index,
+                    name,
+                    status: "ok",
+                    reason: None,
+                }),
+            ),
+            SingleStep::ItemFailed { index, name, reason } => event(
+                OP_NEXT,
+                photo_event(&PhotoOutcome {
+                    index,
+                    name,
+                    status: "failed",
+                    reason: Some(reason),
+                }),
+            ),
+            SingleStep::Venc(err) => venc_error(OP_NEXT, err),
+            SingleStep::Fatal(message) => {
+                job.fatal = Some(message.clone());
+                error(OP_NEXT, &message)
+            }
+        };
+    }
+
     // ===== 全部照片处理完成 =====
     if job.index >= job.ids.len() {
-        if job.format == Format::VencSingle {
-            return finish_single(job);
-        }
         job.finished = true;
         return event(OP_NEXT, simple("done"));
     }
 
     let index = job.index;
     job.index += 1;
-
-    // ===== venc-single：逐张校验后写入共享容器 =====
-    if job.format == Format::VencSingle {
-        match write_single_photo(worker, job, index) {
-            Ok(name) => {
-                return event(
-                    OP_NEXT,
-                    photo_event(&PhotoOutcome {
-                        index: index as u32,
-                        name,
-                        status: "ok",
-                        reason: None,
-                    }),
-                );
-            }
-            Err(SingleFailure::Photo(reason, name)) => {
-                return event(
-                    OP_NEXT,
-                    photo_event(&PhotoOutcome {
-                        index: index as u32,
-                        name,
-                        status: "failed",
-                        reason: Some(reason),
-                    }),
-                );
-            }
-            Err(SingleFailure::TooLarge) => {
-                return error_code(OP_NEXT, "E_EXPORT_TOO_LARGE", "容器体积超过单文件上限");
-            }
-            Err(SingleFailure::Fatal(message)) => {
-                job.fatal = Some(message.clone());
-                return error(OP_NEXT, &message);
-            }
-        }
-    }
 
     // ===== 多文件/原图：准备清单并通知宿主创建目标 =====
     let id = job.ids[index];
@@ -386,6 +445,7 @@ pub(crate) fn handle_cancel(req: &Request) -> Response {
     if let Some(job) = jobs.get_mut(&req.job_id) {
         job.cancelled = true;
         job.pending = None;
+        job.single_item = None;
         job.single_target = None;
         job.container = None;
     }

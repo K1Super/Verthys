@@ -17,21 +17,26 @@
 import { ref, onScopeDispose, type ShallowRef } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  checkDiskSpace,
   photoImportCancel,
   photoImportStart,
   userFileStat,
   type PhotoImportProgress,
 } from "../../lib/verthys";
-import { persistVerthysDetailed, setModuleCache } from "../../lib/util/keyManager";
+import {
+  persistVerthysDetailed, setModuleCache, appendTypeIds, TYPE_PHOTO_META,
+} from "../../lib/util/keyManager";
 import { pushShallowItems, replaceShallowArray } from "../../utils/codec/shallow-array";
 import { yieldToMain } from "../../utils/ipc/promise_utils";
 import type { PhotoEntry } from "./types";
 import {
   formatSize, generateThumbnail, guessMime, importedToPhotoEntries,
-  nextMemoryPhotoId, openBrowserFileDialog, sortByMetaId, toArrayBuffer, toPhotoCacheEntries,
+  isVideoLikeFileName, nextMemoryPhotoId, openBrowserFileDialog, sortByMetaId,
+  toArrayBuffer, toPhotoCacheEntries,
 } from "./utils";
 import { useSingleTimer } from "./utils/timer";
 import { MAX_PHOTO_BYTES } from "../../constants/crypto_const";
+import { VIDEO_MAX_BYTES } from "../../constants/photo_budget.generated";
 import { detectAnimatedImage, isAnimatedImageCandidate } from "../../utils/ui/animated-image";
 
 /**
@@ -59,6 +64,19 @@ const ACQUIRE_TIMEOUT_MS = 30_000;
  * 顺序由结果数组保序，失败仍按未知大小继续。
  */
 const STAT_PREFLIGHT_CONCURRENCY = 16;
+
+/** 导入失败原因码 → 面向用户的简短说明（完整技术原因写主日志）。 */
+const IMPORT_FAILURE_TEXT: Record<string, string> = {
+  "read-failed": "读取失败",
+  "file-too-large": "文件超过大小上限",
+  "encrypt-failed": "加密失败",
+  "chunk-upload-failed": "写入失败",
+  "server-rejected": "记录被拒绝",
+  "storage-full": "磁盘空间不足",
+  "unsupported-codec": "编码或容器不受支持",
+  "probe-failed": "视频解码探测失败",
+  unknown: "未知错误",
+};
 
 /** usePhotoImport 依赖注入接口 */
 export interface UsePhotoImportDeps {
@@ -180,9 +198,15 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
       let browserFiles: File[] = []; // 浏览器模式保留 File 引用（用于 blobUrl）
 
       if (isTauri) {
+        const imageExtensions = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "apng"];
+        const videoExtensions = ["mp4", "mov", "m4v"];
         const selected = await open({
           multiple: true,
-          filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "apng"] }],
+          filters: [
+            { name: "图片与视频", extensions: [...imageExtensions, ...videoExtensions] },
+            { name: "图片", extensions: imageExtensions },
+            { name: "视频", extensions: videoExtensions },
+          ],
         });
         if (disposed) return;
         if (!selected || (Array.isArray(selected) && selected.length === 0)) return;
@@ -215,21 +239,48 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
             () => statWorker(),
           ),
         );
-        // 空文件不可作为照片导入（无内容块，导入后也无法导出）：读取前剔除
+        // 空文件不可导入（无内容块，导入后也无法导出）：读取前剔除。
+        // 上限按媒体类型分流：照片 100MiB、视频 16GiB；容器准入仍由 worker 决定。
+        const limitOf = (path: string): number =>
+          isVideoLikeFileName(path) ? VIDEO_MAX_BYTES : MAX_PHOTO_BYTES;
         const emptyCount = checked.filter((f) => f.size === 0).length;
-        const tooLargeCount = checked.filter(
-          (f) => f.size !== undefined && f.size > MAX_PHOTO_BYTES,
-        ).length;
-        const accepted = checked.filter(
-          (f) => f.size === undefined || (f.size > 0 && f.size <= MAX_PHOTO_BYTES),
+        const overLimit = checked.filter(
+          (f) => f.size !== undefined && f.size > limitOf(f.path),
         );
-        if (tooLargeCount > 0) {
-          showError(`${tooLargeCount} 个文件超过单文件大小上限，已跳过`);
+        const tooLargeVideos = overLimit.filter((f) => isVideoLikeFileName(f.path)).length;
+        const tooLargePhotos = overLimit.length - tooLargeVideos;
+        const accepted = checked.filter(
+          (f) => f.size === undefined || (f.size > 0 && f.size <= limitOf(f.path)),
+        );
+        if (tooLargeVideos > 0) {
+          showError(`${tooLargeVideos} 个视频超过单视频大小上限，已跳过`);
+        }
+        if (tooLargePhotos > 0) {
+          showError(`${tooLargePhotos} 个文件超过单文件大小上限，已跳过`);
         }
         if (emptyCount > 0) {
           showError(`${emptyCount} 个文件为空，已跳过`);
         }
         if (accepted.length === 0) return;
+        /* 容器卷空间预检：可用空间 >= 选中文件总大小 × 1.02 + 512 MiB。
+         * 查询失败不阻断（worker 仍会在写入阶段失败并回滚）；不可用空间
+         * 未知项按 0 计，不放大估算。 */
+        const knownBytes = accepted.reduce((sum, item) => sum + (item.size ?? 0), 0);
+        if (knownBytes > 0) {
+          try {
+            const { free_bytes: freeBytes } = await checkDiskSpace();
+            const requiredBytes = Math.ceil(knownBytes * 1.02) + 512 * 1024 * 1024;
+            if (freeBytes < requiredBytes) {
+              showError(
+                `容器所在磁盘空间不足：需要至少 ${formatSize(requiredBytes)}，`
+                + `当前可用 ${formatSize(freeBytes)}，请清理磁盘空间后重试`,
+              );
+              return;
+            }
+          } catch (e) {
+            console.warn("[onImport] 磁盘空间预检失败，继续导入", e);
+          }
+        }
         acceptedPaths = accepted.map((c) => c.path);
       } else {
         // 浏览器模式：使用 File API
@@ -271,7 +322,7 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
               if (p.phase === "scanning") {
                 importCurrent.value = 0;
                 importTotal.value = 0;
-                importStatus.value = "正在读取并加密照片";
+                importStatus.value = "正在读取并加密项目";
               } else if (p.phase === "importing") {
                 /* 当前正在处理第 done+1 张，最多到总数；计数由专属排版承载，
                  * importStatus 只保留阶段语义，避免重复拼接。 */
@@ -307,13 +358,20 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
           if (result.error === "ABORTED") {
             // 取消路径：静默收尾，不弹错误（组件卸载场景无 UI）；
             // 状态文案如实补记已导入数量（已提交批次已落库）
-            importStatus.value = `导入已取消（已导入 ${result.imported.length} 张）`;
+            importStatus.value = `导入已取消（已导入 ${result.imported.length} 个项目）`;
           } else if (!result.ok) {
             if (result.error) {
               showError(`导入失败: ${result.error}`);
             } else {
               // 部分失败且无会话级错误：按失败计数提示（成功项已入账，可重试失败部分）
-              showError(`导入 ${result.imported.length} 张，失败 ${result.failedRecords.length} 张，请重试`);
+              const firstReason = result.failedRecords[0]?.reason;
+              const reasonText = firstReason
+                ? (IMPORT_FAILURE_TEXT[firstReason] ?? IMPORT_FAILURE_TEXT.unknown)
+                : "";
+              showError(
+                `导入 ${result.imported.length} 个项目，失败 ${result.failedRecords.length} 个`
+                + `${reasonText ? `（${reasonText}）` : ""}，请重试`,
+              );
             }
           }
 
@@ -331,9 +389,9 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
               persistOutcome = { kind: "not_persisted", reason: String(e) };
             }
             if (persistOutcome.kind === "not_persisted") {
-              showError(`${result.imported.length} 张照片已导入内存但持久化失败，请勿关闭应用，尝试重新导入或联系支持。`);
+              showError(`${result.imported.length} 个项目已导入内存但持久化失败，请勿关闭应用，尝试重新导入或联系支持。`);
             } else if (persistOutcome.kind === "partial_persisted") {
-              const warnMsg = `照片已导入（校验警告）：${persistOutcome.reason}；如重启后异常请重新导入`;
+              const warnMsg = `项目已导入（校验警告）：${persistOutcome.reason}；如重启后异常请重新导入`;
               (showToast ?? showError)(warnMsg);
             }
           }
@@ -345,6 +403,15 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
             pushShallowItems(photos, newEntries);
             // 列表约定按记录 ID 升序：ID 删除后会被复用，增量项可能落在中间
             replaceShallowArray(photos, sortByMetaId(photos.value));
+            /* 新记录必须并入权威类型 ID 缓存：否则模块锁定清空列表缓存后，
+             * 重新进入拾光会按旧 ID 集合装载，本次导入的条目整体缺失。
+             * 用并入而非清空，避免打断可能仍在途的类型枚举。 */
+            const importedMetaIds = result.imported
+              .map((item) => item.metaId)
+              .filter((id): id is number => typeof id === "number" && id > 0);
+            if (importedMetaIds.length > 0) {
+              appendTypeIds(TYPE_PHOTO_META, importedMetaIds);
+            }
           }
 
           /* 去重跳过必须显式反馈：仅改写状态文案时用户会认为导入静默失效，
@@ -352,11 +419,11 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
           if (result.skipped > 0 && !result.error && !result.cancelled) {
             const importedCount = result.imported.length;
             importStatus.value =
-              `完成：导入 ${importedCount} 张，重复跳过 ${result.skipped} 张`;
+              `完成：导入 ${importedCount} 个项目，重复跳过 ${result.skipped} 个项目`;
             (showToast ?? showError)(
               importedCount > 0
-                ? `导入完成：新增 ${importedCount} 张，${result.skipped} 张已在相册中（重复跳过）`
-                : `未导入新照片：所选 ${result.skipped} 张均已在相册中（重复跳过）`,
+                ? `导入完成：新增 ${importedCount} 个项目，${result.skipped} 个项目已在相册中（重复跳过）`
+                : `未导入新项目：所选 ${result.skipped} 个项目均已在相册中（重复跳过）`,
             );
           }
 
