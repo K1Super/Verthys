@@ -59,7 +59,7 @@ pub(crate) use password::{
     load_existing_container_password, load_or_create_container_password,
     KEY_MATERIAL_MISSING_CODE, KEY_MATERIAL_MISSING_MESSAGE,
 };
-pub(crate) use ledger::{load_or_rebuild_ledger, reconcile_and_save};
+pub(crate) use ledger::{load_or_rebuild_ledger, rebuild_chunk_ledger, reconcile_and_save};
 pub(crate) use records::delete_batch_timeout;
 // ===== 借用式请求构造 =====
 

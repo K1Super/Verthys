@@ -187,7 +187,14 @@ pub(super) fn apply_settlement(
 /// 台账落盘失败向上传播为 Err：调用方必须放弃本次回收（保守不删）。
 pub fn settle_chunk_owners(verthys_path: &str) -> Result<SettlementOutcome, String> {
     let snapshot = load(verthys_path)?;
-    let mut ledger = crate::repository::verthys_chunks::load_chunk_ledger(verthys_path)?;
+    /* 旧版本台账（结构版本落后）不能在这里被结算逻辑“洗白”：直接落盘
+     * 会把旧归属判定固化成当前版本，绕开后续的重建。交给调用方按
+     * load_or_rebuild_ledger 重建后再回收。 */
+    let load = crate::repository::verthys_chunks::load_chunk_ledger_state(verthys_path)?;
+    if load.state != crate::repository::verthys_chunks::ChunkLedgerState::Ready {
+        return Ok(SettlementOutcome::default());
+    }
+    let mut ledger = load.ledger;
     let outcome = apply_settlement(&snapshot, &mut ledger);
     if outcome.changed() {
         crate::repository::verthys_chunks::save_chunk_ledger(verthys_path, &ledger)?;

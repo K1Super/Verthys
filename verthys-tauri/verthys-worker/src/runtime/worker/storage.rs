@@ -24,9 +24,23 @@ impl Worker {
     }
 
     /// 存储压实：同密钥重建容器并原子替换。耗时随活数据量增长。
+    ///
+    /// 优先使用带进度的可选符号：进度行会让宿主重置空闲超时，超大容器
+    /// 不会在复制中途被固定超时强杀；旧核心缺少符号时退回无进度入口。
     pub(crate) fn call_compact(&self) -> Result<(), u32> {
         unsafe {
             let lib = &self._lib;
+            if let Ok(func) = lib.get::<VerthysCompactExFn>(b"Verthys_CompactEx") {
+                let rc = ffi_call(|| {
+                    func(
+                        self.handle,
+                        Some(crate::runtime::progress_cb::vty_rotate_progress_cb),
+                        std::ptr::null_mut(),
+                    )
+                })
+                .unwrap_or(0xFFFFFFFF);
+                return if rc == VERTHYS_OK { Ok(()) } else { Err(rc) };
+            }
             let func: Symbol<VerthysCompactFn> =
                 match lib.get(b"Verthys_Compact") {
                     Ok(f) => f,

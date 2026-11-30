@@ -721,14 +721,57 @@ fn worker_native_read_e2e() -> Result<(), String>
         println!("[native-read-e2e] cancel status=cancelled");
 
         /* 瘦身布局原生读取：slim_meta 双标签与 photo_meta_get 必须可用；
-         * 预览可因块内容无效失败，但不得再返回布局不支持。 */
+         * 预览可因块内容无效失败，但不得再返回布局不支持。
+         *
+         * 同时构造真实的 chunkSetId 块集：删除级联必须展开块集内部块，
+         * 否则台账重建会把它们误判为孤儿，随后 GC 删除存活照片数据。 */
+        const TYPE_PHOTO_CHUNK_SET: u32 = 7;
+        let slim_chunk_a = native_add_record(
+            &session,
+            TYPE_PHOTO_CHUNK,
+            "chunk_slim_e2e_1",
+            &STANDARD.encode(b"slim-chunk-1"),
+        )
+        .expect("写入瘦身块 1 失败");
+        let slim_chunk_b = native_add_record(
+            &session,
+            TYPE_PHOTO_CHUNK,
+            "chunk_slim_e2e_2",
+            &STANDARD.encode(b"slim-chunk-2"),
+        )
+        .expect("写入瘦身块 2 失败");
+        let chunk_set_plain = serde_json::json!({
+            "ids": [slim_chunk_a, slim_chunk_b],
+            "hashes": [],
+        });
+        let sealed_set = native_send_ok(
+            &session,
+            serde_json::json!({
+                "op": "module_seal",
+                "module": "photo",
+                "kind": "chunkset",
+                "data": STANDARD.encode(serde_json::to_vec(&chunk_set_plain).unwrap()),
+            }),
+        )
+        .expect("封装瘦身块集失败");
+        let chunk_set_id = native_add_record(
+            &session,
+            TYPE_PHOTO_CHUNK_SET,
+            "chunkset_slim_e2e",
+            sealed_set
+                .get("data")
+                .and_then(|v| v.as_str())
+                .expect("块集封装缺少 data"),
+        )
+        .expect("写入瘦身块集失败");
         let slim_meta = serde_json::json!({
             "name": "slim.jpg",
             "mime": "image/jpeg",
             "size": 4096,
             "fileHash": "00".repeat(32),
             "entryKey": "e".repeat(64),
-            "chunkIds": [1],
+            "chunkSetId": chunk_set_id,
+            "chunkCount": 2,
             "wrappedFileKey": "AAAA",
             "fmt": 2,
         });
@@ -769,6 +812,34 @@ fn worker_native_read_e2e() -> Result<(), String>
         if slim_item.get("slim").and_then(|v| v.as_bool()) != Some(true) {
             panic!("photo_meta_get 未标记瘦身布局");
         }
+        let children = native_send(
+            &session,
+            serde_json::json!({"op": "photo_meta_children", "ids": [slim_id]}),
+        )
+        .expect("瘦身布局 photo_meta_children 请求失败");
+        if children.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            panic!(
+                "瘦身布局 photo_meta_children 失败: {:?}",
+                children.get("error")
+            );
+        }
+        let child_ids: Vec<u64> = children
+            .get("photo_children")
+            .and_then(|v| v.as_array())
+            .and_then(|v| v.first())
+            .and_then(|g| g.get("child_ids"))
+            .and_then(|v| v.as_array())
+            .map(|v| v.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default();
+        for expected in [chunk_set_id, slim_chunk_a, slim_chunk_b] {
+            if !child_ids.contains(&expected) {
+                panic!(
+                    "瘦身布局派生记录未展开: 缺少 {}，实际 {:?}",
+                    expected, child_ids
+                );
+            }
+        }
+        println!("[native-read-e2e] slim layout children expanded");
         let slim = native_send(
             &session,
             serde_json::json!({

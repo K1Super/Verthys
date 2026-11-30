@@ -346,13 +346,21 @@ pub(crate) fn handle_meta_children(worker: &Worker, req: &Request) -> Response {
         if rtype != 0x01 {
             continue;
         }
-        let meta = match source::read_meta_from_bytes(worker, &data) {
+        let mut meta = match source::read_meta_from_bytes(worker, &data) {
             Ok(meta) => meta,
             Err(_) => {
                 failed.push(*meta_id);
                 continue;
             }
         };
+        /* 瘦身布局（fmt=2）的外置块由 chunkSetId 指向的块集记录承载。
+         * 只返回块集 ID 会把块集内部的块留成无主：台账重建会把它们
+         * 标记为 owner=0，随后 GC 误删仍被引用的照片数据。展开失败
+         * 按不可解密处理，交由台账兜底或 fail-closed。 */
+        if source::resolve_chunk_refs(worker, &mut meta).is_err() {
+            failed.push(*meta_id);
+            continue;
+        }
         let mut child_ids: Vec<u64> = Vec::new();
         child_ids.extend(meta.chunk_ids.iter().copied().filter(|id| *id != 0));
         if meta.thumb_id != 0 {

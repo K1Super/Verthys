@@ -301,6 +301,14 @@ if (r != VERTHYS_OK) {
 - 线程安全：MT-Unsafe（内部持会话互斥量）。
 - 兼容：旧核心缺少该符号时，调用方按“整理不可用”降级；`VERTHYS_API_VERSION` 不变。
 
+### Verthys_CompactEx（可选符号，不提升 API 版本）
+`VERTHYS_API VerthysResult VERTHYS_CALL Verthys_CompactEx(VerthysHandle handle, VerthysRotateProgress progress, void *user);`
+- 语义：与 `Verthys_Compact` 相同，额外在复制记录/文件/分片期间同步回调进度。
+- 回调：`VerthysRotateInfo` 的 `stage` 依次为 BEGUN/COPIED/COMMITTED；回调返回非 0 取消本次压实，
+  源库保持可打开、临时库被清理，最终返回 `VERTHYS_ERR_POLICY`。
+- 用途：宿主据此实现进度感知等待（每条进度重置空闲超时），避免超大容器在复制中途被固定总超时强杀。
+- 兼容：旧核心缺少该符号时退回 `Verthys_Compact`；`VERTHYS_API_VERSION` 不变。
+
 ### Verthys_VerifyIntegrity
 `VERTHYS_API VerthysResult VERTHYS_CALL Verthys_VerifyIntegrity(VerthysHandle handle, uint64_t *out_failed_lids, uint64_t max_failed, uint64_t *out_failed_count);`
 - 语义：遍历全部数据块做 AEAD 标签校验 + Merkle 树哈希校验；输出损坏记录 ID 列表（`out_failed_lids`，

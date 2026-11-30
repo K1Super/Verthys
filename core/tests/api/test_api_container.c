@@ -529,6 +529,35 @@ TEST(api_delete_reclaims_space)
 #define COMPACT_API_REC_BYTES (64u * 1024u)
 #define COMPACT_API_RECORDS 20u
 
+typedef struct {
+    uint32_t calls;
+    uint32_t saw_copied;
+    uint32_t saw_committed;
+    uint64_t max_records;
+} CompactProgressProbe;
+
+static int compact_progress_probe(void *user, const VerthysRotateInfo *info)
+{
+    CompactProgressProbe *p = (CompactProgressProbe *)user;
+
+    if (p == NULL || info == NULL) return 0;
+    p->calls++;
+    if (info->stage == VERTHYS_V4_ROTATE_STAGE_COPIED) p->saw_copied = 1u;
+    if (info->stage == VERTHYS_V4_ROTATE_STAGE_COMMITTED) p->saw_committed = 1u;
+    if (info->records > p->max_records) p->max_records = info->records;
+    return 0;
+}
+
+/* 取消探针：复制开始后返回非 0，压实必须放弃临时库并保持源库可用。 */
+static int compact_cancel_probe(void *user, const VerthysRotateInfo *info)
+{
+    uint32_t *seen = (uint32_t *)user;
+
+    if (seen == NULL || info == NULL) return 0;
+    (*seen)++;
+    return *seen >= 3u ? 1 : 0;
+}
+
 /* 压实：中间删除留下的空洞必须被物理回收，且记录 ID/内容保持不变。 */
 TEST(api_compact_preserves_ids_and_shrinks)
 {
@@ -573,7 +602,15 @@ TEST(api_compact_preserves_ids_and_shrinks)
     deleted_size = api_reclaim_file_size(COMPACT_API_PATH);
     CHECK(deleted_size > 0u);
 
-    CHECK_EQ(Verthys_Compact(h), VERTHYS_OK);
+    {
+        CompactProgressProbe probe;
+        memset(&probe, 0, sizeof(probe));
+        CHECK_EQ(Verthys_CompactEx(h, compact_progress_probe, &probe), VERTHYS_OK);
+        CHECK(probe.calls > 0u);
+        CHECK(probe.saw_copied == 1u);
+        CHECK(probe.saw_committed == 1u);
+        CHECK(probe.max_records == COMPACT_API_RECORDS / 2u);
+    }
     compacted_size = api_reclaim_file_size(COMPACT_API_PATH);
     CHECK(compacted_size > 0u);
     CHECK(compacted_size + (COMPACT_API_RECORDS / 2u) * COMPACT_API_REC_BYTES / 2u <
@@ -595,6 +632,19 @@ TEST(api_compact_preserves_ids_and_shrinks)
         CHECK(memcmp(rec.name, names[i], rec.name_len) == 0);
         CHECK(rec.data_len == COMPACT_API_REC_BYTES);
         CHECK(memcmp(rec.data, payload, COMPACT_API_REC_BYTES) == 0);
+    }
+    /* 取消必须放弃临时库且源库保持可读：回调返回非 0 后按 POLICY 返回。 */
+    {
+        uint32_t cancel_calls = 0;
+        CHECK_EQ(Verthys_CompactEx(h, compact_cancel_probe, &cancel_calls),
+                 VERTHYS_ERR_POLICY);
+        CHECK(cancel_calls >= 3u);
+        CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+        CHECK(live_count == COMPACT_API_RECORDS / 2u);
+        memset(&rec, 0, sizeof(rec));
+        CHECK_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u], &rec),
+                 VERTHYS_OK);
+        CHECK(rec.data_len == COMPACT_API_REC_BYTES);
     }
     CHECK_EQ(Verthys_ClearRecordCache(h), VERTHYS_OK);
 

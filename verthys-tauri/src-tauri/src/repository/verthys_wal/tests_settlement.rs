@@ -167,3 +167,34 @@ fn test_import_session_refuses_when_settlement_persist_fails() {
         "会话创建失败时 WAL 必须保持原样（含归属声明）"
     );
 }
+
+#[test]
+fn test_settlement_does_not_launder_stale_ledger() {
+    /* 旧结构版本台账不能经结算路径被重写为当前版本：否则旧归属
+     * （例如未展开瘦身块集留下的 owner=0）会被固化，后续重建失效。 */
+    let dir = tempdir().unwrap();
+    let verthys_path = make_verthys_path(dir.path());
+    container_layout::ensure_sidecar_dir(&verthys_path).unwrap();
+    let ledger_path = container_layout::chunk_ledger_file_for(&verthys_path);
+    std::fs::write(&ledger_path, r#"{"entries":[[7,0]]}"#).unwrap();
+
+    write_wal_text(
+        &verthys_path,
+        concat!(
+            "{\"kind\":\"begin\",\"import_id\":\"imp-stale\",\"ts\":1}\n",
+            "{\"kind\":\"committed\",\"import_id\":\"imp-stale\",\"batch_id\":1,",
+            "\"hash\":\"h\",\"verthys_id\":66,\"name\":\"s.jpg\",\"chunk_ids\":[7]}\n"
+        ),
+    );
+
+    let outcome = settle_chunk_owners(&verthys_path).unwrap();
+    assert!(!outcome.changed(), "旧台账不允许被结算改写");
+
+    let load = crate::repository::verthys_chunks::load_chunk_ledger_state(&verthys_path)
+        .unwrap();
+    assert_eq!(
+        load.state,
+        crate::repository::verthys_chunks::ChunkLedgerState::Stale
+    );
+    assert_eq!(load.ledger.owner_of(7), Some(0), "旧归属必须原样保留待重建");
+}

@@ -8,14 +8,17 @@
 
 use super::*;
 use crate::constants::import_writer as wconst;
+use crate::constants::record_types::TYPE_FILEVERTHYS_META;
 use crate::controller::types::{EnumerateBatch, VerthysResponse};
 use crate::controller::vault::verthys_batch_controller::collect_live_record_ids;
+use crate::repository::verthys_chunks::ChunkLedger;
 use crate::state::AppState;
 use std::collections::HashSet;
 use tauri::State;
 use zeroize::Zeroizing;
 
 const OP_PHOTO_META_CHILDREN: &str = "photo_meta_children";
+const TYPE_PHOTO_META: u32 = 0x01;
 /// 单批派生记录查询照片数：限制单行响应中块 ID 总量，避免超长 meta 撑爆协议行
 const PHOTO_CHILD_BATCH: usize = 8;
 
@@ -430,6 +433,45 @@ pub async fn verthys_delete_record(
     Ok(resp)
 }
 
+/// 判定一个非照片输入是否缺少块归属证明。
+///
+/// 派生记录（块/缩略图/块集/预览）被调用方显式列出时本身就是删除目标，
+/// 调用方不应把它当作 owner 再要求展开；只有文件 meta 需要证明其外置块
+/// 要么随本次一起删除，要么仍在台账中归属于该 meta。无法读取或解析时
+/// 按不可证明处理，保持 fail-closed。
+fn file_chunk_refs_proven(
+    chunks: &[u64],
+    ledger: &ChunkLedger,
+    owner: u64,
+    input_set: &HashSet<u64>,
+) -> bool {
+    chunks
+        .iter()
+        .all(|chunk| input_set.contains(chunk) || ledger.owner_of(*chunk) == Some(owner))
+}
+
+fn owner_proof_missing(
+    state: &AppState,
+    ledger: &ChunkLedger,
+    id: u64,
+    input_set: &HashSet<u64>,
+) -> bool {
+    match super::ledger::get_record_via_state(state, id) {
+        Ok((rtype, data)) if rtype == TYPE_FILEVERTHYS_META => {
+            match super::ledger::file_meta_chunk_ids(&data) {
+                Ok(chunks) => !file_chunk_refs_proven(&chunks, ledger, id, input_set),
+                Err(_) => true,
+            }
+        }
+        Ok((TYPE_PHOTO_META, _)) => {
+            let owners: HashSet<u64> = std::iter::once(id).collect();
+            ledger.chunk_ids_for_owners(&owners).is_empty()
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
 /// 批量删除记录，一次性传递 ID 列表，worker 在单次事务内完成删除。
 ///
 /// 级联展开：输入通常是索引记录 ID（照片/文件 meta）。删除面由三路取并集：
@@ -545,8 +587,11 @@ pub async fn verthys_delete_records(
             unproven.push(id);
         }
     }
-    /* 台账含冻结条目说明容器内存在不可解密 meta：非照片输入（文件 meta）
-     * 同样必须有台账归属证明，否则只删 meta 会把块永久留在冻结区。 */
+    /* 台账含冻结条目说明容器内存在不可解密 meta：文件 meta 同样必须有
+     * 台账归属证明，否则只删 meta 会把块永久留在冻结区。派生记录被显式
+     * 列出时本身就是删除目标（前端删除文件会随 meta 一并传入块 ID），
+     * 不能再把它当作 owner 要求展开，否则冻结状态下所有文件删除都会
+     * 被永久拒绝。 */
     if ledger.has_unverifiable() {
         let expanded: HashSet<u64> =
             photo_groups.iter().map(|group| group.meta_id).collect();
@@ -554,8 +599,10 @@ pub async fn verthys_delete_records(
             if !live.contains(&id) || expanded.contains(&id) {
                 continue;
             }
-            let owners: HashSet<u64> = std::iter::once(id).collect();
-            if ledger.chunk_ids_for_owners(&owners).is_empty() {
+            if ledger.owner_of(id).is_some() {
+                continue;
+            }
+            if owner_proof_missing(&state, &ledger, id, &input_set) {
                 unproven.push(id);
             }
         }
@@ -649,4 +696,28 @@ pub async fn verthys_has_record_by_type(
     let resp: VerthysResponse =
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::verthys_chunks::UNVERIFIABLE_OWNER;
+
+    #[test]
+    fn explicit_chunk_inputs_prove_file_delete_under_frozen_ledger() {
+        /* 前端删除文件会把 chunkIds 与 metaId 一并传入。冻结台账下，
+         * 显式列出的块本身就是要删除的目标，不得再被当作无归属 owner
+         * 拒绝整批删除（否则解锁后仍永远删不掉）。 */
+        let mut ledger = ChunkLedger::default();
+        ledger.set_owner(501, UNVERIFIABLE_OWNER);
+
+        let with_chunks: HashSet<u64> = [900u64, 501].into_iter().collect();
+        assert!(file_chunk_refs_proven(&[501], &ledger, 900, &with_chunks));
+
+        let only_meta: HashSet<u64> = [900u64].into_iter().collect();
+        assert!(!file_chunk_refs_proven(&[501], &ledger, 900, &only_meta));
+
+        ledger.set_owner(501, 900);
+        assert!(file_chunk_refs_proven(&[501], &ledger, 900, &only_meta));
+    }
 }

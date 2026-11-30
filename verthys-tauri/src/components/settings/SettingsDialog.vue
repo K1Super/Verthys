@@ -181,7 +181,8 @@ async function refreshStorage(): Promise<void> {
 async function compactStorage(): Promise<void> {
   if (!canCompact.value) return;
   compacting.value = true;
-  showStatus("正在整理存储空间…", 600000);
+  /* 压实耗时随活数据量增长；进行中提示常驻，结束或失败时被下一条状态覆盖。 */
+  showStatus("正在整理存储空间…", 24 * 60 * 60 * 1000);
   try {
     await verthysCompactStorage();
     await refreshStorage();

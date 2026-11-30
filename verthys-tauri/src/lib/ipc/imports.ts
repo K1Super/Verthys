@@ -226,8 +226,9 @@ export async function verthysStorageStats(): Promise<StorageStats> {
 /**
  * 存储压实：把活数据复制到紧凑新库并原子替换。
  *
- * 记录 ID 与内容保持不变；耗时随活数据量增长（由后端 600s 上限兜底）。
- * 失败时源库保持可打开，调用方直接提示错误即可，无需回滚前端状态。
+ * 记录 ID 与内容保持不变；耗时随活数据量增长，后端按进度重置空闲超时，
+ * 不会因固定总超时中途强杀会话。失败时源库保持可打开，调用方直接提示
+ * 错误即可，无需回滚前端状态。
  */
 export async function verthysCompactStorage(): Promise<void> {
   const r = await ipc<VerthysResponse>("verthys_compact_storage");

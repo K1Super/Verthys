@@ -237,6 +237,14 @@ pub(crate) type VerthysGetStorageStatsFn =
 /// 存储压实（可选符号；旧核心缺失时调用方按不可用降级）
 pub(crate) type VerthysCompactFn = unsafe extern "C" fn(VerthysHandle) -> u32;
 
+/// 存储压实（带进度，可选符号）。签名与轮换 Run 一致：
+/// 回调在压实内同步调用，返回非 0 取消并清理临时库。
+pub(crate) type VerthysCompactExFn = unsafe extern "C" fn(
+    VerthysHandle,
+    Option<VerthysRotateProgressC>,
+    *mut c_void,
+) -> u32;
+
 /* 容器创建/恢复与 PCR 策略（与 verthys.h 对应入口对齐） */
 pub(crate) type VerthysV4CreateFn = unsafe extern "C" fn(
     VerthysHandle,

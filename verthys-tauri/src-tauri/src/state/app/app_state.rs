@@ -319,6 +319,22 @@ impl AppState {
         session.send_json_with_rotate_progress(json, progress_cb)
     }
 
+    /// 发送存储压实请求并流式接收进度。
+    ///
+    /// 进度行会重置空闲超时：压实大容器期间不再受固定总超时限制，
+    /// 仅当连续 600s 无任何进度时才判定 worker 挂起。
+    pub fn send_with_compact_progress(
+        &self,
+        json: &str,
+        progress_cb: &dyn Fn(&crate::worker::RotateProgress),
+    ) -> Result<String, String> {
+        let session = {
+            let guard = self.read_session();
+            guard.as_ref().ok_or("worker not initialized")?.clone()
+        };
+        session.send_json_with_compact_progress(json, progress_cb)
+    }
+
     /// 设置 worker 会话（写操作，使用 write_session 独占锁）
     ///
     /// 传 None 销毁现有会话（Drop 自动 kill 子进程）。

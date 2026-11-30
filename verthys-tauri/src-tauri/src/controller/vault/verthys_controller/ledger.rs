@@ -122,10 +122,13 @@ fn list_ids_by_type(app: &tauri::AppHandle, rtype: u32) -> Result<Vec<u64>, Stri
     Ok(out)
 }
 
-/// 读取单条记录（rtype + base64 data），不解密内容层
-fn get_record(app: &tauri::AppHandle, id: u64) -> Result<(u32, String), String> {
+/// 读取单条记录（rtype + base64 data），不解密内容层。
+///
+/// 删除 fail-closed 判定也复用：只有确认输入是文件/照片 meta 时才要求
+/// 台账提供块归属证明；派生记录被显式列出时本身就是删除目标。
+pub(crate) fn get_record_via_state(state: &AppState, id: u64) -> Result<(u32, String), String> {
     let req = serde_json::json!({ "op": OP_GET_RECORD, "id": id });
-    let raw = send_json(app, &req)?;
+    let raw = state.send(&req.to_string())?;
     let resp: GetRecordReply =
         serde_json::from_str(&raw).map_err(|e| format!("读取记录响应解析失败: {}", e))?;
     if !resp.ok {
@@ -136,6 +139,10 @@ fn get_record(app: &tauri::AppHandle, id: u64) -> Result<(u32, String), String> 
     let rtype = resp.rtype.unwrap_or(0);
     let data = resp.data.unwrap_or_default();
     Ok((rtype, data))
+}
+
+fn get_record(app: &tauri::AppHandle, id: u64) -> Result<(u32, String), String> {
+    get_record_via_state(&app.state::<AppState>(), id)
 }
 
 /// 从文件 meta 明文 JSON 提取外置块引用（兼容 camelCase / snake_case）

@@ -1439,6 +1439,17 @@ VERTHYS_API VerthysResult VERTHYS_CALL Verthys_GetStorageStats(
  */
 VERTHYS_API VerthysResult VERTHYS_CALL Verthys_Compact(VerthysHandle handle);
 
+/*
+ * 存储压实（带进度）：语义与 Verthys_Compact 一致，额外提供进度回调。
+ * progress 非空时在复制记录/文件/分片期间同步调用（持有句柄内部锁，
+ * 禁止重入 Verthys API）；回调返回非 0 取消本次压实，源库保持可打开，
+ * 临时库被清理。可选符号：旧核心缺少时调用方降级到 Verthys_Compact。
+ */
+VERTHYS_API VerthysResult VERTHYS_CALL Verthys_CompactEx(
+    VerthysHandle handle,
+    VerthysRotateProgress progress,
+    void *user);
+
 /* ================================================================== *
  * 回退锚点维护接口（API 版本 0x0016，批量释放 0x0019）
  *

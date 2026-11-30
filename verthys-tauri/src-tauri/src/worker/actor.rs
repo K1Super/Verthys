@@ -148,6 +148,27 @@ pub(crate) async fn actor_loop(
                 .await;
                 let _ = reply.send(result);
             }
+            ActorRequest::SendStreamingCompact {
+                json,
+                reply,
+                progress_tx,
+            } => {
+                let result = handle_streaming_progress_send::<RotateProgress>(
+                    &mut stdin,
+                    &mut stdout_reader,
+                    &json,
+                    &progress_tx,
+                    "压实",
+                    ROTATE_PROGRESS_IDLE_TIMEOUT,
+                    pid,
+                    &mut child,
+                    &stderr_ring,
+                    &child_alive,
+                    &ipc,
+                )
+                .await;
+                let _ = reply.send(result);
+            }
             ActorRequest::WaitReady { timeout, reply } => {
                 let result = handle_wait_ready(
                     &mut stdout_reader,

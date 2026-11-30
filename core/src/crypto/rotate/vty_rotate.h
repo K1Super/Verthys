@@ -72,6 +72,11 @@ const VtyRotateStats *vty_rotate_stats(const VtyRotateJob *job);
  * 前置：old 已解锁，且所有已启用模块均已解锁（复制需要模块密钥）。 */
 int vty_vault_compact(VtyVault *old, VtyVault **out_new);
 
+/* 带进度与取消的压实：阶段沿用 VTY_ROTATE_STAGE_*，每复制一条记录/
+ * 一个分片同步回调；回调返回非 0 中止本次压实并清理临时库。 */
+int vty_vault_compact_ex(VtyVault *old, VtyVault **out_new,
+                         VtyRotateProgressFn cb, void *user);
+
 #ifdef __cplusplus
 }
 #endif

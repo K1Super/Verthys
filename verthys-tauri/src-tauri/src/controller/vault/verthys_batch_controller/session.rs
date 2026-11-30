@@ -101,6 +101,14 @@ pub async fn verthys_import_begin(
             Ok(n) => log::info!("[verthys_import_begin] 已释放失效去重键: {} 条", n),
             Err(e) => log::warn!("[verthys_import_begin] 去重键收敛失败（继续导入）: {}", e),
         }
+        /* 旧结构版本/日志-only 台账必须先重建再交给会话：会话结束会用
+         * save_chunk_ledger 写快照，直接加载旧台账会把旧归属判定固化为
+         * 当前版本，使后续孤儿回收失去重建机会。 */
+        crate::controller::vault::verthys_controller::load_or_rebuild_ledger(
+            &reconcile_app,
+            &session_vpath,
+        )
+        .map_err(|e| format!("块台账不可用且重建失败: {}", e))?;
         ImportSession::new(&session_vpath, &session_id)
     })
     .await

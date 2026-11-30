@@ -88,6 +88,27 @@ impl WorkerSession {
         json: &str,
         progress_cb: &dyn Fn(&RotateProgress),
     ) -> Result<String, String> {
+        self.send_streaming_progress(json, progress_cb, false)
+    }
+
+    /// 发送存储压实请求并流式接收进度（compact_storage 专用）。
+    ///
+    /// 与轮换共用进度感知等待：每条进度行重置空闲超时，压实大容器不会
+    /// 因固定总超时在中途被强杀。
+    pub fn send_json_with_compact_progress(
+        &self,
+        json: &str,
+        progress_cb: &dyn Fn(&RotateProgress),
+    ) -> Result<String, String> {
+        self.send_streaming_progress(json, progress_cb, true)
+    }
+
+    fn send_streaming_progress(
+        &self,
+        json: &str,
+        progress_cb: &dyn Fn(&RotateProgress),
+        compact: bool,
+    ) -> Result<String, String> {
         let json_owned = json.to_string();
         let request_tx = self
             .inner
@@ -98,13 +119,22 @@ impl WorkerSession {
         block_on_with_handle(&runtime_handle, async move {
             let (reply_tx, mut reply_rx) = oneshot::channel();
             let (progress_tx, mut progress_rx) = mpsc::channel::<RotateProgress>(64);
-
-            request_tx
-                .send(ActorRequest::SendStreamingRotate {
+            let request = if compact {
+                ActorRequest::SendStreamingCompact {
                     json: json_owned,
                     reply: reply_tx,
                     progress_tx,
-                })
+                }
+            } else {
+                ActorRequest::SendStreamingRotate {
+                    json: json_owned,
+                    reply: reply_tx,
+                    progress_tx,
+                }
+            };
+
+            request_tx
+                .send(request)
                 .await
                 .map_err(|_| "worker actor 已退出（通道发送失败）".to_string())?;
 

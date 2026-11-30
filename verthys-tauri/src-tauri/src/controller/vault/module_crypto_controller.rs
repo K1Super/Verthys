@@ -186,7 +186,50 @@ pub async fn verthys_module_key_unlock(
         "module_id": module_id,
         "password": password.as_str(),
     });
-    forward(&state, &req, KEY_OP_TIMEOUT)
+    let resp = forward(&state, &req, KEY_OP_TIMEOUT)?;
+
+    /* 解锁成功后解除台账冻结：冻结条目来自模块锁定期间的台账重建，
+     * 不解冻会让这些块永久退出孤儿回收。仅在确有冻结条目时扫描一次，
+     * 正常路径无额外开销；重建失败保持冻结（安全），下次解锁再试。 */
+    if resp.ok && resp.unlocked == Some(true) {
+        if let Some(vpath) = state.verthys_session_path() {
+            let app_for_heal = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                match crate::repository::verthys_chunks::load_chunk_ledger_state(&vpath) {
+                    Ok(load)
+                        if load.state
+                            == crate::repository::verthys_chunks::ChunkLedgerState::Ready
+                            && load.ledger.has_unverifiable() =>
+                    {
+                        match crate::controller::vault::verthys_controller::rebuild_chunk_ledger(
+                            &app_for_heal,
+                            &vpath,
+                        ) {
+                            Ok(stats) if stats.frozen_records == 0 => log::info!(
+                                "[module_key_unlock] 台账冻结已解除: owned={} orphan={}",
+                                stats.owned_records,
+                                stats.orphan_candidates
+                            ),
+                            Ok(stats) => log::info!(
+                                "[module_key_unlock] 台账部分解冻: 仍有 {} 条无法证明归属",
+                                stats.frozen_records
+                            ),
+                            Err(e) => log::warn!(
+                                "[module_key_unlock] 台账重建失败（保持冻结，安全）: {}",
+                                e
+                            ),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        log::warn!("[module_key_unlock] 台账读取失败，跳过解冻: {}", e)
+                    }
+                }
+            })
+            .await;
+        }
+    }
+    Ok(resp)
 }
 
 /// 清除模块会话密钥；module 为空表示全部模块。

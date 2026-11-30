@@ -242,6 +242,9 @@ pub async fn verthys_module_delete(
     module_id: u32,
     confirm: String,
 ) -> Result<VerthysResponse, String> {
+    /* 模块销毁与其后的台账对账都属于数据面 IO：计入在途计数，锁库或
+     * 退出前会等待其完成，避免 worker 在持久化中途被销毁。 */
+    let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_delete") {
         return Ok(VerthysResponse::err("v4_module_delete", &msg));
     }
@@ -281,7 +284,10 @@ pub async fn verthys_module_delete(
                         let mut ledger = load.ledger;
                         reconcile_and_save(&app_for_cleanup, &vpath, &mut ledger);
                     }
-                    Ok(_) => log::warn!("[v4_module_delete] 台账缺失，跳过模块销毁后的对账"),
+                    Ok(load) => log::warn!(
+                        "[v4_module_delete] 台账缺失或需重建（{:?}），跳过模块销毁后的对账",
+                        load.state
+                    ),
                     Err(e) => log::warn!(
                         "[v4_module_delete] 台账读取失败，跳过模块销毁后的对账: {}",
                         e

@@ -15,7 +15,22 @@ typedef struct {
     VtyVault *old;
     VtyVault *newv;
     VtyRotateStats *stats;
+    VtyRotateProgressFn cb;
+    void *user;
 } CompactFileCtx;
+
+/* 进度回调：持有句柄内部锁时同步调用，仅传统计计数。返回非 0 表示
+ * 取消，压实按 POLICY 失败并清理临时库。 */
+static int compact_report(VtyRotateProgressFn cb, void *user,
+                          const VtyRotateStats *stats, uint32_t stage)
+{
+    VtyRotateStats snapshot;
+
+    if (cb == NULL) return VTY_OK;
+    snapshot = *stats;
+    snapshot.stage = stage;
+    return cb(user, &snapshot) != 0 ? VTY_E_POLICY : VTY_OK;
+}
 
 static void compact_free_record(VtyRepoRecord *rec)
 {
@@ -68,7 +83,8 @@ static int compact_copy_modules(VtyVault *old, VtyVault *newv)
 }
 
 static int compact_copy_records(VtyVault *old, VtyVault *newv,
-                                VtyRotateStats *stats)
+                                VtyRotateStats *stats,
+                                VtyRotateProgressFn cb, void *user)
 {
     VtyRepoIter *it = NULL;
     int rc;
@@ -115,7 +131,9 @@ static int compact_copy_records(VtyVault *old, VtyVault *newv,
         }
         stats->records++;
         stats->bytes += (uint64_t)rec.name_len + (uint64_t)rec.data_len;
+        rc = compact_report(cb, user, stats, VTY_ROTATE_STAGE_COPIED);
         compact_free_record(&rec);
+        if (rc != VTY_OK) break;
     }
 
     vty_repo_iter_close(it);
@@ -170,9 +188,13 @@ static int compact_copy_file(void *user, const uint8_t file_uuid[VTY_UUID_BYTES]
         }
         if (rc != VTY_OK) return rc;
         ctx->stats->chunks++;
+        rc = compact_report(ctx->cb, ctx->user, ctx->stats,
+                            VTY_ROTATE_STAGE_COPIED);
+        if (rc != VTY_OK) return rc;
     }
     ctx->stats->files++;
-    return VTY_OK;
+    return compact_report(ctx->cb, ctx->user, ctx->stats,
+                          VTY_ROTATE_STAGE_COPIED);
 }
 
 static int compact_verify(VtyVault *old, VtyVault *newv,
@@ -223,7 +245,8 @@ static int compact_modules_ready(const VtyVault *v)
     return 1;
 }
 
-int vty_vault_compact(VtyVault *old, VtyVault **out_new)
+int vty_vault_compact_ex(VtyVault *old, VtyVault **out_new,
+                         VtyRotateProgressFn cb, void *user)
 {
     VtyRotateJob *job = NULL;
     VtyVault *newv = NULL;
@@ -243,6 +266,12 @@ int vty_vault_compact(VtyVault *old, VtyVault **out_new)
         return VTY_E_INVALID;
     }
 
+    memset(&stats, 0, sizeof(stats));
+    /* 首个进度无条件上报：宿主据此把调用切换为进度感知等待，
+     * 避免超大容器在复制期间被固定超时强杀。 */
+    rc = compact_report(cb, user, &stats, VTY_ROTATE_STAGE_BEGUN);
+    if (rc != VTY_OK) return rc;
+
     /* 上一轮中断残留的临时库必须先安全删除；否则 clone 的独占创建会失败。 */
     if (vty_rot_file_exists(tmp_path) && !vty_rot_delete(tmp_path)) {
         return VTY_E_IO;
@@ -251,17 +280,20 @@ int vty_vault_compact(VtyVault *old, VtyVault **out_new)
     rc = vty_vault_clone_for_compaction(old, tmp_path, &newv);
     if (rc != VTY_OK) return rc;
 
-    memset(&stats, 0, sizeof(stats));
     /* 克隆库只有空数据区，没有记录分配器；不先建立分配器，forced_id
      * 复制会被 repo_ready 以“空库缺分配器”判为结构损坏。 */
     rc = vty_repo_init_allocator(newv);
     if (rc == VTY_OK) rc = compact_copy_modules(old, newv);
-    if (rc == VTY_OK) rc = compact_copy_records(old, newv, &stats);
+    if (rc == VTY_OK) {
+        rc = compact_copy_records(old, newv, &stats, cb, user);
+    }
     if (rc == VTY_OK && !old->modules[2].deleted) {
         CompactFileCtx ctx;
         ctx.old = old;
         ctx.newv = newv;
         ctx.stats = &stats;
+        ctx.cb = cb;
+        ctx.user = user;
         rc = vty_repo_file_list(old, compact_copy_file, &ctx, NULL);
     }
     if (rc == VTY_OK && old->modules[2].deleted) {
@@ -281,6 +313,9 @@ int vty_vault_compact(VtyVault *old, VtyVault **out_new)
     }
     if (rc == VTY_OK) rc = vty_store_verify(newv->store);
     if (rc == VTY_OK) rc = compact_verify(old, newv, &stats);
+    if (rc == VTY_OK) {
+        rc = compact_report(cb, user, &stats, VTY_ROTATE_STAGE_COPIED);
+    }
     if (rc == VTY_OK) rc = vty_vault_save(newv);
     if (rc != VTY_OK) {
         vty_vault_free(newv);
@@ -310,5 +345,12 @@ int vty_vault_compact(VtyVault *old, VtyVault **out_new)
         (void)vty_rotate_abort(job);
         return rc;
     }
+    /* 提交已完成，取消失效；该进度只用于让宿主看到最终统计。 */
+    (void)compact_report(cb, user, &stats, VTY_ROTATE_STAGE_COMMITTED);
     return VTY_OK;
+}
+
+int vty_vault_compact(VtyVault *old, VtyVault **out_new)
+{
+    return vty_vault_compact_ex(old, out_new, NULL, NULL);
 }

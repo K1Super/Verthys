@@ -193,6 +193,12 @@ pub(crate) enum ActorRequest {
         reply: oneshot::Sender<Result<String, String>>,
         progress_tx: mpsc::Sender<RotateProgress>,
     },
+    /// 存储压实流式请求（send_json_with_compact_progress）
+    SendStreamingCompact {
+        json: String,
+        reply: oneshot::Sender<Result<String, String>>,
+        progress_tx: mpsc::Sender<RotateProgress>,
+    },
     /// 就绪检测（wait_for_ready_signal）
     WaitReady {
         timeout: Duration,

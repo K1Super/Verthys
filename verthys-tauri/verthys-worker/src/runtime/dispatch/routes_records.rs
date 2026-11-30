@@ -381,9 +381,62 @@ pub(super) fn handle(worker: &mut Worker, req: &Request) -> Option<Response> {
         },
         "compact_storage" => match worker.call_compact() {
             Ok(()) => Response::ok("compact_storage"),
-            Err(rc) => Response::err("compact_storage", rc),
+            Err(rc) => compact_error(rc),
         },
         _ => return None,
     };
     Some(resp)
+}
+
+/// 压实失败映射：保留原始错误码用于诊断，同时给出可操作的中文提示。
+///
+/// 不使用通用 `Response::err`：它会把 IO/损坏/未知码统一折叠为 AUTH，
+/// 用户只会看到 `ERR_00000002`，无法判断是模块未解锁、轮换未完成还是
+/// 磁盘空间不足。
+fn compact_error(rc: u32) -> Response {
+    const ERR_AUTH: u32 = 0x0000_0002;
+    const ERR_IO: u32 = 0x0000_0008;
+    const ERR_CORRUPT: u32 = 0x0000_0009;
+    const ERR_POLICY: u32 = 0x0000_0017;
+    const ERR_ROTATE_PENDING: u32 = 0x0000_001C;
+    const ERR_MODULE_LOCKED: u32 = 0x0000_001D;
+    const ERR_NO_SPACE: u32 = 0x0000_001E;
+    const SYMBOL_MISSING: u32 = 0xFFFF_FFFF;
+
+    let message = match rc {
+        SYMBOL_MISSING => "当前加密核心不支持存储整理，请更新应用",
+        ERR_MODULE_LOCKED => "请先解锁所有已启用的模块，再整理存储空间",
+        ERR_ROTATE_PENDING => "密钥轮换尚未完成，请完成后再整理存储空间",
+        ERR_POLICY => "当前状态不允许整理存储空间，请稍后重试",
+        ERR_NO_SPACE => "磁盘空间不足，无法整理存储空间",
+        ERR_IO | ERR_CORRUPT | ERR_AUTH => {
+            "存储整理失败：容器读写或完整性校验异常，请重试"
+        }
+        _ => "存储整理失败，请重试",
+    };
+    let mut resp = Response::ok("compact_storage");
+    resp.ok = false;
+    resp.error = Some(message.to_string());
+    resp.error_code = Some(format!("ERR_{:08X}", rc));
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_errors_are_actionable_and_keep_raw_code() {
+        let locked = compact_error(0x0000_001D);
+        assert_eq!(locked.ok, false);
+        assert!(locked.error.as_deref().unwrap().contains("解锁"));
+        assert_eq!(locked.error_code.as_deref(), Some("ERR_0000001D"));
+
+        let missing = compact_error(0xFFFF_FFFF);
+        assert!(missing.error.as_deref().unwrap().contains("不支持"));
+        assert_eq!(missing.error_code.as_deref(), Some("ERR_FFFFFFFF"));
+
+        let io = compact_error(0x0000_0008);
+        assert!(io.error.as_deref().unwrap().contains("读写"));
+    }
 }

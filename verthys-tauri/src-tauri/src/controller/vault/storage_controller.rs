@@ -57,9 +57,20 @@ pub async fn verthys_compact_storage(
             "导入进行中，暂不能整理存储空间",
         ));
     }
-    let raw = state.send_with_timeout(
+    /* 压实是长任务：改用进度感知等待，每条进度重置空闲超时。不能用固定
+     * 总超时，否则大容器或慢盘会在复制中途被强杀 worker，丢掉会话。 */
+    let raw = state.send_with_compact_progress(
         &serde_json::json!({"op": "compact_storage"}).to_string(),
-        Duration::from_secs(600),
+        &|p| {
+            log::debug!(
+                "[verthys_compact_storage] 进度: stage={} records={} files={} chunks={} bytes={}",
+                p.stage,
+                p.records,
+                p.files,
+                p.chunks,
+                p.bytes
+            );
+        },
     )?;
     let resp: VerthysResponse =
         serde_json::from_str(&raw).map_err(|e| format!("存储压实响应解析失败: {}", e))?;
