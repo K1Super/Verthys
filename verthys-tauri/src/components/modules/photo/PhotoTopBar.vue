@@ -63,20 +63,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         </template>
       </ActionButton>
-      <ActionButton
-        primary
-        class="export-top-btn"
-        :disabled="parseDisabled"
-        aria-label="解析加密文件并导入"
-        v-tip="'解析加密文件并导入'"
-        @click="$emit('parse-open')"
-      >
-        <template #icon>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        </template>
-      </ActionButton>
-      <!-- 导入键：图标位取组件自带的加号语义；导入中由组件加载态替换为旋转指示器
-           （进度由悬浮提示与中枢覆盖层承担） -->
+      <!-- 导入键：照片/视频与备份容器共用同一入口（选中 .venc 时由导入层
+           交由解密弹窗接管）；导入中由组件加载态替换为旋转指示器 -->
       <ActionButton
         primary
         class="import-top-btn"
@@ -133,7 +121,6 @@ defineProps<{
   privacyTip: string;
   privacyMode: boolean;
   exportDisabled: boolean;
-  parseDisabled: boolean;
   importing: boolean;
   importProgress: number;
   albumBusy: boolean;
@@ -148,7 +135,6 @@ defineEmits<{
   (e: "media-filter-select", kind: MediaFilterKind): void;
   (e: "privacy-toggle"): void;
   (e: "export-open"): void;
-  (e: "parse-open"): void;
   (e: "import"): void;
   (e: "toggle-select"): void;
 }>();

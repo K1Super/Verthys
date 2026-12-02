@@ -128,7 +128,6 @@ describe("PhotoTopBar：共享动作键与禁用态", () => {
     privacyTip: "开启防截屏",
     privacyMode: false,
     exportDisabled: false,
-    parseDisabled: false,
     importing: false,
     importProgress: 0,
     albumBusy: false,
@@ -151,7 +150,7 @@ describe("PhotoTopBar：共享动作键与禁用态", () => {
     expect(host.querySelector(".album-cats")).toBeTruthy();
     expect(host.querySelectorAll(".album-media button").length).toBe(3);
     const buttons = host.querySelectorAll(".top-right button");
-    expect(buttons.length).toBe(5);
+    expect(buttons.length).toBe(4);
 
     (host.querySelector(".privacy-btn") as HTMLButtonElement).click();
     expect(onPrivacyToggle).toHaveBeenCalledTimes(1);

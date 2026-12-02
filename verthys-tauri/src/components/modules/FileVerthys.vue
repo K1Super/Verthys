@@ -255,8 +255,14 @@
         type="password"
         autocomplete="off"
         aria-label="文档独立访问密码"
+        :aria-invalid="keyDialogError.length > 0"
+        :aria-describedby="keyDialogError ? 'fv-key-error' : undefined"
+        @input="keyDialogError = ''"
         @keydown.enter="confirmSaveKey"
       />
+      <!-- 口令未通过时就地回显原因：窗口随解密保存立即让位给进度层，
+           仅在判定失败时携带错误返回，供用户直接重试 -->
+      <p v-if="keyDialogError" id="fv-key-error" class="kv-hint is-error" role="alert">{{ keyDialogError }}</p>
       <div class="kv-actions">
         <button class="btn btn-neutral btn-compact" type="button" @click="closeKeyDialog">取消</button>
         <button class="btn btn-primary btn-compact" type="button" :disabled="!keyInput" @click="confirmSaveKey">解密保存</button>
@@ -812,6 +818,8 @@ const releaseFilePayload = (id: number) => {
 /* ===== 保存到本地（流式导出：进度可观测、可取消、条目级防重入） ===== */
 const showKeyDialog = ref(false);
 const keyInput = ref("");
+/* 口令判定失败的窗口内回显：只在解密保存返回"口令未通过"时出现 */
+const keyDialogError = ref("");
 const saveTarget = ref<FileEntry | null>(null);
 
 /* 导出会话状态：模块内同一时刻只允许一条导出流（进度/取消为单会话状态），
@@ -829,6 +837,7 @@ const exportCancelPending = ref(false);
 const closeKeyDialog = () => {
   showKeyDialog.value = false;
   keyInput.value = "";
+  keyDialogError.value = "";
   saveTarget.value = null;
 };
 
@@ -847,36 +856,57 @@ const onSave = (f: FileEntry) => {
   if (f.encrypted) {
     saveTarget.value = f;
     keyInput.value = "";
+    keyDialogError.value = "";
     showKeyDialog.value = true;
     return;
   }
   void doSave(f, null);
 };
 
+/** 保存流程结论：口令类失败由口令窗就地承接，调用方据此决定是否重新开窗 */
+type SaveOutcome =
+  | { status: "finished" }
+  | { status: "password-rejected"; message: string };
+
 const confirmSaveKey = async () => {
   if (!saveTarget.value || !keyInput.value) return;
   const target = saveTarget.value;
+  const password = keyInput.value;
+  /* 先收口令窗再起导出：口令窗是 z-index 9999 的独立模态，若伴随整条导出流
+   * 保持打开会全程遮挡模块内进度覆盖层；同时立即清空明文引用，口令不驻留
+   * 响应式状态。判定失败时携带原因重新开窗，用户可直接重试。 */
+  showKeyDialog.value = false;
+  keyInput.value = "";
+  keyDialogError.value = "";
   try {
-    const saved = await doSave(target, keyInput.value);
-    if (saved) closeKeyDialog();
+    const outcome = await doSave(target, password);
+    if (outcome.status === "password-rejected") {
+      /* 模块切换守卫已使本次流程失效（closeKeyDialog 清空保存目标）：
+       * 不得跨模块重开口令窗 */
+      if (saveTarget.value !== target) return;
+      keyDialogError.value = outcome.message;
+      showKeyDialog.value = true;
+      return;
+    }
   } catch {
-    showError("密码错误或数据已损坏");
+    showError("保存失败，请重试");
   }
+  closeKeyDialog();
 };
 
-/** 保存到本地：经导出管道逐块校验并流式落盘；返回是否真正写出（取消视为未成功） */
-const doSave = async (f: FileEntry, password: string | null): Promise<boolean> => {
+/** 保存到本地：经导出管道逐块校验并流式落盘；口令未通过时交由调用方重开口令窗 */
+const doSave = async (f: FileEntry, password: string | null): Promise<SaveOutcome> => {
   if (!isTauri) {
     showError("浏览器模式不支持保存");
-    return false;
+    return { status: "finished" };
   }
   if (f.corrupt) {
     showError("该条目元数据已损坏，无法保存");
-    return false;
+    return { status: "finished" };
   }
   if (exporting.value || exportingIds.value.has(f.id)) {
     if (exporting.value) showError("已有保存任务在进行中，请稍后再试");
-    return false;
+    return { status: "finished" };
   }
 
   // 先占位再加锁：回填块载荷/选路径都是 await，若在加锁之后再 await，
@@ -948,14 +978,22 @@ const doSave = async (f: FileEntry, password: string | null): Promise<boolean> =
 
     if (result.ok) {
       showToast(`已保存到本地: ${source.name}`);
-      return true;
+      return { status: "finished" };
     }
     if (result.code === "CANCELLED") {
       if (exportCancelRequested.value) showToast("已取消保存");
-      return false;
+      return { status: "finished" };
+    }
+    /* 口令类失败由口令窗就地回显并允许重试，不叠加全局 Toast；
+     * 无口令调用不会产生该分类 */
+    if (
+      password !== null
+      && (result.code === "E_PWD_WRONG" || result.code === "E_PWD_OR_CORRUPT")
+    ) {
+      return { status: "password-rejected", message: result.message };
     }
     showError(result.message);
-    return false;
+    return { status: "finished" };
   } finally {
     exportingIds.value.delete(f.id);
     exportCancelRequested.value = false;

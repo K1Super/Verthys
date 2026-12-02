@@ -49,6 +49,10 @@ const VIDEO_LIKE_EXTENSIONS = new Set([
 export const isVideoLikeFileName = (name: string): boolean =>
   VIDEO_LIKE_EXTENSIONS.has(extensionOf(name));
 
+/** 备份容器文件名：导入入口据此把选中项分流到解析还原 */
+export const isVencFileName = (name: string): boolean =>
+  extensionOf(name) === "venc";
+
 /** 根据文件名猜测 MIME 类型 */
 export const guessMime = (name: string): string => {
   const ext = extensionOf(name);
@@ -215,7 +219,7 @@ export const openBrowserFileDialog = (): Promise<File[]> => {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
-    input.accept = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/apng";
+    input.accept = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/apng,.venc";
     input.style.display = "none";
     document.body.appendChild(input);
     input.onchange = () => {

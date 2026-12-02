@@ -212,6 +212,27 @@ describe("usePhotoImport — 原生导入", () => {
     await api.onImport();
     expect(open).toHaveBeenCalledTimes(1);
   });
+
+  it("选中备份容器时交由解析入口接管，不启动导入", async () => {
+    (open as ReturnType<typeof vi.fn>).mockResolvedValue(["C:/b.venc"]);
+    const onContainerSelected = vi.fn();
+    const api = scope.run(() => makeTauri())!;
+    await api.onImport({ onContainerSelected });
+
+    expect(onContainerSelected).toHaveBeenCalledWith("C:/b.venc");
+    expect(importStartMock).not.toHaveBeenCalled();
+  });
+
+  it("备份容器与照片混选时拒绝并提示", async () => {
+    (open as ReturnType<typeof vi.fn>).mockResolvedValue(["C:/a.jpg", "C:/b.venc"]);
+    const onContainerSelected = vi.fn();
+    const api = scope.run(() => makeTauri())!;
+    await api.onImport({ onContainerSelected });
+
+    expect(onContainerSelected).not.toHaveBeenCalled();
+    expect(importStartMock).not.toHaveBeenCalled();
+    expect(showErrorMock).toHaveBeenCalledWith(expect.stringContaining("单独"));
+  });
 });
 
 describe("usePhotoImport — 浏览器内存导入", () => {

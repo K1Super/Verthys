@@ -189,10 +189,10 @@ export function useVencInspect(deps: UseVencInspectDeps) {
     return { tick, emit, ensureMinDuration, t0 };
   };
 
-  const openParseDialog = () => {
+  /** 重置解析会话的全部瞬时状态（打开对话框与导入入口带入文件共用） */
+  const resetParseSession = (): void => {
     // 清除上一次可能残留的导入完成定时器（防止状态错乱）
     cancelImportCompletion();
-    showParseDialog.value = true;
     parseFileName.value = "";
     parseFileData.value = null;
     parseFilePath.value = null;
@@ -214,6 +214,11 @@ export function useVencInspect(deps: UseVencInspectDeps) {
     importTotal.value = 0;
   };
 
+  const openParseDialog = () => {
+    resetParseSession();
+    showParseDialog.value = true;
+  };
+
   const closeParseDialog = () => {
     // 解析中禁止关闭（保护数据完整性）
     if (parsing.value) return;
@@ -232,25 +237,57 @@ export function useVencInspect(deps: UseVencInspectDeps) {
     parseToken.value = "";
   };
 
-  const chooseParseFile = async () => {
-    // 重入守卫：读取/解析/导入任一在途时不得再弹文件选择框
-    if (disposed || fileLoading.value || parsing.value || importingParsed.value) return;
-    /* 进度条仅在用户真正选择文件后启动
-     *   先打开文件选择对话框，用户确认选择后再启动 rAF 推进真实读取进度
-     *   用户取消选择 → 不显示任何进度，静默返回
-     */
+  /** 入口闸门：任一读取/解析/导入在途时不得再打开会话 */
+  const parseEntryBlocked = (): boolean =>
+    disposed || fileLoading.value || parsing.value || importingParsed.value;
 
-    /** 启动进度条（仅在用户确认选择文件后调用） */
-    const startLoading = () => {
-      fileLoading.value = true;
-      fileLoadingPercent.value = 0;
-      fileLoadingMsg.value = "正在读取加密文件";
-    };
+  /**
+   * 登记桌面端容器路径（含体积预检）。
+   * 返回 false 表示文件不可用，调用方不得打开对话框。
+   */
+  const acceptNativeParseFile = async (path: string): Promise<boolean> => {
+    // 体积预检：统计失败不阻断（读取/解包层仍会拒绝超长数据），
+    //   但成功时绝不把超限文件读进内存。
+    try {
+      const stat = await userFileStat(path);
+      /* 桌面端由 worker 流式读取：上限按媒体版本容器上限（256 GiB），
+       * 具体版本上限由 worker 读头后精确校验。 */
+      if (stat.size > MAX_NATIVE_PARSE_CONTAINER_BYTES) {
+        showError(`容器超过解析上限（${nativeContainerLimitText()}），无法解析`);
+        return false;
+      }
+    } catch (e) {
+      console.warn("[acceptNativeParseFile] 文件长度预检失败，按读取/解包层兜底", e);
+    }
+    if (disposed) return false;
+    /* 桌面端不读容器字节：预览与还原都由 worker 按授权路径流式读取。
+     * 这里只登记路径与显示名，解析按钮直接走 photo_parse_start。 */
+    parseFileData.value = null;
+    parseFilePath.value = path;
+    parseFileName.value = path.split(/[\\/]/).pop() || "unknown.venc";
+    return true;
+  };
 
-    /** 统一收尾：取消 rAF + 等待最小感知时长 + 跳 100% + 关闭 loading */
-    const finishLoading = async (
-      emitter: ReturnType<typeof createProgressEmitter>,
-    ) => {
+  /** 读取浏览器端容器文件（体积预检 + 读取进度）；失败后保留对话框等待重选 */
+  const readBrowserParseFile = async (file: File): Promise<void> => {
+    // 体积预检：浏览器无流式落盘，整包进内存前先拒绝超限项
+    if (file.size > MAX_PARSE_CONTAINER_BYTES) {
+      showError(`容器超过解析上限（${containerLimitText()}），无法解析`);
+      return;
+    }
+    // 用户已确认选择文件 → 启动真实读取进度
+    fileLoading.value = true;
+    fileLoadingPercent.value = 0;
+    fileLoadingMsg.value = "正在读取加密文件";
+    const emitter = createProgressEmitter(fileLoadingPercent);
+    fileLoadRafId = requestAnimationFrame(emitter.tick);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (disposed) return;
+      parseFileName.value = file.name;
+      parseFileData.value = bytes;
+      // 浏览器模式无路径可重读：置空以触发"请重新选择文件"的保护分支
+      parseFilePath.value = null;
       await emitter.ensureMinDuration();
       if (disposed) return;
       if (fileLoadRafId !== null) { cancelAnimationFrame(fileLoadRafId); fileLoadRafId = null; }
@@ -259,85 +296,62 @@ export function useVencInspect(deps: UseVencInspectDeps) {
       await new Promise((r) => setTimeout(r, 200));
       if (disposed) return;
       fileLoading.value = false;
-    };
-
-    /** 统一错误处理：跑满感知时长 → 显示错误 → 关闭 loading */
-    const handleFileError = async (
-      emitter: ReturnType<typeof createProgressEmitter>,
-      msg: string,
-    ) => {
+    } catch (e) {
+      console.error("[readBrowserParseFile] 浏览器读取失败:", e);
       await emitter.ensureMinDuration();
       if (disposed) return;
       if (fileLoadRafId !== null) { cancelAnimationFrame(fileLoadRafId); fileLoadRafId = null; }
-      showError(msg);
+      showError("读取文件失败");
       fileLoading.value = false;
-    };
+    }
+  };
+
+  /** 导入入口带入容器路径（桌面）：预检通过后直接打开对话框，免二次选择 */
+  const openParseDialogWithPath = async (path: string): Promise<void> => {
+    if (parseEntryBlocked()) return;
+    resetParseSession();
+    if (!(await acceptNativeParseFile(path))) return;
+    showParseDialog.value = true;
+  };
+
+  /** 导入入口带入容器文件（浏览器）：读取字节后打开对话框 */
+  const openParseDialogWithFile = async (file: File): Promise<void> => {
+    if (parseEntryBlocked()) return;
+    resetParseSession();
+    if (file.size > MAX_PARSE_CONTAINER_BYTES) {
+      showError(`容器超过解析上限（${containerLimitText()}），无法解析`);
+      return;
+    }
+    showParseDialog.value = true;
+    await readBrowserParseFile(file);
+  };
+
+  const chooseParseFile = async () => {
+    // 重入守卫：读取/解析/导入任一在途时不得再弹文件选择框
+    if (parseEntryBlocked()) return;
 
     if (isTauri) {
-      // 先打开文件选择对话框，不启动进度条
+      // 先打开文件选择对话框，不启动进度条；用户取消选择时静默返回
       const path = await open({ filters: [{ name: "VENC Files", extensions: ["venc"] }] });
       if (disposed) return;
-      if (!path || typeof path !== "string") {
+      if (!path || typeof path !== "string") return;
+      await acceptNativeParseFile(path);
+      return;
+    }
+
+    // 浏览器模式：使用 File API（先弹选择框，用户选择后启动进度条）
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".venc";
+    input.onchange = async () => {
+      if (disposed) return;
+      if (!(input.files && input.files[0])) {
         // 用户取消选择 → 静默返回，不显示任何进度
         return;
       }
-      // 体积预检：容器整包进入内存前先按文件长度拒绝超限项。
-      //   统计失败不阻断（读取/解包层仍会拒绝超长数据），但成功时绝不把
-      //   超限文件读进内存。
-      try {
-        const stat = await userFileStat(path);
-        /* 桌面端由 worker 流式读取：上限按媒体版本容器上限（256 GiB），
-         * 具体版本上限由 worker 读头后精确校验。 */
-        if (stat.size > MAX_NATIVE_PARSE_CONTAINER_BYTES) {
-          showError(`容器超过解析上限（${nativeContainerLimitText()}），无法解析`);
-          return;
-        }
-      } catch (e) {
-        console.warn("[chooseParseFile] 文件长度预检失败，按读取/解包层兜底", e);
-      }
-      if (disposed) return;
-      /* 桌面端不读容器字节：预览与还原都由 worker 按授权路径流式读取。
-       * 这里只登记路径与显示名，解析按钮直接走 photo_parse_start。 */
-      parseFileData.value = null;
-      parseFilePath.value = path;
-      parseFileName.value = path.split(/[\\/]/).pop() || "unknown.venc";
-      fileLoading.value = false;
-    } else {
-      // 浏览器模式：使用 File API（先弹选择框，用户选择后启动进度条）
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = ".venc";
-      input.onchange = async () => {
-        if (disposed) return;
-        if (!(input.files && input.files[0])) {
-          // 用户取消选择 → 静默返回，不显示任何进度
-          return;
-        }
-        const file = input.files[0];
-        // 体积预检：浏览器无流式落盘，整包进内存前先拒绝超限项
-        if (file.size > MAX_PARSE_CONTAINER_BYTES) {
-          showError(`容器超过解析上限（${containerLimitText()}），无法解析`);
-          return;
-        }
-        // 用户已确认选择文件 → 启动真实读取进度
-        startLoading();
-        const emitter = createProgressEmitter(fileLoadingPercent);
-        fileLoadRafId = requestAnimationFrame(emitter.tick);
-        try {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (disposed) return;
-          parseFileName.value = file.name;
-          parseFileData.value = bytes;
-          // 浏览器模式无路径可重读：置空以触发"请重新选择文件"的保护分支
-          parseFilePath.value = null;
-          await finishLoading(emitter);
-        } catch (e) {
-          console.error("[chooseParseFile] 浏览器读取失败:", e);
-          await handleFileError(emitter, "读取文件失败");
-        }
-      };
-      input.click();
-    }
+      await readBrowserParseFile(input.files[0]);
+    };
+    input.click();
   };
 
   const doParse = async () => {
@@ -524,6 +538,8 @@ export function useVencInspect(deps: UseVencInspectDeps) {
     parsingPercent,
     parsingMsg,
     openParseDialog,
+    openParseDialogWithPath,
+    openParseDialogWithFile,
     closeParseDialog,
     chooseParseFile,
     doParse,

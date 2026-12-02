@@ -1,10 +1,11 @@
 /**
  * photo-album/usePhotoImport.ts — 拾光模块导入层 composable
  *
- * 职责：管理照片导入（加密入库）逻辑。
+ * 职责：管理拾光导入入口（照片/视频加密入库），并把选中备份容器分流给解析层。
  * - Tauri 模式：worker 原生导入（读取/哈希/缩略图/分块封装全部在 worker
  *   内完成，宿主只拉取密文块并落库）；桌面旧 JS 流水线已删除。
  * - 浏览器模式：保留原始字节到内存（用于后续导出），不使用 IPC
+ * - 备份容器（.venc）：本层不做解密，经 onContainerSelected 交给解析层
  *
  * 保持 ref 兼容：importing / importProgress / importStatus
  * 新增 ref：importElapsed（供 QuantumProgressFlow 使用）
@@ -31,7 +32,7 @@ import { yieldToMain } from "../../utils/ipc/promise_utils";
 import type { PhotoEntry } from "./types";
 import {
   formatSize, generateThumbnail, guessMime, importedToPhotoEntries,
-  isVideoLikeFileName, nextMemoryPhotoId, openBrowserFileDialog, sortByMetaId,
+  isVencFileName, isVideoLikeFileName, nextMemoryPhotoId, openBrowserFileDialog, sortByMetaId,
   toArrayBuffer, toPhotoCacheEntries,
 } from "./utils";
 import { useSingleTimer } from "./utils/timer";
@@ -92,6 +93,12 @@ export interface UsePhotoImportDeps {
   showToast?: (msg: string) => void;
   /** 导入成功后的新照片 metaId 回调（用于“最近”批次；不参与归类） */
   onPhotosImported?: (metaIds: number[]) => void | Promise<void>;
+}
+
+/** 一次导入入口的可选接管：选中的备份容器交由解析层打开解密对话框 */
+export interface UsePhotoImportOptions {
+  /** 接管备份容器（桌面传路径，浏览器传 File） */
+  onContainerSelected?: (source: string | File) => void | Promise<void>;
 }
 
 export function usePhotoImport(deps: UsePhotoImportDeps) {
@@ -166,7 +173,7 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
   });
 
   /* ===== 导入照片 ===== */
-  const onImport = async () => {
+  const onImport = async (options?: UsePhotoImportOptions) => {
     if (disposed) return;
     // 重入守卫：入口同步取到发起权（finishing 倒计时中允许接管），
     // 跨越后续 await 边界依然有效，杜绝对话框期间连点造成并发导入
@@ -178,6 +185,30 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
         phase.value = { kind: "idle" };
       }
     }, ACQUIRE_TIMEOUT_MS);
+
+    /**
+     * 备份容器接管：一次点击不能同时分裂成"加密入库"与"解密还原"两条流程，
+     * 因此混选直接拒绝；未接线入口（无解析层）也必须显式提示而不是静默失败。
+     */
+    const routeContainer = async (
+      source: string | File,
+      selectedCount: number,
+    ): Promise<void> => {
+      if (selectedCount > 1) {
+        showError("备份容器需单独导入，请分开选择文件");
+        return;
+      }
+      if (!options?.onContainerSelected) {
+        showError("当前入口不支持备份容器导入");
+        return;
+      }
+      try {
+        await options.onContainerSelected(source);
+      } catch (e) {
+        console.error("[onImport] 备份容器接管失败", e);
+        if (!disposed) showError("无法打开备份容器，请重试");
+      }
+    };
 
     try {
       // 模块密钥随全局空闲锁定失效后提示重新解锁（锁定前 ensurePhotoKey 直接命中缓存）
@@ -203,14 +234,21 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
         const selected = await open({
           multiple: true,
           filters: [
-            { name: "图片与视频", extensions: [...imageExtensions, ...videoExtensions] },
+            { name: "图片、视频与备份容器", extensions: [...imageExtensions, ...videoExtensions, "venc"] },
             { name: "图片", extensions: imageExtensions },
             { name: "视频", extensions: videoExtensions },
+            { name: "备份容器", extensions: ["venc"] },
           ],
         });
         if (disposed) return;
         if (!selected || (Array.isArray(selected) && selected.length === 0)) return;
         const paths = Array.isArray(selected) ? selected : [selected];
+        // 备份容器交由解析层打开解密对话框，不进入照片/视频导入流水线
+        const containerPath = paths.find((path) => isVencFileName(path));
+        if (containerPath) {
+          await routeContainer(containerPath, paths.length);
+          return;
+        }
         // 读前预检：超限/空文件在读盘前剔除；stat 失败不影响导入（worker
         //   仍会按单文件上限拒绝）。有界并发避免 1000 张一次性压入 IPC。
         const checked: Array<{
@@ -286,6 +324,12 @@ export function usePhotoImport(deps: UsePhotoImportDeps) {
         // 浏览器模式：使用 File API
         browserFiles = await openBrowserFileDialog();
         if (disposed) return;
+        // 备份容器交由解析层打开解密对话框，不进入内存导入
+        const containerFile = browserFiles.find((file) => isVencFileName(file.name));
+        if (containerFile) {
+          await routeContainer(containerFile, browserFiles.length);
+          return;
+        }
         if (browserFiles.length === 0) return;
         filesToProcess = browserFiles.map((f) => ({
           name: f.name,

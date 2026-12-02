@@ -53,7 +53,6 @@
       :privacy-tip="privacyTip"
       :privacy-mode="privacyMode"
       :export-disabled="photos.length === 0 || albumBusy"
-      :parse-disabled="albumBusy"
       :importing="importing"
       :import-progress="importProgress"
       :album-busy="albumBusy"
@@ -65,8 +64,7 @@
       @media-filter-select="onMediaFilterSelect"
       @privacy-toggle="onPrivacyToggle"
       @export-open="openExportDialog"
-      @parse-open="openParseDialog"
-      @import="onImport"
+      @import="onImportEntry"
       @toggle-select="toggleSelectMode"
     />
 
@@ -625,7 +623,8 @@ const {
   parsingPercent, parsingMsg,
   /* Parsed Import：对话框内导入进度状态（复用导入/导出统一进度浮层） */
   importingParsed,
-  openParseDialog, closeParseDialog, chooseParseFile, doParse, importParsedPhotos,
+  openParseDialogWithPath, openParseDialogWithFile,
+  closeParseDialog, chooseParseFile, doParse, importParsedPhotos,
 } = usePhotoParse({
   photos, isTauri, ensurePhotoKey, showError, showToast,
   /* Parsed Import：复用导入状态 refs（对话框内实时反馈进度） */
@@ -633,6 +632,15 @@ const {
   importCurrent, importTotal,
   onRestoreSettled,
 });
+
+/** 合并导入入口：照片/视频走导入层，选中的备份容器交由解析层打开解密对话框 */
+const onImportEntry = () =>
+  onImport({
+    onContainerSelected: (source) =>
+      typeof source === "string"
+        ? openParseDialogWithPath(source)
+        : openParseDialogWithFile(source),
+  });
 
 /** 解析文件输入是否就绪：桌面端要求路径，浏览器端要求文件数据 */
 const parseFileReady = computed(() =>

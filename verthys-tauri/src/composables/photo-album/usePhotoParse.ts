@@ -123,6 +123,8 @@ export function usePhotoParse(deps: UsePhotoParseDeps) {
     importingParsed: state.importingParsed,
     // ===== 方法 =====
     openParseDialog: inspect.openParseDialog,
+    openParseDialogWithPath: inspect.openParseDialogWithPath,
+    openParseDialogWithFile: inspect.openParseDialogWithFile,
     closeParseDialog: inspect.closeParseDialog,
     chooseParseFile: inspect.chooseParseFile,
     doParse: inspect.doParse,

@@ -128,6 +128,16 @@ describe("usePhotoParse — 原生预览与还原", () => {
     scope.stop();
   });
 
+  it("导入入口带入容器路径时直接打开对话框并登记文件", async () => {
+    const { api, scope } = makeParse(true);
+    await api.openParseDialogWithPath("C:/dir/b.venc");
+
+    expect(api.showParseDialog.value).toBe(true);
+    expect(api.parseFilePath.value).toBe("C:/dir/b.venc");
+    expect(api.parseFileName.value).toBe("b.venc");
+    scope.stop();
+  });
+
   it("浏览器模式解析不调用 IPC", async () => {
     const { api, scope } = makeParse(false);
     expect(api.parseFileName.value).toBe("");
