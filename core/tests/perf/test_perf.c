@@ -196,6 +196,26 @@ TEST(perf_blake3_throughput)
     return 0;
 }
 
+/* 基准在分配夹具后失败时也必须释放；这两条断言把返回改为统一清理出口，
+ * 避免静态分析把失败路径的夹具泄漏当成缺陷告警。 */
+#define PERF_IMPORT_REQUIRE(cond) do { \
+    if (!(cond)) { \
+        printf("  [CHECK FAIL] %s @ %s:%d\n", #cond, __FILE__, __LINE__); \
+        rc = 1; \
+        goto import_cleanup; \
+    } \
+} while (0)
+
+#define PERF_IMPORT_REQUIRE_EQ(actual, expected) do { \
+    long _a = (long)(actual); long _e = (long)(expected); \
+    if (_a != _e) { \
+        printf("  [CHECK_EQ FAIL] %s=%ld != %s=%ld @ %s:%d\n", \
+               #actual, _a, #expected, _e, __FILE__, __LINE__); \
+        rc = 1; \
+        goto import_cleanup; \
+    } \
+} while (0)
+
 TEST(perf_import_commit_path)
 {
     unsigned chunks = perf_env_u32("VERTHYS_PERF_COMMIT_CHUNKS", 8u);
@@ -213,6 +233,7 @@ TEST(perf_import_commit_path)
     double mib;
     double mib_per_s;
     unsigned i;
+    int rc = 1;
 
     remove(PERF_IMPORT_VAULT);
     CHECK_EQ(vty_vault_create(PERF_IMPORT_VAULT, "perf-import-pass", &v, code,
@@ -224,7 +245,8 @@ TEST(perf_import_commit_path)
     inputs = (VtyRepoInput *)calloc(chunks, sizeof(*inputs));
     ids = (uint64_t *)calloc(chunks, sizeof(*ids));
     names = (char (*)[40])calloc(chunks, 40u);
-    CHECK(data != NULL && inputs != NULL && ids != NULL && names != NULL);
+    PERF_IMPORT_REQUIRE(data != NULL && inputs != NULL && ids != NULL &&
+                        names != NULL);
     for (i = 0; i < PERF_CHUNK; i++) {
         data[i] = (uint8_t)(i * 197u + 31u);
     }
@@ -238,21 +260,21 @@ TEST(perf_import_commit_path)
     }
 
     t0 = verthys_monotonic_ms();
-    CHECK_EQ(vty_repo_add_many(v, inputs, chunks, ids), VTY_OK);
+    PERF_IMPORT_REQUIRE_EQ(vty_repo_add_many(v, inputs, chunks, ids), VTY_OK);
     add_ms = verthys_monotonic_ms() - t0;
     if (add_ms == 0) add_ms = 1;
     /* 导入会话的锚点推迟必须在块提交后仍然有效；否则每批都会触发
      * 回退锚点提交，性能与 TPM 交互都会被放大。 */
-    CHECK_EQ(vty_vault_bulk_active(v), 1);
+    PERF_IMPORT_REQUIRE_EQ(vty_vault_bulk_active(v), 1);
     mib = ((double)chunks * (double)PERF_CHUNK) / (1024.0 * 1024.0);
     mib_per_s = mib / ((double)add_ms / 1000.0);
     printf("  [PERF] import block batch chunks=%u in %llu ms (%.1f MiB/s)\n",
            chunks, (unsigned long long)add_ms, mib_per_s);
-    CHECK(mib_per_s > 5.0);
+    PERF_IMPORT_REQUIRE(mib_per_s > 5.0);
 
     t0 = verthys_monotonic_ms();
     for (i = 0; i < meta_saves; i++) {
-        CHECK_EQ(vty_vault_save_meta(v), VTY_OK);
+        PERF_IMPORT_REQUIRE_EQ(vty_vault_save_meta(v), VTY_OK);
     }
     meta_ms = verthys_monotonic_ms() - t0;
     printf("  [PERF] meta save %u runs in %llu ms (avg %.2f ms)\n",
@@ -273,20 +295,27 @@ TEST(perf_import_commit_path)
         meta_input.data_len = strlen(meta_body);
 
         t0 = verthys_monotonic_ms();
-        CHECK_EQ(vty_repo_add_many(v, &meta_input, 1u, &meta_id), VTY_OK);
+        PERF_IMPORT_REQUIRE_EQ(vty_repo_add_many(v, &meta_input, 1u, &meta_id),
+                               VTY_OK);
         meta_record_ms = verthys_monotonic_ms() - t0;
         printf("  [PERF] meta record commit in %llu ms\n",
                (unsigned long long)meta_record_ms);
         /* 仅拦截病态退化；绝对阈值由 CI 采集 stdout 判定。 */
-        CHECK(meta_record_ms < 5000u);
+        PERF_IMPORT_REQUIRE(meta_record_ms < 5000u);
     }
 
-    CHECK_EQ(vty_vault_bulk_commit(v), VTY_OK);
+    PERF_IMPORT_REQUIRE_EQ(vty_vault_bulk_commit(v), VTY_OK);
     vty_vault_free(v);
+    remove(PERF_IMPORT_VAULT);
+    rc = 0;
+
+import_cleanup:
+    if (data != NULL) vty_free(data, PERF_CHUNK);
     free(inputs);
     free(ids);
     free(names);
-    vty_free(data, PERF_CHUNK);
-    remove(PERF_IMPORT_VAULT);
-    return 0;
+    return rc;
 }
+
+#undef PERF_IMPORT_REQUIRE
+#undef PERF_IMPORT_REQUIRE_EQ

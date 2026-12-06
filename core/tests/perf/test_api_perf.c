@@ -14,6 +14,7 @@
  */
 #include "verthys_test.h"
 #include "verthys.h"
+#include "verthys_api_utils.h"
 #include "vty_util.h"
 
 #include <stdio.h>
