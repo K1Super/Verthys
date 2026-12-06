@@ -7,6 +7,7 @@
 #include "verthys_api_container_internal.h"
 
 #include "vty_rotate.h"
+#include "vty_repo.h"
 #include "vty_util.h"
 
 #include <stdlib.h>

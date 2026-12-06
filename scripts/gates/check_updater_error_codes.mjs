@@ -13,9 +13,17 @@ const rustPath = resolve(
   "src-tauri",
   "src",
   "updater",
+  "infra",
   "error.rs",
 );
-const tsPath = resolve(root, "verthys-tauri", "src", "lib", "updater_error.ts");
+const tsPath = resolve(
+  root,
+  "verthys-tauri",
+  "src",
+  "lib",
+  "util",
+  "updater_error.ts",
+);
 
 const extract = (text) =>
   new Set(
