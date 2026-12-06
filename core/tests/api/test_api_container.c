@@ -455,6 +455,26 @@ static int api_reclaim_fill(VerthysHandle h, VerthysRecord *records,
     return 0;
 }
 
+/* 分配夹具后的断言统一走清理出口：失败时释放夹具，避免静态分析
+ * 把测试提前返回当成堆泄漏。 */
+#define API_TEST_REQUIRE(cond) do { \
+    if (!(cond)) { \
+        printf("  [CHECK FAIL] %s @ %s:%d\n", #cond, __FILE__, __LINE__); \
+        rc = 1; \
+        goto test_cleanup; \
+    } \
+} while (0)
+
+#define API_TEST_REQUIRE_EQ(actual, expected) do { \
+    long _a = (long)(actual); long _e = (long)(expected); \
+    if (_a != _e) { \
+        printf("  [CHECK_EQ FAIL] %s=%ld != %s=%ld @ %s:%d\n", \
+               #actual, _a, #expected, _e, __FILE__, __LINE__); \
+        rc = 1; \
+        goto test_cleanup; \
+    } \
+} while (0)
+
 /* 删除即回收：删除返回后空间立即可复用，尾部落盘随提交截断；
  * 重复「导入 → 全删」不得让容器大小随轮次线性增长。 */
 TEST(api_delete_reclaims_space)
@@ -469,60 +489,69 @@ TEST(api_delete_reclaims_space)
     uint64_t live_count = 0;
     uint64_t before_size = 0, after_size = 0, second_size = 0;
     uint64_t i;
+    int rc = 1;
 
     remove(RECLAIM_API_PATH);
     payload = (uint8_t *)malloc(RECLAIM_API_REC_BYTES);
     records = (VerthysRecord *)calloc(1, sizeof(VerthysRecord));
-    CHECK(payload != NULL);
-    CHECK(records != NULL);
+    API_TEST_REQUIRE(payload != NULL);
+    API_TEST_REQUIRE(records != NULL);
     memset(payload, 0xA7, RECLAIM_API_REC_BYTES);
 
-    CHECK_EQ(Verthys_Init(&h), VERTHYS_OK);
-    CHECK_EQ(Verthys_V4Create(h, RECLAIM_API_PATH, REC_PW, strlen(REC_PW),
-                              code, sizeof(code)), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Init(&h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_V4Create(h, RECLAIM_API_PATH, REC_PW,
+                                         strlen(REC_PW), code, sizeof(code)),
+                        VERTHYS_OK);
 
-    CHECK_EQ(api_reclaim_fill(h, records, payload, ids, 1u), 0);
+    API_TEST_REQUIRE_EQ(api_reclaim_fill(h, records, payload, ids, 1u), 0);
     before_size = api_reclaim_file_size(RECLAIM_API_PATH);
-    CHECK(before_size > RECLAIM_API_RECORDS * RECLAIM_API_REC_BYTES);
+    API_TEST_REQUIRE(before_size >
+                     RECLAIM_API_RECORDS * RECLAIM_API_REC_BYTES);
     for (i = 0; i < RECLAIM_API_RECORDS; i++) {
-        CHECK_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
+        API_TEST_REQUIRE_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
     }
     after_size = api_reclaim_file_size(RECLAIM_API_PATH);
-    CHECK(after_size > 0u);
+    API_TEST_REQUIRE(after_size > 0u);
     /* 全部删除后活段与退役节点均已回收，文件应明显小于导入后大小。 */
-    CHECK(after_size + RECLAIM_API_RECORDS * RECLAIM_API_REC_BYTES / 2u <
-          before_size);
+    API_TEST_REQUIRE(after_size +
+                         RECLAIM_API_RECORDS * RECLAIM_API_REC_BYTES / 2u <
+                     before_size);
     memset(&st, 0, sizeof(st));
-    CHECK_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
-    CHECK(st.record_count == 0u);
+    API_TEST_REQUIRE_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
+    API_TEST_REQUIRE(st.record_count == 0u);
     /* 非尾部空洞需由后续写入复用，不要求立即物理压实；这里只要求
      * 文件整体已回落到导入前的量级。 */
-    CHECK(st.reclaimable_bytes < st.file_size);
-    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
-    CHECK_EQ(live_count, 0u);
-    CHECK_EQ(Verthys_GetRecord(h, ids[0], &rec), VERTHYS_ERR_NOTFOUND);
+    API_TEST_REQUIRE(st.reclaimable_bytes < st.file_size);
+    API_TEST_REQUIRE_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(live_count, 0u);
+    API_TEST_REQUIRE_EQ(Verthys_GetRecord(h, ids[0], &rec),
+                        VERTHYS_ERR_NOTFOUND);
 
     /* 第二轮：再次导入并全删，大小必须收敛而不是继续增长。 */
-    CHECK_EQ(api_reclaim_fill(h, records, payload, ids, 2u), 0);
+    API_TEST_REQUIRE_EQ(api_reclaim_fill(h, records, payload, ids, 2u), 0);
     for (i = 0; i < RECLAIM_API_RECORDS; i++) {
-        CHECK_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
+        API_TEST_REQUIRE_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
     }
     second_size = api_reclaim_file_size(RECLAIM_API_PATH);
-    CHECK(second_size > 0u);
-    CHECK(second_size <= after_size + 64u * 1024u);
+    API_TEST_REQUIRE(second_size > 0u);
+    API_TEST_REQUIRE(second_size <= after_size + 64u * 1024u);
 
-    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
-    CHECK_EQ(Verthys_V4Unlock(h, RECLAIM_API_PATH, REC_PW, strlen(REC_PW)),
-             VERTHYS_OK);
-    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
-    CHECK_EQ(live_count, 0u);
-    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
-    CHECK_EQ(Verthys_Deinit(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Lock(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_V4Unlock(h, RECLAIM_API_PATH, REC_PW,
+                                         strlen(REC_PW)),
+                        VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(live_count, 0u);
+    API_TEST_REQUIRE_EQ(Verthys_Lock(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Deinit(h), VERTHYS_OK);
 
+    remove(RECLAIM_API_PATH);
+    rc = 0;
+
+test_cleanup:
     free(records);
     free(payload);
-    remove(RECLAIM_API_PATH);
-    return 0;
+    return rc;
 }
 
 #define COMPACT_API_PATH "api_compact.vty"
@@ -571,15 +600,17 @@ TEST(api_compact_preserves_ids_and_shrinks)
     uint64_t before_size = 0, deleted_size = 0, compacted_size = 0;
     uint64_t live_count = 0;
     uint64_t i;
+    int rc = 1;
 
     remove(COMPACT_API_PATH);
     payload = (uint8_t *)malloc(COMPACT_API_REC_BYTES);
-    CHECK(payload != NULL);
+    API_TEST_REQUIRE(payload != NULL);
     memset(payload, 0x5A, COMPACT_API_REC_BYTES);
 
-    CHECK_EQ(Verthys_Init(&h), VERTHYS_OK);
-    CHECK_EQ(Verthys_V4Create(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW),
-                              code, sizeof(code)), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Init(&h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_V4Create(h, COMPACT_API_PATH, REC_PW,
+                                         strlen(REC_PW), code, sizeof(code)),
+                        VERTHYS_OK);
 
     for (i = 0; i < COMPACT_API_RECORDS; i++) {
         snprintf(names[i], sizeof(names[i]), "compact-%02llu",
@@ -590,79 +621,91 @@ TEST(api_compact_preserves_ids_and_shrinks)
         rec.name_len = strlen(names[i]);
         rec.data = payload;
         rec.data_len = COMPACT_API_REC_BYTES;
-        CHECK_EQ(Verthys_AddRecord(h, &rec, &ids[i]), VERTHYS_OK);
+        API_TEST_REQUIRE_EQ(Verthys_AddRecord(h, &rec, &ids[i]), VERTHYS_OK);
     }
     before_size = api_reclaim_file_size(COMPACT_API_PATH);
-    CHECK(before_size > 0u);
+    API_TEST_REQUIRE(before_size > 0u);
 
     /* 删除前半段：尾部仍有活记录，普通删除不会做物理压实。 */
     for (i = 0; i < COMPACT_API_RECORDS / 2u; i++) {
-        CHECK_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
+        API_TEST_REQUIRE_EQ(Verthys_DeleteRecord(h, ids[i]), VERTHYS_OK);
     }
     deleted_size = api_reclaim_file_size(COMPACT_API_PATH);
-    CHECK(deleted_size > 0u);
+    API_TEST_REQUIRE(deleted_size > 0u);
 
     {
         CompactProgressProbe probe;
         memset(&probe, 0, sizeof(probe));
-        CHECK_EQ(Verthys_CompactEx(h, compact_progress_probe, &probe), VERTHYS_OK);
-        CHECK(probe.calls > 0u);
-        CHECK(probe.saw_copied == 1u);
-        CHECK(probe.saw_committed == 1u);
-        CHECK(probe.max_records == COMPACT_API_RECORDS / 2u);
+        API_TEST_REQUIRE_EQ(Verthys_CompactEx(h, compact_progress_probe, &probe),
+                            VERTHYS_OK);
+        API_TEST_REQUIRE(probe.calls > 0u);
+        API_TEST_REQUIRE(probe.saw_copied == 1u);
+        API_TEST_REQUIRE(probe.saw_committed == 1u);
+        API_TEST_REQUIRE(probe.max_records == COMPACT_API_RECORDS / 2u);
     }
     compacted_size = api_reclaim_file_size(COMPACT_API_PATH);
-    CHECK(compacted_size > 0u);
-    CHECK(compacted_size + (COMPACT_API_RECORDS / 2u) * COMPACT_API_REC_BYTES / 2u <
-          deleted_size);
+    API_TEST_REQUIRE(compacted_size > 0u);
+    API_TEST_REQUIRE(compacted_size +
+                         (COMPACT_API_RECORDS / 2u) * COMPACT_API_REC_BYTES / 2u <
+                     deleted_size);
 
     memset(&st, 0, sizeof(st));
-    CHECK_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
-    CHECK(st.record_count == COMPACT_API_RECORDS / 2u);
-    CHECK(st.reclaimable_bytes < st.file_size / 4u);
-    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
-    CHECK(live_count == COMPACT_API_RECORDS / 2u);
+    API_TEST_REQUIRE_EQ(Verthys_GetStorageStats(h, &st), VERTHYS_OK);
+    API_TEST_REQUIRE(st.record_count == COMPACT_API_RECORDS / 2u);
+    API_TEST_REQUIRE(st.reclaimable_bytes < st.file_size / 4u);
+    API_TEST_REQUIRE_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    API_TEST_REQUIRE(live_count == COMPACT_API_RECORDS / 2u);
 
     /* ID 与内容保真：压实不允许重排 ID，否则块引用与台账全部失配。 */
     for (i = COMPACT_API_RECORDS / 2u; i < COMPACT_API_RECORDS; i++) {
         memset(&rec, 0, sizeof(rec));
-        CHECK_EQ(Verthys_GetRecord(h, ids[i], &rec), VERTHYS_OK);
-        CHECK(rec.type == VERTHYS_RECORD_ACCOUNT);
-        CHECK(rec.name_len == strlen(names[i]));
-        CHECK(memcmp(rec.name, names[i], rec.name_len) == 0);
-        CHECK(rec.data_len == COMPACT_API_REC_BYTES);
-        CHECK(memcmp(rec.data, payload, COMPACT_API_REC_BYTES) == 0);
+        API_TEST_REQUIRE_EQ(Verthys_GetRecord(h, ids[i], &rec), VERTHYS_OK);
+        API_TEST_REQUIRE(rec.type == VERTHYS_RECORD_ACCOUNT);
+        API_TEST_REQUIRE(rec.name_len == strlen(names[i]));
+        API_TEST_REQUIRE(memcmp(rec.name, names[i], rec.name_len) == 0);
+        API_TEST_REQUIRE(rec.data_len == COMPACT_API_REC_BYTES);
+        API_TEST_REQUIRE(memcmp(rec.data, payload, COMPACT_API_REC_BYTES) == 0);
     }
     /* 取消必须放弃临时库且源库保持可读：回调返回非 0 后按 POLICY 返回。 */
     {
         uint32_t cancel_calls = 0;
-        CHECK_EQ(Verthys_CompactEx(h, compact_cancel_probe, &cancel_calls),
-                 VERTHYS_ERR_POLICY);
-        CHECK(cancel_calls >= 3u);
-        CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
-        CHECK(live_count == COMPACT_API_RECORDS / 2u);
+        API_TEST_REQUIRE_EQ(Verthys_CompactEx(h, compact_cancel_probe,
+                                              &cancel_calls),
+                            VERTHYS_ERR_POLICY);
+        API_TEST_REQUIRE(cancel_calls >= 3u);
+        API_TEST_REQUIRE_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+        API_TEST_REQUIRE(live_count == COMPACT_API_RECORDS / 2u);
         memset(&rec, 0, sizeof(rec));
-        CHECK_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u], &rec),
-                 VERTHYS_OK);
-        CHECK(rec.data_len == COMPACT_API_REC_BYTES);
+        API_TEST_REQUIRE_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u],
+                                              &rec),
+                            VERTHYS_OK);
+        API_TEST_REQUIRE(rec.data_len == COMPACT_API_REC_BYTES);
     }
-    CHECK_EQ(Verthys_ClearRecordCache(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_ClearRecordCache(h), VERTHYS_OK);
 
-    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
-    CHECK_EQ(Verthys_V4Unlock(h, COMPACT_API_PATH, REC_PW, strlen(REC_PW)),
-             VERTHYS_OK);
-    CHECK_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
-    CHECK(live_count == COMPACT_API_RECORDS / 2u);
-    CHECK_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u], &rec),
-             VERTHYS_OK);
-    CHECK(rec.data_len == COMPACT_API_REC_BYTES);
-    CHECK_EQ(Verthys_Lock(h), VERTHYS_OK);
-    CHECK_EQ(Verthys_Deinit(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Lock(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_V4Unlock(h, COMPACT_API_PATH, REC_PW,
+                                         strlen(REC_PW)),
+                        VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_GetSummaryCount(h, &live_count), VERTHYS_OK);
+    API_TEST_REQUIRE(live_count == COMPACT_API_RECORDS / 2u);
+    API_TEST_REQUIRE_EQ(Verthys_GetRecord(h, ids[COMPACT_API_RECORDS - 1u],
+                                          &rec),
+                        VERTHYS_OK);
+    API_TEST_REQUIRE(rec.data_len == COMPACT_API_REC_BYTES);
+    API_TEST_REQUIRE_EQ(Verthys_Lock(h), VERTHYS_OK);
+    API_TEST_REQUIRE_EQ(Verthys_Deinit(h), VERTHYS_OK);
 
-    free(payload);
     remove(COMPACT_API_PATH);
-    return 0;
+    rc = 0;
+
+test_cleanup:
+    free(payload);
+    return rc;
 }
+
+#undef API_TEST_REQUIRE
+#undef API_TEST_REQUIRE_EQ
 
 /* 压实不得要求已销毁模块的密钥：文件模块删除后仍必须可压实/解锁。 */
 TEST(api_compact_deleted_file_module)
