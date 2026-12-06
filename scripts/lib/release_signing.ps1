@@ -155,6 +155,14 @@ function Resolve-VerthysReleaseSigning {
     }
 }
 
+# CI 临时签名不把一次性根证书写入系统信任库：GitHub 托管 runner 在无交互
+# 会话中会阻塞于 Root 存储写入。此时验签可能得到“不受信任根”，但注入的
+# 签名者 SHA-256 仍是唯一信任判据，由 Assert/Invoke 的 pin 校验兜底。
+function Test-VerthysCiEphemeralSigningAllowed {
+    return ([Environment]::GetEnvironmentVariable(
+            "VERTHYS_CI_EPHEMERAL_SIGNING", "Process") -eq "1")
+}
+
 # 复核 PE 的 Authenticode 状态与签名者指纹。
 # 任何“未签名、链不受信、指纹不符”都抛错，不返回布尔降级值。
 function Assert-VerthysAuthenticodeSignature {
@@ -166,7 +174,14 @@ function Assert-VerthysAuthenticodeSignature {
         throw "待复核文件不存在: $Path"
     }
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne "Valid") {
+    $statusAccepted = $signature.Status -eq "Valid"
+    if (-not $statusAccepted -and
+        (Test-VerthysCiEphemeralSigningAllowed) -and
+        $null -ne $signature.SignerCertificate -and
+        ($signature.Status -in @("UnknownError", "NotTrusted"))) {
+        $statusAccepted = $true
+    }
+    if (-not $statusAccepted) {
         throw "Authenticode 无效: $Path（状态 $($signature.Status): $($signature.StatusMessage)）"
     }
     if ($null -eq $signature.SignerCertificate) {
@@ -211,7 +226,10 @@ function Invoke-VerthysAuthenticodeSign {
         $parameters["TimestampServer"] = $TimestampServer
     }
     $signature = Set-AuthenticodeSignature @parameters
-    if ($signature.Status -ne "Valid") {
+    if ($signature.Status -ne "Valid" -and
+        -not ((Test-VerthysCiEphemeralSigningAllowed) -and
+            $null -ne $signature.SignerCertificate -and
+            ($signature.Status -in @("UnknownError", "NotTrusted")))) {
         throw "签名后校验不通过: $Path（状态 $($signature.Status): $($signature.StatusMessage)）"
     }
     Assert-VerthysAuthenticodeSignature -Path $Path -ExpectedSha256 $expected | Out-Null

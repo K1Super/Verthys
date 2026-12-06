@@ -22,20 +22,9 @@ function Initialize-VerthysCiSigning {
 
     $ephemeral = $false
     $certThumbprint = ""
-    $trustedRoot = $false
     try {
         if ([string]::IsNullOrEmpty($env:VERTHYS_SIGNING_PFX) -and
             [string]::IsNullOrEmpty($env:VERTHYS_SIGNING_THUMBPRINT)) {
-            # Ephemeral GitHub runners have no interactive session; a Root store
-            # write can block on Cryptnet root auto-update. Disable the update on
-            # the disposable runner before writing the ephemeral trust anchor.
-            if ($env:GITHUB_ACTIONS -eq "true") {
-                $authRootPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot"
-                New-Item -Path $authRootPolicy -Force | Out-Null
-                Set-ItemProperty -Path $authRootPolicy -Name "DisableRootAutoUpdate" `
-                    -Value 1 -Type DWord
-                Write-Host "[ci-sign] root auto-update disabled"
-            }
             Write-Host "[ci-sign] create ephemeral code-signing certificate"
             $cert = New-SelfSignedCertificate `
                 -Type CodeSigningCert `
@@ -48,7 +37,7 @@ function Initialize-VerthysCiSigning {
                 -CertStoreLocation "Cert:\CurrentUser\My" `
                 -NotAfter (Get-Date).AddDays(2)
             # Track the cert as soon as it exists so any later failure in this
-            # block (trust/export/resolve) reclaims it via the catch below.
+            # block (export/resolve) reclaims it via the catch below.
             $certThumbprint = $cert.Thumbprint
             $ephemeral = $true
             Write-Host "[ci-sign] certificate created: $certThumbprint"
@@ -58,23 +47,18 @@ function Initialize-VerthysCiSigning {
             } else {
                 $env:RUNNER_TEMP
             }
-            # A self-signed code-signing cert must be trusted in CurrentUser Root
-            # before WinVerifyTrust reports Valid for the signed worker;
-            # TrustedPeople alone is insufficient. certutil -user imports without
-            # UI on a headless runner.
-            # Headless trust write: the X509Store API has no UI prompt path, so a
-            # non-interactive runner cannot block on a confirmation dialog.
-            Write-Host "[ci-sign] trust certificate in CurrentUser Root"
-            $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-                "Root", "CurrentUser")
-            try {
-                $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                $rootStore.Add($cert)
-            } finally {
-                $rootStore.Close()
+            # GitHub-hosted runners block on Root store writes in a
+            # non-interactive session, so CI never installs the throwaway cert as
+            # a system trust anchor. The injected signer pin remains the trust
+            # decision: verification accepts an untrusted root only for the
+            # ephemeral CI signer (see release_signing.ps1).
+            $env:VERTHYS_CI_EPHEMERAL_SIGNING = "1"
+            if (-not [string]::IsNullOrEmpty($env:GITHUB_ENV)) {
+                [System.IO.File]::AppendAllText(
+                    $env:GITHUB_ENV,
+                    "VERTHYS_CI_EPHEMERAL_SIGNING=1`n",
+                    (New-Object System.Text.UTF8Encoding($false)))
             }
-            $trustedRoot = $true
-            Write-Host "[ci-sign] certificate trusted"
             $pfx = Join-Path $tempRoot ("verthys-ci-" + $plain + ".pfx")
             Write-Host "[ci-sign] export PFX"
             $secure = ConvertTo-SecureString -String $plain -Force -AsPlainText
@@ -90,7 +74,6 @@ function Initialize-VerthysCiSigning {
             Signing         = $signing
             Ephemeral       = $ephemeral
             CertThumbprint  = $certThumbprint
-            TrustedRoot     = $trustedRoot
         }
     } catch {
         # Initialization can fail after the cert/PFX/env exist but before the
@@ -100,7 +83,6 @@ function Initialize-VerthysCiSigning {
             Remove-VerthysCiSigning -CiSigning ([pscustomobject]@{
                 Ephemeral      = $true
                 CertThumbprint = $certThumbprint
-                TrustedRoot    = $trustedRoot
             })
         }
         throw
@@ -110,20 +92,6 @@ function Initialize-VerthysCiSigning {
 function Remove-VerthysCiSigning {
     param($CiSigning)
     if ($null -ne $CiSigning -and $CiSigning.Ephemeral) {
-        if ($CiSigning.TrustedRoot -and $CiSigning.CertThumbprint) {
-            $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-                "Root", "CurrentUser")
-            try {
-                $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                foreach ($entry in @($rootStore.Certificates)) {
-                    if ($entry.Thumbprint -eq $CiSigning.CertThumbprint) {
-                        $rootStore.Remove($entry)
-                    }
-                }
-            } finally {
-                $rootStore.Close()
-            }
-        }
         if ($CiSigning.CertThumbprint) {
             Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $CiSigning.CertThumbprint) `
                 -Force -ErrorAction SilentlyContinue
@@ -134,6 +102,7 @@ function Remove-VerthysCiSigning {
         Remove-Item Env:VERTHYS_SIGNING_PFX -ErrorAction SilentlyContinue
         Remove-Item Env:VERTHYS_SIGNING_PFX_PASSWORD -ErrorAction SilentlyContinue
         Remove-Item Env:VERTHYS_PUBLISHER_SHA256 -ErrorAction SilentlyContinue
+        Remove-Item Env:VERTHYS_CI_EPHEMERAL_SIGNING -ErrorAction SilentlyContinue
     }
 }
 
