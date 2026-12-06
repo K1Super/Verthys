@@ -3,7 +3,7 @@
  * @brief Worker 子进程生命周期控制器 - 启动、监控与销毁
  *
  * 本模块管理 verthys-worker 子进程的完整生命周期，包括启动前的预检（架构一致性、
- * 依赖可用性、DLL 完整性）、异步启动（超时控制）、就绪检测（区分加载器级失败
+ * 依赖可用性）、异步启动（超时控制）、就绪检测（区分加载器级失败
  * 与应用层崩溃）、健康监控（定期存活检查）及优雅销毁（等待 IO 完成）。
  *
  * =============================================================================
@@ -11,7 +11,7 @@
  * =============================================================================
  * - 状态机驱动：进程状态遵循 Uninitialized → Initializing → Ready → ShuttingDown
  *   → Failed/Uninitialized 转移，非法状态转换返回错误。
- * - 预检缓存：应用启动时执行一次预检（DLL 哈希、依赖扫描、架构校验），
+ * - 预检缓存：应用启动时执行一次预检（依赖扫描、架构校验），
  *   结果缓存于 AppState，避免每次初始化重复开销。
  * - 并发控制：通过 InitLock 确保同一时刻仅一个初始化流程执行；若已有初始化
  *   进行中，后续请求通过 watch 通道等待最终状态（最长 3 秒）。
@@ -28,9 +28,9 @@
  * =============================================================================
  * - 所有路径记录经 sanitize_path 脱敏，防止泄露本地文件结构。
  * - 错误消息不含路径、密码或内部状态，仅对前端暴露通用描述。
- * - 启动前必须通过架构一致性校验（worker.exe 与 verthys.dll 同为 x86_64），
- *   否则提前拒绝，避免静默加载失败。
- * - 预检阶段执行二进制导入依赖扫描，若缺失 VC++ 运行库等依赖，提前拦截。
+ * - 启动前必须通过 worker 架构校验（x86_64），否则提前拒绝，
+ *   避免静默加载失败。
+ * - 预检阶段执行 worker 导入依赖扫描，若缺失 VC++ 运行库等依赖，提前拦截。
  * - 任何超时或异常均立即 kill 子进程并 wait 回收，杜绝僵尸进程。
  *
  * =============================================================================
@@ -42,8 +42,7 @@
 use crate::controller::api_error::ErrorCode;
 use crate::controller::types::VerthysResponse;
 use crate::infrastructure::path_resolver::{
-    check_binary_dependencies, resolve_dll_path, resolve_worker_path, verify_binary_architecture,
-    verify_dll_integrity,
+    check_binary_dependencies, resolve_worker_path, verify_binary_architecture,
 };
 use crate::state::{AppState, InitLockGuard, SetupCache, WorkerLifecycleState};
 use crate::util::path::sanitize_path;
@@ -58,17 +57,15 @@ use tauri::State;
 /// 所有路径、内部状态均不暴露到外界。
 #[derive(Debug)]
 pub enum WorkerInitError {
-    /// 加密库文件（verthys.dll）未找到
+    /// worker 可执行文件未找到
     DllNotFound,
-    /// DLL 完整性校验失败（SHA-256 哈希不匹配）
-    IntegrityViolation,
     /// 系统依赖缺失（如 VC++ 运行库）
     DependencyMissing,
     /// 子进程启动超时（spawn 阶段）
     SpawnTimeout,
     /// 就绪信号等待超时（ready 阶段）
     ReadyTimeout,
-    /// 二进制架构不一致（worker 与 DLL 位数不同或非 x86_64）
+    /// 二进制架构不一致（worker 非 x86_64 或架构探测失败）
     BinaryArchMismatch,
     /// 加载器级失败：子进程在 main 执行前被 Windows 加载器终止。
     /// 特征为退出码 0 且无 stderr，由缺失依赖、损坏或 SxS 解析失败引起。
@@ -84,7 +81,6 @@ impl WorkerInitError {
     fn to_error_code(&self) -> ErrorCode {
         match self {
             WorkerInitError::DllNotFound => ErrorCode::DllNotFound,
-            WorkerInitError::IntegrityViolation => ErrorCode::IntegrityFailed,
             WorkerInitError::DependencyMissing => ErrorCode::DependencyMissing,
             WorkerInitError::SpawnTimeout => ErrorCode::SpawnTimeout,
             WorkerInitError::ReadyTimeout => ErrorCode::ReadyTimeout,
@@ -99,7 +95,6 @@ impl WorkerInitError {
     fn to_message(&self) -> String {
         match self {
             WorkerInitError::DllNotFound => "安全核心文件未找到".into(),
-            WorkerInitError::IntegrityViolation => "安全核心完整性校验失败".into(),
             WorkerInitError::DependencyMissing => "系统依赖缺失".into(),
             WorkerInitError::SpawnTimeout => "安全子进程启动超时".into(),
             WorkerInitError::ReadyTimeout => "安全子进程就绪超时".into(),
@@ -115,17 +110,16 @@ impl WorkerInitError {
     }
 }
 
-/// 应用启动时执行预检，结果缓存供后续 `worker_init` 使用。
+/// 首次 `worker_init` 惰性执行预检，结果缓存供后续调用复用。
 ///
-/// 该函数在 Tauri setup 钩子中调用，执行 DLL 完整性校验、依赖预检
-/// 和二进制架构一致性校验，避免每次初始化重复耗时。
-/// 若预检失败，返回对应的 `WorkerInitError`，由调用方记录日志并决定是否继续。
+/// 静态链接后 worker 不再加载 `verthys.dll`；预检只针对 worker 自身：
+/// 路径存在性、x86_64 架构与导入依赖可访问性。
 ///
 /// # 参数
 /// - `app`：Tauri 应用句柄，用于解析路径。
 ///
 /// # 返回
-/// - `Ok(SetupCache)`：缓存结果，包含 worker 路径和 DLL 路径。
+/// - `Ok(SetupCache)`：缓存结果，包含 worker 路径与依赖预检结论。
 /// - `Err(WorkerInitError)`：预检失败的具体原因。
 pub fn perform_setup_preflight(app: &tauri::AppHandle) -> Result<SetupCache, WorkerInitError> {
     // 1. 解析 worker 可执行文件路径
@@ -142,55 +136,31 @@ pub fn perform_setup_preflight(app: &tauri::AppHandle) -> Result<SetupCache, Wor
         return Err(WorkerInitError::DllNotFound);
     }
 
-    // 2. 解析加密库 DLL 路径
-    let dll_path = resolve_dll_path(app).map_err(|e| {
-        log::error!("[setup_preflight] 解析 DLL 路径失败: {}", e);
-        WorkerInitError::Internal(format!("resolve_dll_path: {}", e))
-    })?;
-
-    if !std::path::Path::new(&dll_path).exists() {
-        log::error!(
-            "[setup_preflight] verthys.dll 不存在: {}",
-            sanitize_path(&dll_path)
-        );
-        return Err(WorkerInitError::DllNotFound);
-    }
-
-    // 3. 架构一致性校验（前置门禁）
-    //    必须在 spawn 前完成，防止 32-bit worker 加载 64-bit DLL 导致的静默失败。
-    verify_binary_architecture(&worker_exe, &dll_path).map_err(|e| {
-        log::error!("[setup_preflight] 二进制架构校验失败: {}", e);
+    // 2. 架构校验（前置门禁）：worker 必须是 x86_64，避免 spawn 后才暴露
+    //    架构错误（加载器级失败无 stderr，难以诊断）。
+    verify_binary_architecture(&worker_exe).map_err(|e| {
+        log::error!("[setup_preflight] worker 架构校验失败: {}", e);
         WorkerInitError::BinaryArchMismatch
     })?;
 
-    // 4. 依赖预检：解析导入表，按加载器搜索顺序确认全部依赖可访问。
-    //    缺失任一依赖将导致加载器级失败，必须提前拦截。
-    check_binary_dependencies(&worker_exe, &dll_path).map_err(|e| {
-        log::error!("[setup_preflight] 二进制依赖预检失败: {}", e);
+    // 3. 依赖预检：解析 worker 导入表，按加载器搜索顺序确认全部依赖可访问。
+    check_binary_dependencies(&worker_exe).map_err(|e| {
+        log::error!("[setup_preflight] worker 依赖预检失败: {}", e);
         WorkerInitError::DependencyMissing
     })?;
 
-    // 5. DLL 完整性校验（SHA-256）
-    verify_dll_integrity(&dll_path).map_err(|e| {
-        log::error!("[setup_preflight] DLL 完整性校验失败: {}", e);
-        WorkerInitError::IntegrityViolation
-    })?;
-
     log::info!(
-        "[setup_preflight] 预检通过: worker={}, dll={}",
-        sanitize_path(&worker_exe),
-        sanitize_path(&dll_path)
+        "[setup_preflight] 预检通过: worker={}",
+        sanitize_path(&worker_exe)
     );
 
     Ok(SetupCache {
         worker_exe,
-        dll_path,
-        integrity_verified: true,
         dependencies_checked: true,
     })
 }
 
-/// 初始化 worker 子进程（加载 DLL 并建立 IPC 连接）。
+/// 初始化 worker 子进程（静态链接核心，无 DLL 加载）。
 ///
 /// 该命令由前端调用，负责启动 verthys-worker.exe，等待其就绪，并建立通信会话。
 /// 过程中具备超时控制、状态机约束和并发保护。
@@ -198,7 +168,7 @@ pub fn perform_setup_preflight(app: &tauri::AppHandle) -> Result<SetupCache, Wor
 /// # 行为
 /// 1. 尝试获取初始化锁，同一时刻仅一个请求可执行实际启动；
 ///    若已有初始化进行中，则通过 watch 通道等待最终状态（最长 3 秒）。
-/// 2. 从缓存或现场执行预检（DLL 完整性、依赖、架构）。
+/// 2. 从缓存或现场执行预检（worker 架构、依赖）。
 /// 3. 异步 spawn 子进程，超时 15 秒。
 /// 4. 等待就绪信号，超时 5 秒；超时或失败则终止子进程。
 /// 5. 成功后将状态机转移至 Ready，缓存会话。
@@ -208,7 +178,6 @@ pub fn perform_setup_preflight(app: &tauri::AppHandle) -> Result<SetupCache, Wor
 /// 内部错误分类已在 `WorkerInitError` 中定义。
 ///
 /// # 参数
-/// - `_dll_path`：忽略（前端仍传递但强制后端解析）。
 /// - 其他参数由 Tauri 自动注入。
 ///
 /// # 返回
@@ -217,7 +186,6 @@ pub fn perform_setup_preflight(app: &tauri::AppHandle) -> Result<SetupCache, Wor
 pub async fn worker_init(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    _dll_path: String, // 忽略前端传入，强制后端解析
 ) -> Result<VerthysResponse, String> {
     // 并发锁防重：仅第一个请求执行，其他等待或拒绝
     if !state.try_acquire_init_lock() {
@@ -325,7 +293,6 @@ pub async fn worker_init(
     };
 
     let worker_exe = setup_cache.worker_exe.clone();
-    let dll_path = setup_cache.dll_path.clone();
 
     // spawn 超时 15 秒
     const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -337,7 +304,7 @@ pub async fn worker_init(
 
     let spawn_result = tokio::time::timeout(
         SPAWN_TIMEOUT,
-        tokio::task::spawn_blocking(move || WorkerSession::spawn(&worker_exe, &dll_path)),
+        tokio::task::spawn_blocking(move || WorkerSession::spawn(&worker_exe)),
     )
     .await;
 

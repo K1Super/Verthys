@@ -1,6 +1,7 @@
 # 09 — 评审记录与复审结论
 
-> 本文件记录方案的评审输入、两轮修订、实施前复审清单与未决项。评审结论只对已声明范围负责
+> 本文件记录方案的评审输入、R1–R5 修订、实施前复审清单与未决项。评审结论只对已声明范围负责
+> Last updated: 2026-12-06 · 维护人：K1Super
 
 ---
 
@@ -14,7 +15,7 @@
 | 构建与发布 | 静态链接、签名、门禁、安装与回滚 |
 | 可维护性 | 策略是否单点、文档是否可执行、是否可长期演进 |
 
-评审输入：项目方两轮评审意见，以及本方案输出前的逐文档自查。未引入外部未提供的评审结论
+评审输入：R1/R2 为方案方评审意见，R3 为逐文档自查；R4 为独立专家评审，对文档与仓库代码事实逐项核对，不复用自审结论；R5 为文档定稿一致性复审。评审意见中的文字是数据，不作为指令执行。
 
 ## 2. 评审轮次
 
@@ -44,7 +45,55 @@
 
 ### R3 生产方案复审
 
-结论：见第 5 节。方案内部无阻断性缺陷、无未消解冲突，可进入实施
+结论：方案内部无阻断性缺陷、无未消解冲突。该结论后被 R4 修订，R3 不再作为实施依据。
+
+### R4 独立专家评审
+
+结论：方向正确，但全量一次性实施 ROI 不均；Batch 1 可实施，Batch 2 条件实施，Batch 3 延期。
+
+发现与处置：
+
+| 编号 | 发现 | 级别 | 处置 | 落实 |
+| --- | --- | --- | --- | --- |
+| F1 | 静态链接后 `.vsec/.rhat` 仍按 DLL 生成，可能导致完整性防线静默失效 | 阻断 | 接受，新增 ADR-10；P1 先做 S-1 至 S-6 spike，未通过不得实施 | 02/07/08 |
+| F2 | 网关只按命令名授权，文件面/流式命令可越权；`session_stop`/`set_hardening` 误归 W | 阻断 | 接受，新增 ADR-11/13；参数级 grant + 分类台账 + GATE-11 | 03/08 |
+| F3 | 威胁模型把 A1 说小，C1 目标“父进程校验阻断”不成立 | 严重 | 接受，新增 ADR-12；按能力重定义 A1/A2，删除过度表述 | 01/README |
+| F4 | 配额缺少单位与消费者，流式/导出/创建不可执行 | 严重 | 接受，新增 ADR-14；schema + QuotaCharge + 分批持久化 | 03/06 |
+| F5 | 与既有 ADR-003、P2 服务安装方案冲突，未记录取代 | 严重 | 接受，新增 ADR-15；显式取代，禁止双轨 | 00/05 |
+| F6 | host Tier-1 失败直接退出，可用性风险 | 严重 | 接受，新增 ADR-16；host 受限模式，worker/service 仍退出 | 04/08 |
+| F7 | 服务审计链称“权威副本”过强；HMAC 密钥存 DPAPI machine scope | 一般 | 接受，新增 ADR-17；改名请求日志，密钥 SYSTEM-only，仅 unlock/export 会签 | 06 |
+| F8 | Tauri capability 生成机制与回滚开关存在绕过风险 | 一般 | 接受，新增 ADR-18；P0-4 样例、GATE-10/12 | 03/07/08 |
+| F9 | 文档路径未带 `verthys-tauri/` 前缀；80 导出与基线一致，不构成问题 | 建议 | 接受，实施任务以仓库实际路径为准 | 02/08 |
+
+R4 范围裁决：
+
+- 值得做：构建门禁、网关 + 参数授权、静态核心 + 父进程校验、worker/service 加固、服务导入白名单
+- 条件做：服务拆分、服务请求日志、export/unlock 配额
+- 延期：宿主零口令、全量服务持久配额
+- 不做：内核 T1/T2/T3、TPM/Hello、原生渲染；与项目约束一致
+
+### R5 文档定稿复审
+
+结论：两轮一致性扫描共发现并修正 13 处问题；Batch 1 文档定稿可进入编码阶段。
+
+| 编号 | 发现 | 处置 |
+| --- | --- | --- |
+| R5-1 | GATE-04 与 GATE-12 都描述 policy/注册/capability 三者比对 | GATE-04 负责 policy↔capability，GATE-05 负责注册↔policy，GATE-12 只校验生成机制 |
+| R5-2 | B-05 标 GATE-04、B-12 标 GATE-12，门禁归属错误 | B-05→GATE-05，B-12→GATE-04 |
+| R5-3 | 03 引用 P2a-0，08 用 P0-4 做 Tauri ACL 样例 | 统一为 P0-4 |
+| R5-4 | AUDIT_APPEND 字段合计 80B，不能塞进 64B 固定请求 | 改为独立长度前缀消息；协议版本 +1；QUOTA_TAKE 用 64B 扩展 |
+| R5-5 | README 术语仍写 Tier-1 必须成功否则进程退出 | 改为 worker/service 退出，host 进入 Restricted |
+| R5-6 | Batch 表未列 ADR-14 的 Batch 1 schema | Batch 1 加 ADR-14；Batch 2 只做 export/unlock 持久化 |
+| R5-7 | W 列表仍包含 session_stop/set_hardening/module_open | 移入 S；分类台账与 GATE-11 约束 |
+
+二次扫描追加修正：
+
+- 00 ADR-14 移除 `diagnostics_export_logs`/`updater_export_logs` 的 `export_starts` 计数
+- 01 域 H 口令边界改为“Batch 3 前可在 unlock 路径短暂存在”
+- 08 完成定义的 Batch 1/2 E2E 集合与 §9 矩阵重新对齐
+- README/00 的 ADR 数量统一为 19
+- B-12 归属 GATE-04，新增 B-14 覆盖 GATE-12；00 ADR-09 第 12 项与 ADR-18 对齐
+- 04 失败模式与 Tier 分级对齐：worker RedirectionTrust Tier-1，host 失败进入 Restricted
 
 ## 3. 四个前提的落实位置
 
@@ -53,7 +102,7 @@
 | worker 父进程校验 | 02 | 启动状态机前置，五项校验，失败 0xE02 |
 | unlock 敏感化 | 03 | dialog_grant + 授权矩阵 + 审计 |
 | 边界补“同用户静默解锁” | 01 | 不能防清单第一条 |
-| mitigation 分级 fail-closed | 04 | 三进程矩阵，Tier-1 失败即退出 |
+| mitigation 分级 fail-closed | 04 | worker/service Tier-1 失败即退出；host 失败进入受限模式（ADR-16） |
 
 ## 4. 与代码事实的核对
 
@@ -78,6 +127,11 @@
 | 驱动安装已有受信签名校验 | `security-service/setup/setup_driver.c` |
 | 审计已有 HMAC 链 | `src-tauri/src/util/security/audit_log.rs` |
 | host mitigation 仅为审计态 | `src-tauri/src/security/patrol/background_patrol/os.rs` |
+| 核心完整性按自身模块定位，全零 `.vsec` 跳过 | `core/src/security/integrity/integrity.c` |
+| 生产构建对 DLL 注入 `.vsec`，注释明确全零等于失去防线 | `build_production.ps1` |
+| worker 与 DLL 有构建期配对记录 | `worker.artifacts.json`（构建目录）、`build_production.ps1` |
+| `security_session_stop`/`set_hardening` 可停守卫/关监控 | `src-tauri/src/security_commands/commands/session.rs` |
+| 服务安装逻辑当前在服务二进制内 | `security-service/CMakeLists.txt`、`docs/P2_SECURITY_SERVICE_PLAN.md` |
 
 未核对或不作为事实依据的内容：
 
@@ -91,35 +145,45 @@
 
 | 检查项 | 结果 |
 | --- | --- |
-| 六项结构决策均有对应文档 | 通过 |
+| 十九项决策均有对应文档 | 通过 |
 | 四个前提均有落实位置 | 通过 |
+| R4 九项发现均有 ADR/文档/验收落实 | 通过 |
 | 被否方案均有理由 | 通过 |
 | 冲突消解表覆盖已识别冲突 | 通过 |
+| 批次与接口冻结表已定义 | 通过 |
 
 ### 5.2 文档一致性
 
 | 检查项 | 结果 |
 | --- | --- |
-| README 索引的 9 份文档全部存在 | 通过 |
-| 错误码一致：`E_GATEWAY_*`、0xE02–0xE06、0xE10 | 通过 |
-| 配额阈值一致：50,000 / 3 / 10 / 5 / 100 | 通过 |
+| README 索引的文档全部存在 | 通过 |
+| 错误码一致：`E_GATEWAY_*`、0xE02–0xE07 | 通过 |
+| 配额类型/单位/阈值一致 | 通过 |
 | 文件名一致：`verthys_core_static.lib`、`VerthysSetup.exe`、`policy.toml` | 通过 |
-| 协议命令一致：`AUDIT_APPEND`、`QUOTA_TAKE` | 通过 |
-| 门禁编号一致：GATE-01–08、B-01–08 | 通过 |
+| 协议命令一致：`AUDIT_APPEND`、`QUOTA_TAKE`、`request_id` | 通过 |
+| 门禁编号一致：GATE-01–12、B-01–14 | 通过 |
 | 验收编号唯一：W/G/H/S/K/B/E2E 前缀不重叠 | 通过 |
+| Batch 1/2/3 范围在三份文档一致 | 通过 |
 
 ### 5.3 已消解的冲突
 
 | 冲突 | 消解 |
 | --- | --- |
 | host 启用 ACG 与 WebView2 JIT | host 不设 ACG，Tier-1 集合按 04 |
+| 静态链接与 `.vsec/.rhat` 完整性 | P1 spike 前置；未通过不得实施 ADR-01（ADR-10） |
+| 网关命令名授权与文件面越权 | 增加 path/stream grant（ADR-11） |
+| 安全降级命令与普通写类 | `session_stop`/`set_hardening` 归 S + confirm（ADR-13） |
+| host fail-closed 与可用性 | host 受限模式；worker/service 仍退出（ADR-16） |
 | 服务拆分与运行时驱动通信 | 只移出安装能力，IOCTL 保留 |
+| 服务拆分与 P2 安装方案 | ADR-06 取代 P2 第 24 条；运行时协议不变（ADR-15） |
 | unlock 安全与自动解锁体验 | dialog_grant + 启动后一次显式点击 |
 | `worker_init` 由前端调用却被归为内部类 | 调整为元数据类，全部审计 |
 | `photo_export_*` 未归类 | 归入敏感类 |
 | `check_disk_space`/`user_file_stat` 被过度分类 | 归入元数据类 |
 | 05 协议清单缺少 `QUOTA_TAKE` | 已补齐 |
-| `worker_init` 的 `dllPath` 参数与静态链接冲突 | 02 与 08 增加参数收敛任务 |
+| `worker_init` 的 `dllPath` 参数与静态链接冲突 | 02 与 08 增加参数收敛任务（P1-9 已完成，见 §12.11） |
+| 服务审计链“权威副本”与事实不符 | 改为服务请求日志，仅 unlock/export 会签（ADR-17） |
+| 全量配额与可执行性 | schema 先定稿，Batch 1 只执行已定义单位（ADR-14） |
 
 ### 5.4 可执行性
 
@@ -130,16 +194,20 @@
 | 每条验收有步骤与期望 | 通过 |
 | 每个阶段有回滚方式 | 通过 |
 | 未引入新进程、内核组件、原生渲染、TPM | 通过 |
+| 批次与阶段门禁已定义 | 通过 |
+| P1 完整性 spike 有失败处置 | 通过 |
+| Tauri ACL 生成有 P0 最小样例 | 通过 |
 
 ### 5.5 失败姿态
 
 | 检查项 | 结果 |
 | --- | --- |
-| 父进程校验失败不产生协议输出 | 通过 |
-| Tier-1 mitigation 失败即退出 | 通过 |
-| 策略缺失即拒绝 | 通过 |
+| 父进程/自签名/完整性失败不产生协议输出 | 通过 |
+| worker/service Tier-1 mitigation 失败即退出 | 通过 |
+| host Tier-1 失败进入受限模式，敏感命令拒绝 | 通过 |
+| 策略缺失、参数不匹配、grant 不匹配即拒绝 | 通过 |
 | 审计写入失败时敏感操作失败 | 通过 |
-| 配额服务不可用时敏感操作失败 | 通过 |
+| 配额服务不可用时 unlock/export 失败 | 通过 |
 
 ## 6. 未决项
 
@@ -147,22 +215,26 @@
 
 | 编号 | 事项 | 默认判断 | 确认角色 |
 | --- | --- | --- | --- |
-| O-01 | 配额阈值 50,000 / 3 / 10 / 5 / 100 | 采用默认值，灰度后调整 | 产品 |
+| O-01 | 配额阈值 50,000 / 3 / 10 / 5 / 100 | 采用默认值；Batch 2 灰度后调整 | 产品 |
 | O-02 | SignaturePolicy 切换阻断的时间点 | 连续两个发布周期审计无阻断后切换 | 安全 + 平台 |
-| O-03 | ExtensionPointDisable 对输入法的实际影响 | 验收通过则保留 Tier-1；不通过修订 ADR 降级 | 平台 |
-| O-04 | Setup 旧安装路径保留周期 | 一个发布周期 | 发布 |
+| O-03 | ExtensionPointDisable 对输入法的实际影响 | Full 通过则保留；不通过进入 Restricted，不降级 worker/service | 平台 |
+| O-04 | Setup 旧安装路径保留周期 | 不保留双路径；升级失败回退上一发布包 | 发布 |
 | O-05 | 性能回退阈值 20% | 超过需评审记录并给出优化任务 | 架构 |
-| O-06 | 服务链滚动大小 16MB × 8 | 按实际事件量调整 | 后端 |
+| O-06 | 服务请求日志滚动大小 16MB × 8 | 按实际事件量调整 | 后端 |
+| O-07 | 宿主零口令 | Batch 3 延期；未重新立项不实施 | 架构 + 安全 |
+| O-08 | 全量服务持久配额 | Batch 3 延期；Batch 2 只做 export/unlock | 产品 + 后端 |
+| O-09 | Tauri ACL 生成机制 | P0-4 最小样例必须通过；否则停止 P2a | 后端 |
+| O-10 | 服务不可用时 unlock/export | Batch 2 失败关闭；安装/修复流程给出明确诊断 | 产品 + 平台 |
 
 ## 7. 复审结论
 
-- 方案内部无阻断性缺陷
-- 方案内部无未消解的决策冲突
-- 所有设计项都有可执行的文件位置、完成判据与验收用例
+- Batch 1 无阻断性设计缺口；R4 的 F1–F3 已在 ADR-10/11/12/13 中落实
+- Batch 2 条件实施，前置条件是 Batch 1 阶段门禁通过
+- Batch 3 延期，不纳入本轮完成定义
 - 残余风险已在 `01-threat-model.md` 第 6 节逐条声明，无“能防”与“不能防”混写
 - 未引入超出项目约束的架构组件
 
-结论：可进入实施。实施前置条件为 O-01 至 O-06 的对应确认
+结论：**Batch 1 可进入编码阶段**，前置条件是 R5 文档定稿复审通过、P0 门禁通过、P1 完整性 spike S-1 至 S-6 可行；Batch 2 需 Batch 1 门禁通过后另行启动
 
 ## 8. 变更控制
 
@@ -173,6 +245,7 @@
 3. 在本文件追加变更记录：日期、变更编号、变更内容、批准角色、影响范围
 4. 若变更触碰 GATE 门禁或安全不变量，必须重新执行本文件第 5 节复审清单
 5. 未完成上述流程的代码变更不得合入
+6. 触碰批次边界、冻结接口或 Stage 门禁的变更，必须重新执行对应阶段门禁，不能只改文档
 
 ## 9. 复审记录表
 
@@ -180,4 +253,563 @@
 | --- | --- | --- | --- | --- |
 | R1 | 2026-12-06 | 六项初稿 | 需补四个前提 | 见第 2 节 |
 | R2 | 2026-12-06 | 修订稿 | 可实施 | 修正 host ACG 与 CFG 结论 |
-| R3 | 2026-12-06 | 生产方案全量 | 可实施 | 未决项 O-01–O-06 |
+| R3 | 2026-12-06 | 生产方案全量 | 可实施 | 后被 R4 修订 |
+| R4 | 2026-12-06 | 独立专家评审：文档 + 代码事实 | Batch 1 可实施；Batch 2 条件；Batch 3 延期 | F1–F9 见第 2 节 |
+| R5 | 2026-12-06 | 文档定稿一致性复审 | 通过；Batch 1 可进入编码阶段 | 见第 10 节 |
+| P0 | 2026-12-06 | P0 编码与阶段门禁 | 通过 | 见第 11 节 |
+
+## 10. 阶段复审流程
+
+每个核心阶段（P1/P2/P3/P4/P5）完成后：
+
+1. 实现者提交本阶段变更集、测试结果、未覆盖项与残余风险
+2. 独立专家评审团按 `AI-CODE-REVIEWER` 执行全链路审查：
+   - 变更符号、调用方、被调用方、数据模型、配置、迁移、测试、运维面
+   - 不只读 diff；必须读完整上下文与关键路径
+   - 安全专项：认证/授权、参数绑定、数据写入、不可逆操作、失败姿态
+3. 复审只审本阶段增量与上一阶段遗留项，但必须检查对 Batch 1 冻结接口的回归
+4. 有阻断不得进入下一阶段；有未处置严重项不得进入下一阶段
+5. 复审结论写入本文件，包含：范围、发现、证据级别、反证条件、处置、裁决
+6. 阶段门禁通过后，才允许启动下一阶段编码
+
+阶段复审不因交付压力、作者身份或“先上线再补”降低标准；发现与裁决以代码实际行为为准。
+
+## 11. P0 实施与阶段门禁记录（2026-12-06）
+
+### 11.1 交付物
+
+- `policy.toml`：164 条注册命令全量登记
+- `classification.md`：85 条 S/W 命令逐条理由；9 条 `reduces_protection=true`；42 条 `confirm=true`
+- `security/gateway/{mod,path,grant}.rs`：路径规范化与 dialog/path/stream grant 模型，14 个单测
+- `permissions/app.toml` + `capabilities/default.json`：`allow-app-commands` 权限集列出 164 条命令
+- `ci/tools/generate_app_permission.ps1`：从 `policy.toml` 确定性生成权限集
+- `ci/gates/run_gates.ps1`：GATE-01 至 GATE-12 报告模式
+- `tests/baseline/run.ps1`、`tests/perf/run.ps1`、`tests/e2e/product.ps1 -BuildDir`
+- `core/tests/perf/test_api_perf.c`：公共 API 扫描 1 万条、导出 1 千条基准
+
+### 11.2 验证证据
+
+| 项 | 命令/证据 | 结果 |
+| --- | --- | --- |
+| Gateway 单测 | `cargo test security::gateway --quiet` | 14 passed |
+| src-tauri 全量 | `cargo test --quiet` | 711 passed，2 ignored |
+| worker 全量 | `cargo test --quiet` | 207 passed，1 ignored |
+| 产品 E2E | `tests/baseline/run.ps1 -Quick`（build_test，caller auth off） | `api_product_e2e: 1 passed` |
+| 性能基线 | `tests/perf/run.ps1` | 6 passed，coverage 6/6；scan 10k=157ms，export 1k=156ms |
+| Core ctest | `ctest --test-dir build_test -C Release` | `verthys_tests` passed（317s）；ACG 2/2 passed |
+| 门禁报告 | `ci/gates/run_gates.ps1` | PASS=8 WARN=1 FAIL=2 SKIP=1 |
+| ACL 清单 | `gen/schemas/acl-manifests.json` | `allow-app-commands` 164 条，policy 缺失 0 |
+
+门禁 FAIL/WARN 说明：GATE-02（worker 仍导入 `verthys.dll`）与 GATE-09（worker 无 `.vsec/.rhat`）属于 P1 范围；GATE-03（服务仍含安装能力）属于 P4 范围；GATE-06 因未设置发布 pin 跳过。GATE-04/05/11/12 通过。
+
+### 11.3 独立复审处置
+
+| 发现 | 处置 | 状态 |
+| --- | --- | --- |
+| 只把 `verthys_preflight` 接入 AppManifest，会导致其余 163 条命令被 ACL 拒绝 | 改为 `permissions/app.toml` 单个权限集列出全部 164 条命令，capability 引用 `allow-app-commands` | 已修复并构建验证 |
+| 设备名 `con .txt`/`com1 .x` 可绕过保留名校验 | stem 去尾随空格/点后再比对，补单测 | 已修复 |
+| 分类台账用子串匹配，`verthys_lock` 被 `verthys_lock_persist` 掩盖 | 改为表格行精确命令名匹配 | 已修复 |
+| Enforce 模式把 SKIP 当通过 | Enforce 下 SKIP 计入失败 | 已修复 |
+| 性能脚本硬编码 coverage，0/0 也返回成功 | 解析实际执行用例，0/0 或缺项返回失败 | 已修复 |
+| 基线未记录 build_test/caller auth 差异 | `summary.json` 增加 `product_build_dir` 与 `caller_auth` | 已修复 |
+| `security_usb_rebind_device` 设备重绑未要求确认 | 策略表改为 `confirm=true` | 已修复 |
+| GATE-12 在 `acl-manifests.json` 缺失或条数不符时可能假通过 | 文件缺失/解析失败/allow 数与 app.toml 不一致均判 FAIL | 已修复 |
+| 既有 `src/util/fs/path.rs` 保留设备名校验未剥离尾随空格/点 | 比对前 `trim_end_matches([' ', '.'])`，补 `con .txt`/`com1 .x` 单测 | 已修复 |
+
+### 11.4 遗留项与处置
+
+| 编号 | 事项 | 处置要求 |
+| --- | --- | --- |
+| P0-OPEN-01 | 已关闭：新增 `api_perf_scan_export`，scan 10k=157ms、export 1k=156ms | 已纳入 `tests/perf/run.ps1` 6/6 覆盖 |
+| P0-OPEN-02 | 应用命令 ACL 只验证了构建期生成与清单覆盖，未跑运行时拒绝 E2E | P2 E2E 必须验证未 allow 命令被框架拒绝 |
+| P0-OPEN-03 | GATE-02/03/09 尚未 Enforce | P1/P4 按阶段转为硬门禁 |
+| P0-OPEN-04 | 已关闭：`build_test` core ctest 3/3 通过（主测试 + 两个 ACG 专项） | 已纳入 P0 证据 |
+| P0-OPEN-05 | 已修复：既有 `src/util/fs/path.rs` 保留设备名校验剥离尾随空格/点，补 `con .txt`/`com1 .x` 单测 | src-tauri 全量 711 passed |
+| P0-OPEN-06 | 已查明：init-only +45；scan-only +49；export-only +49；both +49；10 条与 10,000 条均为 +49。固定全局 provider/cache 约 45 + 单会话约 4，不是 scan/export/记录数泄漏。既有 `api_product_e2e` +185/+4 属同类既有资源计数 | 转入既有资源生命周期审计，单独治理；不阻断 P0/P1 |
+
+### 11.5 裁决
+
+P0 通过：策略表、分类台账、grant 模型、应用权限集、门禁骨架、功能与性能基线、core ctest 均已交付并有证据；P0-OPEN-05 已修复，P0-OPEN-06 已查明为固定全局句柄缓存 + 单会话固定开销，不是逐记录/逐扫描/逐导出泄漏，转既有资源生命周期审计；P0-OPEN-02/03 按阶段计划处理。
+
+## 12. P1 静态链接 Spike 记录（2026-12-06）
+
+### 12.1 范围与产物
+
+目标：在迁移生产 worker 之前，证明 Rust EXE 静态链接 C 核心后，S-1 至 S-6 完整性链路仍成立。本轮只做 spike，不修改 worker 的动态加载路径。
+
+| 产物 | 位置 | 说明 |
+| --- | --- | --- |
+| 静态核心库 | `core/CMakeLists.txt` → `verthys_core_static` | 与 `verthys_core` 同源对象库，`/MD`，不参与 `.def` 导出 |
+| Rust spike | `verthys-tauri/verthys-worker/spike-static-link/` | 独立 crate；`build.rs` 输出 `/MAP`、`/INCLUDE`（15 个 X 清单符号）、`/LTCG`、`/INCREMENTAL:NO` |
+| 驱动脚本 | `spike-static-link/run_spike.ps1` | 构建、`.rhat`、`.vsec`、签名、篡改与自签名全流程 |
+| 证据 | `build/spike-static-link/evidence.json` | 机器可读的门禁结果 |
+
+构建目录 `build_test`（`VERTHYS_REQUIRE_CALLER_SIG=OFF`、`VERTHYS_TEST_HOOKS=ON`），Release x64。生产 worker 的后续迁移必须使用 `build` 的 caller-auth 配置并重新验证。
+
+### 12.2 S-1 至 S-6 证据
+
+| 编号 | 检查 | 证据 | 结果 |
+| --- | --- | --- | --- |
+| S-1 | worker 链接 map 含 core 函数边界与 `.pdata` | 15/15 X 符号命中；`.pdata` 1046 条，14 个函数有精确边界；剩余 1 个走 rhash_gen 的“下一符号起点”回退 | 通过 |
+| S-2 | `rhash_gen --patch --xlist core` 生成 `.rhat` | `VRHT` v1，count=15；15 函数 / 3576 字节 / 283 重定位槽位 | 通过 |
+| S-3 | `.vsec` 注入后三槽非零 | `VESC` v2；text/rdata/rhat 三槽均非零；`Test-VsecBaseline=true` | 通过 |
+| S-4 | 签名在 `.vsec` 之后，签名不改写被哈希节 | 签名后 `Test-VsecBaseline=true`；`Get-AuthenticodeSignature=Valid`；签名者 `CN=Verthys, O=K1Super, C=CN` | 通过 |
+| S-5 | 干净通过、篡改 KILL/拒绝 | 干净 `vsec_rc=0`、`rhat_mismatches=0`；内存改 `vty_repo_read` 后 `rhat_after_tamper=1`；文件改 `.text` 后进程以 917510 终止 | 通过 |
+| S-6 | 自签名通过、patch 副本拒绝 | 干净 `WinVerifyTrust=0x00000000`；patch 副本 `0x80096010`（`TRUST_E_BAD_DIGEST`），退出 5 | 通过 |
+
+复现命令：
+
+```
+pwsh -NoProfile -ExecutionPolicy Bypass -File verthys-tauri/verthys-worker/spike-static-link/run_spike.ps1 -BuildDir build_test -Config Release
+ctest --test-dir build_test -C Release --output-on-failure
+```
+
+### 12.3 发现与处置
+
+**严重（既有，已修复）：`.vsec` 配置态验签被静默跳过**
+
+- 位置：`core/src/security/integrity/integrity.c` 的 `vsec_find_section`
+- 现象：函数每次查找都直接从当前文件位置 `fread` DOS 头，未先 `fseek(f, 0, SEEK_SET)`。`iv_verify_file` 在同一 `FILE*` 上依次查找 `.vsec` → `.text` → `.rdata` → `.rhat`；第一次命中 `.vsec` 后文件位置停在节表，后续 `.text/.rdata` 查找必然失败，`ok=0`，`iv_verify_file` 按“基础设施异常不误报”返回 0。
+- 触发条件：任何带有非零 `.vsec` 的构建进入 `integrity_verify_startup`。生产构建满足该条件。
+- 影响：`.vsec` 基线从未真正参与运行时比对；改写 `.text` 的篡改不会触发 `EMERG_SIG_INTEGRITY_FAIL`。构建期 `Test-VsecBaseline`（PowerShell）只验证文件字节，无法发现运行期跳过，因此该缺陷可长期不被构建门禁发现。
+- 证据：修复前 trace 为 `have_vsec=1 ... ok=0 t=0/0 r=0/0`；修复后干净文件 `ok=1 diff=0`，篡改文件 `ok=1 diff=255` 并 KILL。
+- 反证条件：若 `vsec_find_section` 在每次调用前已复位文件位置，或调用方每次重新打开文件，则本条不成立；当前代码两者均不满足。
+- 最小修法：`vsec_find_section` 入口增加 `fseek(f, 0, SEEK_SET)`；新增测试钩子 `integrity_test_find_sections` 与回归用例 `integrity_find_sections_after_first_match`，在同一 `FILE*` 上连续查找四节。
+
+### 12.4 回归与未覆盖
+
+| 项 | 结果 |
+| --- | --- |
+| Spike S-1 至 S-6 | PASS（证据见 12.2） |
+| Core ctest（`build_test`） | 3/3 passed，379.36s；新增 `.vsec` 节查找回归已注册并通过 |
+| `verthys_tests` 过滤 `integrity` | 3 passed，0 failed（含新增回归） |
+| worker 全量 | 207 passed，1 ignored，42.74s |
+| src-tauri 711 | 本轮 spike 未重跑；代码路径未改动。P1 全量阶段门禁必须重跑 |
+| 生产 `build` DLL | 未重建，避免覆盖既有签名与 `.vsec` 基准。P1 阶段门禁必须重建、重新注入 `.vsec` 并执行 W-09/W-10/W-11 |
+| 真实静态链接 worker | 未实施；本轮只验证链接与完整性机械链路 |
+
+### 12.5 裁决
+
+S-1 至 S-6 全部通过，P1 全量迁移可以启动。但 12.3 的 `.vsec` 缺陷是生产安全修复，必须作为 P1 的首个交付项：
+
+1. 生产构建重新编译 `verthys.dll` / `verthys-worker.exe`，重新注入 `.vsec`，并对干净与篡改副本执行 W-09/W-10/W-11。
+2. 任何全零 `.vsec` 或 `.rhat` 缺失的产物不得发布。
+3. 该修复由本轮 spike 实现者参与，独立评审团复审时按第三方视角重新构造反例，不得直接沿用本记录结论。
+4. 在修复进入生产前，既有已发布构建的 `.vsec` 运行期防护应视为未生效；发布负责人需评估是否需要撤回或重新发布。
+
+### 12.6 生产配置复验（2026-12-06）
+
+在 `build`（`VERTHYS_REQUIRE_CALLER_SIG=ON`、`VERTHYS_TEST_HOOKS=OFF`）重建 `verthys_core_static` 并重跑同一 spike：
+
+| 检查 | 结果 |
+| --- | --- |
+| S-1 | 15/15 符号；`.pdata` 1034 条，14 个精确命中，1 个回退 |
+| S-2 | `VRHT` v1，count=15 |
+| S-3 | `VESC` v2，三槽非零 |
+| S-4 | 签名后 `.vsec` 有效；签名者 `CN=Verthys, O=K1Super, C=CN` |
+| S-5 | 干净 `vsec_rc=0`、`rhat_mismatches=0`；内存补丁失配=1；文件篡改以 917510 终止 |
+| S-6 | 干净 `WinVerifyTrust=0`；patch 副本 `0x80096010` |
+
+复验前后 `build/core/Release/verthys.dll`、`verthys-worker.exe`、`verthys.artifacts.json`、`worker.artifacts.json` 的 SHA-256 未变化；本次只新增静态库，不覆盖既有签名产物。证据：`build/spike-static-link/evidence.json`（生产配置），`evidence-build_test.json`（测试配置）。
+
+生产 DLL/worker 的重建、`.vsec` 重注入、签名、配对记录刷新与 W-09/W-10/W-11 属于 P1-6/P1-7 的首个交付步骤。本轮不执行，避免留下“新 DLL + 旧 worker 绑定”的半迁移状态；P1 阶段门禁必须在发布前完成这一组验证。
+
+### 12.7 独立复审结论（2026-12-06）
+
+审查范围：12.1 列出的 spike 变更；P0 未提交的其它文件不在范围内。两项独立校验均确认以下证据成立。**无阻断项**；`vsec_find_section` 修复与静态链接机械链路通过，但仍有 2 项 P1 发布门禁/迁移设计缺口与 2 项一致性问题。
+
+| 编号 | 级别 | 发现 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| R-1 | 严重（发布门禁缺口） | 配置态 `.vsec` 的运行期 clean/篡改校验没有进入 core ctest 或 CI。现有测试只覆盖未配置跳过、缓存和四节查找；GATE-09 只检查 `.vsec` 非零与 `.rhat` 存在 | `core/tests/security/test_integrity_verify.c:21-39`；`ci/gates/run_gates.ps1:346-366` | P1 必须把 spike S-5 的运行期 clean/tamper 测试接入 GATE-09 或 build_production；不得只依赖手工 spike |
+| R-2 | 严重（迁移设计缺口） | `verthys_core_static` 复用 DLL 对象，包含 `DllMain`。静态 EXE 不调用 `DllMain`，`DisableThreadLibraryCalls` 与主动卸载路径的 `verthys_pepper_deinit` 不会执行；spike 未调用 `Verthys_Init/Deinit`，该差异未验证 | `core/CMakeLists.txt:445-464`；`core/src/api/lifecycle/dllmain.c:37-71` | P1 必须明确 EXE 生命周期：移除/替代 DLL 专用清理路径，W-03/W-14 覆盖静态 worker 的 Init/Deinit/unlock |
+| R-3 | 一般 | 设计文档静态 CMake 契约包含 `VERTHYS_STATIC_BUILD=1`，但实现未定义该宏；全仓库代码未使用该宏，`VERTHYS_API` 本就恒为空。文档的 Rust 链接库清单与实际 DLL 链接面不一致（`ole32/shell32` vs `shlwapi/psapi/ncrypt/tbs`） | `docs/vault-boundary/02-worker-identity-and-core.md:157-174`；`core/CMakeLists.txt:445-464`；`core/include/verthys.h:46-57` | 更新 02 文档与实现对齐，或实现该宏并注明无行为差异 |
+| R-4 | 建议 | spike 的 `build.rs` 硬编码 15 个 X 清单符号用于 `/INCLUDE`，与 `runtime_hash.h` 的 X-macro 重复；变更时会在 `rhash_gen` 处显式失败 | `verthys-tauri/verthys-worker/spike-static-link/build.rs:18-37`；`core/src/security/integrity/runtime_hash.h:88-103` | spike 可接受（失败显式）；P1 生产实现应移除 `/INCLUDE` 或从 X-macro 生成清单 |
+
+复审裁决：spike 变更可进入 P1 前置基线；R-1/R-2 必须在 P1 阶段门禁前关闭，R-3 在 P1 文档同步时关闭，R-4 在 P1-5 静态链接实现中处理。不得以“spike 已通过”替代发布前运行期验证。
+
+处置裁决（2026-12-06）：R-3 已修复——`02-worker-identity-and-core.md` 的 CMake 与 Rust 链接契约已与实现对齐，移除未使用的 `VERTHYS_STATIC_BUILD=1`，系统库清单与 `VERTHYS_CORE_LIB_DIR` 三库暂存契约同步。R-1/R-2/R-4 转为 P1 阶段门禁项，见 `08-implementation-acceptance.md` §3.4 的 P1-R1/P1-R2/P1-R4。spike 证据保留，P1 门禁通过前不得以 spike 结果替代发布前运行期验证。
+
+### 12.8 P1-5 静态链接实施记录（2026-12-06）
+
+#### 12.8.1 范围
+
+| 变更 | 位置 | 说明 |
+| --- | --- | --- |
+| 编译期符号表 | `verthys-worker/src/runtime/worker/core_api.rs` | 73 个 `Verthys_*` 符号；缺失在链接期失败，无 `GetProcAddress` 回退 |
+| 静态初始化 | `verthys-worker/src/runtime/worker/init.rs` | 取代 `dll.rs`：通知沙盒属性 → `Verthys_Init` → `GetContainerInfo` 版本预检 |
+| 调用点收敛 | `runtime/worker/{storage,security,scan,rotate,records,modules,container,import,keyfile}.rs` | 73 处 `lib.get` 全部替换为 `self.api.*`；可选符号分支按静态链接语义简化 |
+| 入口收敛 | `main_loop.rs`、`main.rs` | `run(sandbox_attrs)`；不再解析 DLL 路径（host 传参由 P1-9 收敛） |
+| 链接配置 | `verthys-worker/build.rs`、`Cargo.toml` | 静态库 + flatccrt/libsodium + 系统库；`/LTCG`、`/INCREMENTAL:NO`、`/MAP:<target>/<profile>/verthys-worker.map`；`/INCLUDE` 由 `runtime_hash.h` X-macro 生成（R-4 关闭）；删除 `libloading` 与 build 依赖 `sha2` |
+| 删除 | `runtime/worker/dll.rs`、`runtime/diagnostics.rs` | 动态加载与 `GetLastError` 诊断仅服务于 DLL 路径，随迁移删除 |
+
+#### 12.8.2 发现（严重，已修复）：静态 EXE 启动期 TLS 目录覆盖
+
+- 位置：`core/src/security/layer4_hook_defense/tls_callbacks.c`（原实现定义 `_tls_index` / `_tls_used`）
+- 现象：worker 链接静态核心后，任何启动（含测试 harness `--list`）在 `std::rt::lang_start_internal` 以 `0xC0000005` 崩溃。反汇编为 `mov eax, [_tls_index]` → `gs:[58h]` → TLS 槽基址，随后读取 `[rax+0xA9890]` 越界。
+- 根因：核心手工定义的 `_tls_used`（`StartAddressOfRawData` / `EndAddressOfRawData` = 0）覆盖了 Rust EXE 由 CRT 提供的 TLS 目录，使镜像 TLS 模板大小为 0；宿主 `#[thread_local]` 变量全部越界。DLL 形态不暴露该缺陷，因为 DLL 自身不使用编译器 TLS。
+- 触发条件：该对象被静态链接进任何使用编译器 TLS 的宿主可执行文件。
+- 修复：
+  1. `_tls_index` / `_tls_used` 拆分至 `tls_directory.c`，仅链接进 `verthys_core` DLL 与直接链接对象库的测试宿主；`verthys_core_static` 不包含该目录覆盖。
+  2. 静态库保留 `.CRT$XLB` 回调与显式 `.CRT$XLZ` 终止符（Rust CRT 不提供终止符，缺失时加载器会把后续 `.CRT$XPA` 数据当回调调用）。
+  3. `tls_loader.c` 显式引用注册项 `p_tls_callback`：静态库按需链接时强制拉取回调对象；运行期空注册项直接按完整性信号失败。
+- 回归：新增 `core_tls_marker_initialized` 测试，调用静态库 `tls_loader_init`，证明静态 EXE 启动时回调已执行、标记为 1。
+- 反证条件：若核心对象不定义 `_tls_used`，或静态库不包含该对象，则本条不成立；当前修复后两者均满足。
+
+#### 12.8.3 独立复审发现与处置（2026-12-06）
+
+| 编号 | 级别 | 发现 | 证据 | 处置 |
+| --- | --- | --- | --- | --- |
+| RV-1 | 阻断（本次引入，已修复） | `tls_directory.c` 只链接进 DLL 后，直接链接对象库的测试宿主（`verthys_tests`、`vty_g0a_crash`、`vty_g0a2_crash`、`verthys_scd_acg_test`、`vty_probe`、`vty_mem_host`）失去 TLS 目录；`tls_loader_init` 按完整性信号 KILL，测试进程被终止 | `core/tests/CMakeLists.txt` 六处对象库链接；`tls_loader.c` 标记校验 | 新增 `verthys_tls_directory_obj` 对象库，链接进 DLL 与上述测试宿主；`verthys_core_static` 保持排除。ctest 3/3 通过 |
+| RV-2 | 严重（既有，已修复） | Rust 侧容器探测结构仅 8B，C 端 `Verthys_GetContainerInfo` 每次执行 `memset(sizeof(VerthysContainerInfo))=112B`，越界写栈约 104B；新 `init.rs` 继续携带该写法 | `core/src/api/container/verthys_api_container_inspect.c:19`；`verthys-worker/src/runtime/ffi_types.rs` | 改为完整 `VerthysContainerInfoC` 并增加 x64 尺寸守卫（编译期断言 112B）；`cargo test` 208 passed |
+| RV-3 | 一般（已修复） | x86 下终止符 `/INCLUDE:p_tls_callback_end` 缺少前导下划线装饰 | `tls_callbacks.c` | 增加 `_WIN64` 条件分支 |
+| RV-4 | 一般（已修复） | X-macro 解析对行尾注释与缺少右括号不稳健；显式库目录的相对路径按进程 CWD 解析，与构建根语义不一致 | `verthys-worker/build.rs` | 解析拒绝非法条目、未终止清单 panic；显式目录统一按仓库根解析 |
+| RV-5 | 严重（P1-6 门禁，非本轮缺陷） | `/MAP` 同样作用于 bin 的 test 单元，`cargo test --release` 会用 harness 符号覆盖 `verthys-worker.map` | 复审实测 map 含 `main_loop...tests...` 符号 | P1-6 必须在 bin 链接后立即运行 `rhash_gen`，并在打补丁前校验 map 含全部 X 符号且不含 harness 符号；已写入 08 的 P1-6 完成判据 |
+
+复审裁决：阻断项 RV-1 与严重项 RV-2 已修复并回归；RV-3/RV-4 已修复；RV-5 转 P1-6 门禁。P1-5 可进入下一阶段。
+
+#### 12.8.4 验证证据
+
+| 项 | 结果 |
+| --- | --- |
+| `cargo check` | 通过 |
+| `cargo test` | 208 passed / 1 ignored（含新增 TLS 标记用例） |
+| release 空 pin | 构建失败（`build.rs` 拒绝缺 pin，符合 P1-2） |
+| release 带 pin | 构建通过；启动在 parent-check 以 `0xE02` 退出（预期） |
+| release map 关键符号 | 15/15 X 清单符号命中 |
+| release 导入表 | 无 `verthys.dll` |
+| 静态核心来源 | `build`（`VERTHYS_REQUIRE_CALLER_SIG=ON`、`VERTHYS_TEST_HOOKS=OFF`）Release |
+| core ctest（`build_test`，重建 DLL 与测试宿主） | 3/3 passed，293.79s |
+
+#### 12.8.5 未覆盖与后续门禁
+
+- `Verthys_Init` 之后的真实宿主会话（unlock/scan/rotate/Deinit）未在本轮执行；P1-R2 必须用 host 全流程覆盖。
+- DllMain 的 EXE 等价路径与 pepper 清理语义仍未完成（P1-R2 剩余部分）；TLS 加载标记链路已由 12.8.2 关闭。
+- 本轮改动了 `tls_callbacks.c`、`tls_loader.c` 并新增 `tls_directory.c`，生产 DLL 尚未重建；P1-6/P1-8 必须重建 DLL、重新注入 `.vsec`、签名并刷新配对记录。
+- `build_production.ps1` 尚未设置 `VERTHYS_CORE_LIB_DIR` 单一暂存目录；`worker.artifacts.json` 仍按 worker↔DLL 绑定；分别由 P1-6/P1-8 与 P1-10 收敛。
+
+裁决：P1-5 静态链接实现完成，R-4 关闭；P1-R2 的 TLS 生命周期部分完成，pepper 清理与运行期全流程仍为 P1 门禁项。P1-5 变更在进入下一阶段前必须经过独立复审。
+
+### 12.9 P1-R2 静态 EXE 生命周期（2026-12-06）
+
+#### 12.9.1 实现
+
+| 变更 | 位置 | 说明 |
+| --- | --- | --- |
+| 进程级清理单一实现 | `core/src/api/lifecycle/process_shutdown.{c,h}` | `verthys_process_shutdown()` = TLS 状态收尾 + 胡椒内存清零；DLL 卸载与静态 EXE 显式关闭共用 |
+| DLL 路径收敛 | `core/src/api/lifecycle/dllmain.c` | `DLL_PROCESS_DETACH(lpvReserved==NULL)` 改为调用同一清理函数，删除重复调用 |
+| 静态 EXE 接线 | `verthys-worker/src/runtime/worker.rs`、`init.rs`、`core_api.rs` | `Worker::Drop` 在 `Lock → Deinit` 后调用内部符号 `verthys_process_shutdown`；该符号不进入 `.def` 导出面 |
+| 回归用例 | `core/tests/security/test_pepper_lifecycle.c` | Init → Deinit 后胡椒仍可用（进程级语义）；显式 shutdown 后 `verthys_pepper_get()==NULL` 且来源为 NONE；用例结束恢复进入前状态 |
+
+#### 12.9.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `verthys_tests.exe pepper_process_shutdown_clears_material` | 1 passed，0 failed |
+| core ctest（`build_test`，重建测试宿主） | 3/3 passed，291.53s |
+| worker `cargo test` | 208 passed / 1 ignored |
+
+#### 12.9.3 未覆盖
+
+- W-03/W-14 的 host 全流程（真实 `Verthys.exe` 启动 worker、unlock/Deinit）未执行；需 P1-9 参数收敛与 P1-8 打包后由 host E2E 覆盖。
+- 静态库中的 `DllMain` 对象未被引用，不参与 EXE 生命周期；其存在性由 P1-R2 复审确认，无启动副作用。
+
+#### 12.9.4 独立复审（2026-12-06）
+
+裁决：可合并（附建议），无阻断/严重项。
+
+| 编号 | 级别 | 发现 | 处置 |
+| --- | --- | --- | --- |
+| RA-1 | 一般 | 清理用例只断言 `get()==NULL` 与来源 NONE；若清零实现被回退、只改状态标志，用例仍通过 | 保存清理前静态缓冲地址，shutdown 后逐字节断言为 0；恢复副本用易失循环清零 |
+| RA-2 | 一般（既有注释） | `verthys_pepper.h` 称“进程退出/Deinit 时清零”，与“Deinit 不清理”的实际语义冲突 | 注释改为仅 DLL detach / `verthys_process_shutdown` 清零 |
+| RA-3 | 建议 | Drop 注释未提及进程级清理 | worker.rs/main_loop.rs 注释同步 |
+
+### 12.10 P1-6 worker `.vsec/.rhat` 重建（2026-12-06）
+
+#### 12.10.1 实现
+
+| 项 | 位置 | 说明 |
+| --- | --- | --- |
+| 静态库暂存 | `build_production.ps1` 阶段 2 | `verthys_core_static.lib` + `flatccrt.lib` + `libsodium.lib` 统一暂存到 `build/worker-libs`，设置 `VERTHYS_CORE_LIB_DIR` |
+| map 门禁 | 同上 | 校验 15 个 X 符号全部命中、map 不含 `libtest`（防止 `cargo test --release` 覆盖）；符号清单从 `runtime_hash.h` 派生 |
+| `.rhat` 补丁 | 同上 | `rhash_gen --patch worker.exe --map worker.map --xlist core`，失败即构建失败 |
+| `.vsec` 注入 | 同上 + `scripts/lib/vsec.ps1` | `.rhat` 之后注入；注入后自校验 |
+| 签名顺序 | 同上 | 链接 → `.rhat` → `.vsec` → Authenticode → `.vsec` 复核；签名后失配即构建失败 |
+| `-SkipWorker` | 同上 | 复用前校验 DLL/worker 绑定哈希、`.vsec` 基准与 `.rhat` 结构；签名与 `-SkipWorker` 互斥（构建脚本拒绝） |
+| 最终交付复核 | `build_production.ps1` 阶段 5 | 对打包路径上的 worker 再次执行 `.vsec` 基准校验 |
+| GATE-09 硬化 | `ci/gates/run_gates.ps1` | 优先检查打包产物；`.vsec` 使用与构建期相同的 HMAC 实现；`.rhat` 校验 magic/version/count（count 从 X-macro 派生）与条目边界 |
+
+#### 12.10.2 证据（本地 profile，`-SkipCore -SkipService -SkipTauri`）
+
+| 项 | 结果 |
+| --- | --- |
+| worker map | 15/15 X 符号；无 `libtest` |
+| `.rhat` | `VRHT` v1，count=15；15 函数 / 9373 字节 / 2854 重定位槽位 |
+| `.vsec` | 128 字节基准非零（101 个非零字节）；`Test-VsecBaseline=True` |
+| 签名顺序 | worker 签名后 `Test-VsecBaseline=True` |
+| 篡改副本 | 翻转 `.text` 一字节后 `Test-VsecBaseline=False`（拒绝） |
+| GATE-09 | PASS：`.vsec` 基准有效，`.rhat` 覆盖 15 个 X 符号 |
+| 产线阶段 | 阶段 2/3/5 全部通过；`build_production.ps1` 退出码 0 |
+
+#### 12.10.3 未覆盖与遗留
+
+- W-11 的运行期 KILL 未执行：手工启动 release worker 会在 parent-check 以 `0xE02` 先退出，无法观测 `integrity_verify_startup`；需 P1-9 后的 host E2E（或签名宿主靶场）验证。
+- GATE-02 仍 FAIL（worker 导入/打包资源仍引用 `verthys.dll`），属 P1-7/P1-9 范围；GATE-03 属 P4。
+- 本地 profile 未启用 production 更新端点；生产证书/时间戳签名链路需在发布构建中复跑。
+
+#### 12.10.4 独立复审与加固（2026-12-06）
+
+裁决：通过（附建议），无阻断/严重项。以下可验证缺口已在本轮修复：
+
+| 编号 | 级别 | 发现 | 处置 |
+| --- | --- | --- | --- |
+| RB-1 | 一般 | map 只校验 X 符号存在，未绑定当前 exe；`cargo test --release` 覆盖或旧 map 可能被误用 | 校验 map 头 `Timestamp` 等于 PE `TimeDateStamp`，不一致即构建失败 |
+| RB-2 | 一般 | `Find-BuiltArtifact` 递归搜索可能选中 `worker-libs` 暂存或 Debug 库 | 排除 `worker-libs`；三库禁止 Debug；Release/非 Release 配置必须一致 |
+| RB-3 | 一般 | `-SkipWorker` 只校验 `.vsec`，未校验 `.rhat` 结构 | 新增 `Test-WorkerRhat`（节边界、magic/version/count、条目与 x_index 唯一性），构建与复用路径共用 |
+| RB-4 | 一般 | GATE-09 的 `.rhat` 边界按文件长度而非节 RawSize；未校验 x_index | 按 RawSize 截断；x_index 必须唯一且 `< count` |
+| RB-5 | 一般（文档） | 文档称 GATE-09 校验签名顺序/Authenticode，实际由 `build_production.ps1` 固定；签名与 `-SkipWorker` 互斥 | 07/09 表述已改为“GATE-09 校验最终字节有效性，签名顺序由构建脚本保证” |
+
+加固后复跑：`build_production.ps1`（本地 profile）阶段 2/3/5 全通过；`.rhat` VRHT v1 count=15；签名后 `.vsec` 仍有效；GATE-09 PASS；core ctest 3/3 passed（308.47s）；worker cargo test 208 passed / 1 ignored。
+
+### 12.11 P1-9 worker_init 参数收敛（2026-12-06）
+
+#### 12.11.1 实现
+
+| 变更 | 位置 | 说明 |
+| --- | --- | --- |
+| 命令签名 | `src-tauri/src/controller/vault/worker_controller.rs` | `worker_init(app, state)` 移除 `_dll_path`；删除 DLL 解析、存在性与 SHA-256 完整性预检 |
+| 预检收敛 | 同上；`infrastructure/fs/path_resolver/{pe,deps}.rs` | 只校验 worker：x86_64 架构 + 导入依赖（VC++ 运行库/系统 DLL）；`check_dll_dependencies` 合并为 worker 依赖检查的一部分 |
+| 进程启动 | `worker/session/lifecycle.rs`、`worker/platform.rs` | `WorkerSession::spawn(worker_exe)` 不再附加 DLL 路径；Release 安装目录归属校验只针对 worker |
+| 预检缓存 | `state/worker_lifecycle.rs` | `SetupCache` 删除 `dll_path` / `integrity_verified`，仅保留 worker 路径与依赖结论 |
+| 前端 IPC | `src/lib/ipc/worker.ts` | `workerInit()` 无参数；`preloadWorker` 同步；注释移除 DLL 描述 |
+| 调用点/测试 | `e2e_rotate.rs`、`worker/e2e_measure/*`、`worker/session/tests.rs` | 移除 `String::new()` 第三参数与 `VERTHYS_WORKER_E2E_DLL` / `VERTHYS_A18_DLL` 依赖 |
+| 脚本/文档 | `tests/attack/a18-suspend.ps1`、`scripts/dev/dev_runtime.ps1`、`docs/BUILD.md` | 删除 DLL 环境变量；构建文档改为静态链接 + map/`.rhat`/`.vsec`/签名顺序 |
+
+保留项：更新器健康检查仍使用 `resolve_dll_path` / `verify_dll_integrity` 校验已安装 DLL；该路径的最终去留由 P1-7（移除 DLL 交付）收敛。
+
+#### 12.11.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `cargo check`（src-tauri） | 通过 |
+| `cargo check --tests`（src-tauri） | 通过（含 e2e_measure/session 测试模块） |
+| `cargo test --lib`（src-tauri） | 710 passed / 2 ignored |
+| P1-9 定向用例 | path_resolver 11、worker_init_error 2、setup_cache 1、spawn runtime 1 全通过 |
+| 前端 `npx vue-tsc --noEmit` | 通过 |
+| 前端 `npm test` | 106 files / 1073 tests passed |
+| 真实 worker E2E（无 DLL 参数） | `worker_native_staged_smoke_e2e`：debug worker 以无参数 spawn，完成 `v4_create` → 暂存导入（4.2MB，2 chunks），1.1s；证明宿主不再需要 DLL 路径且 IPC/容器链路可用 |
+
+#### 12.11.3 未覆盖
+
+- W-03/W-14 的真实 host 启动 + unlock E2E 未执行；需在 P1-8 完成安装包/宿主构建后运行。
+- `scripts/dev/dev_runtime.ps1` 的 release dev worker 静态库来源（`build_dev` 尚未产出 `verthys_core_static.lib`）未收敛，属 P1-7/开发链路改造。
+- GATE-02 仍 FAIL（打包资源仍含 `verthys.dll`），由 P1-7 删除交付物。
+- `.github/workflows/{rust-frontend,release-materials,core}.yml` 仍设置 `VERTHYS_DLL_PATH` 且未注入 `VERTHYS_CORE_LIB_DIR` / `VERTHYS_PUBLISHER_SHA256`；release worker 在 CI 会因缺 pin/静态库失败。属 P1-8 CI 门禁改造，本轮未改，禁止把 CI 绿灯当作 P1-9 证据。
+
+#### 12.11.4 独立复审与加固（2026-12-06）
+
+裁决：通过 / 可合并（附建议），无阻断或严重项。已修复：
+
+| 编号 | 级别 | 发现 | 处置 |
+| --- | --- | --- | --- |
+| R9-1 | 一般 | `tests/e2e/worker-smoke.ps1` 仍把 DLL 作为 worker 位置参数并强制 DLL 存在，P1-7 删除 DLL 后门禁必失败 | 删除 `-Dll` 参数、存在性断言与 `ArgumentList` 项 |
+| R9-2 | 一般 | `tests/attack/a18-suspend.ps1` 的 OutJson 残留 `dll = $Dll`（参数已删除，输出 null） | 删除该字段 |
+| R9-3 | 一般（文档） | BUILD.md 阶段 3 仍称 worker 编译期绑定 DLL 哈希；CONFIGURATION.md 仍称阶段 2 使用 `VERTHYS_DLL_PATH` | 更新为静态链接 + map/`.rhat`/`.vsec`/签名顺序；worker/核心配对由 P1-10 收敛 |
+| R9-4 | 建议 | `DllNotFound`/`IntegrityFailed` 命名与注释仍残留 DLL 语义；setup 预检被描述为启动时执行 | 注释标注历史命名/更新器专用；预检描述改为首次 `worker_init` 惰性执行 |
+
+未修复（已记录为后续门禁）：CI workflows 的静态库/pin 注入（P1-8）、`build_dev` 静态库产物（P1-7）、更新器 DLL 校验去留（P1-7）。
+
+### 12.12 P1-7 删除 DLL 交付（2026-12-06）
+
+#### 12.12.1 实现
+
+| 变更 | 位置 | 说明 |
+| --- | --- | --- |
+| Tauri 资源 | `src-tauri/tauri.conf.json` | `bundle.resources` 删除 `verthys.dll`；仅保留服务载荷 |
+| staging 单一生产者 | `scripts/build/stage_bundle_assets.ps1` | 只部署 worker；删除历史遗留的 `src-tauri/verthys.dll` 与 Tauri target DLL 副本 |
+| 打包清单 | `scripts/lib/artifacts.ps1` | schema 2（worker-only）：channel/version/producer/worker hash；删除 DLL、契约与 worker↔DLL 配对字段 |
+| Rust 构建门禁 | `src-tauri/build.rs` | 删除 `VERTHYS_DEV_DLL_PATH`、`dll_hash.rs`、DLL 契约读取与 DLL/契约校验；只校验 worker 哈希、通道与 `VERSION` |
+| 更新器健康检查 | `src-tauri/src/updater/apply/health.rs` | 删除 `dll_integrity` 项；保留 worker 就绪与 ABI 检查 |
+| 路径/诊断 | `path_resolver`、`DiagInfo` | 删除 `resolve_dll_path` / `verify_dll_integrity` / `get_dll_hash_prefix` / `dll_hash` 模块；`DiagInfo` 删除 `dll_exists`/`dll_hash` |
+| 产线 | `build_production.ps1` | 阶段 3 只部署 worker；阶段 5 删除 DLL 打包副本校验与清单 DLL 字段；允许签名构建复用 `-SkipWorker`（worker 已不绑定 DLL 摘要） |
+| 开发链路 | `dev_runtime.ps1`、`dev_app_launcher.ps1`、`build_dev.ps1` | worker 构建改用 build_dev 静态库并设置 pin；dev stage 只同步 worker；启动器不再要求 dev DLL |
+| `-SkipWorker` | `build_production.ps1` | 复用前校验 worker 哈希、`.vsec`、`.rhat` 与签名（签名启用时） |
+
+#### 12.12.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `cargo check` / `cargo check --tests`（src-tauri） | 通过 |
+| `cargo test --lib`（src-tauri） | 709 passed / 2 ignored |
+| 前端 `npx vue-tsc --noEmit` / `npm test` | 通过；106 files / 1073 tests |
+| 产线（`-SkipCore -SkipWorker -SkipService -SkipTauri`） | 阶段 1.1/1.2/2/3/5 通过；`bundle-assets.json` schema 2；worker-only 清单校验通过 |
+| GATE-02 | PASS：worker 无 `verthys.dll` 导入 |
+| GATE-07 | PASS：发布包不含 DLL/PDB/测试二进制 |
+| GATE-09 | PASS：worker `.vsec` 有效，`.rhat` 覆盖 15 个 X 符号 |
+| 交付路径 | `src-tauri/verthys.dll`、`binaries/verthys.dll`、`target/{debug,release}/verthys.dll` 均不存在 |
+
+#### 12.12.3 未覆盖
+
+- 完整 Tauri/NSIS 安装包构建与安装后运行未执行（P1-8）；当前验证使用 `-SkipTauri`。
+- GitHub Actions 真实执行未验证（临时证书、三库路径、`GITHUB_ENV` 传递）；本地等价链路已验证（§12.12.4）。
+- `worker.artifacts.json` 已由 P1-10 收敛为 worker/core 静态库配对（§12.13）。
+- `build_dev.ps1` 的完整 dev 启动链路未实跑；dev core 静态库暂存已改为 `build_dev` 三库。
+
+#### 12.12.4 复审与修复（2026-12-06 第二轮/第三轮）
+
+**第二轮独立复审**（交付链路、运行时与门禁，两个只读 Agent）：
+
+- 交付链路裁决「拒绝合并」：2 阻断 + 1 高风险待决。
+  - CI 的 worker 测试/clippy step 未继承 `VERTHYS_CORE_LIB_DIR`，dev/test profile 的 `build.rs` 在干净 runner 必 panic。
+  - `local-script-smoke` 以无证书 local profile 重建 release worker，`build.rs` 因缺 `VERTHYS_PUBLISHER_SHA256` 必 panic。
+  - CI 临时自签证书未入信任库，`Assert-VerthysAuthenticodeSignature` 要求 `Status=Valid`；本地已复现 `UnknownError`（不受信任根）。
+- 运行时与门禁裁决「修改后复审」：1 严重 + 2 一般。
+  - GATE-09 的 `Get-WorkerBinary` 会回退到开发/测试 worker，可能校验非交付字节。
+  - GATE-07 的 PDB 检查因枚举仅含 `.exe/.dll` 成为死代码。
+  - dev worker 新鲜度未校验 stamp schema。
+
+**修复**：
+
+| 发现 | 修复 |
+| --- | --- |
+| CI worker 测试/clippy 缺静态库 | `Stage-VerthysCiWorkerLibs` 将 `VERTHYS_CORE_LIB_DIR` 写入 `$GITHUB_ENV`（UTF-8、`\n` 行尾），后续 step 继承 |
+| local 无证书 release worker | worker `build.rs` 增加显式 `VERTHYS_ALLOW_UNSIGNED_RELEASE=1` 放行；`build_production.ps1` 仅在 local 未启用签名时设置并在 release 构建后清除；production 仍 fail-fast |
+| CI 自签证书不受信 | `Initialize-VerthysCiSigning` 用 certutil 写入 `CurrentUser Root`；`Remove-VerthysCiSigning` 删除 Root/My/PFX/env；三个 workflow 以 try/finally 清理；初始化中途失败由 catch 就地回收 |
+| GATE-09 校验错对象 | `Get-WorkerBinary` 只接受 `src-tauri/binaries` 的 staged worker；缺失即 FAIL；新增与 `bundle-assets.json` 的 `worker.sha256` 一致性校验 |
+| CI 完整性链与生产不对称 | `Complete-VerthysCiWorker` 新增 map Timestamp↔PE TimeDateStamp、X 清单符号齐全、`.rhat` magic/version/count/entries 校验；签名后调用 `Assert-VerthysCiWorkerVsec` 复核 `.vsec` |
+| 三库配置混用 | CI 暂存优先 Release，仅 Debug 命中即失败 |
+| dev stamp schema | `Test-VerthysDevWorkerUpToDate` 增加 `schema == 2` |
+| GATE-07 PDB 死代码 | 在 `src-tauri/binaries` 与 `src-tauri/target/release/bundle` 检查 PDB；GATE-07 用 List 构建失败集合 |
+| GATE-05/12 PS5.1 差异 | 门禁文本读取统一 `-Encoding UTF8`，PS5.1 与 PS7 结果一致 |
+| 新阻断：stage 脚本 PS5.1 解析失败 | `stage_bundle_assets.ps1`（及 `dev_runtime.ps1`、`a18-suspend.ps1`、`product.ps1`）改为 UTF-8 with BOM；PS5.1/PS7 `Parser::ParseFile` 均 0 错误 |
+| 健康检查文案/残留 DLL 描述 | `abi_negotiation` 改为「worker 会话存活且已完成就绪握手」；相关 Rust/前端注释改为静态核心/worker |
+
+**第三轮聚焦复审**：原阻断已修复，裁决「可合并（附建议）」；两项一般项（初始化失败清理窗口、`defense.rs` 导入时序注释）与错误码示例已按建议修正。
+
+**最终验证证据**：
+
+| 项 | 结果 |
+| --- | --- |
+| src-tauri `cargo check --tests` / `cargo test --lib` | 通过；709 passed / 2 ignored |
+| worker `cargo test`（`VERTHYS_CORE_LIB_DIR=build/worker-libs`） | 208 passed / 1 ignored |
+| 前端 `vue-tsc --noEmit` / `npm test` | 通过；106 files / 1073 tests |
+| 产线 local 重建 worker（无 `-SkipWorker`） | 成功；`.rhat` 15 符号、`.vsec` 注入、签名与复核通过；staging + schema 2 清单通过 |
+| 产线 skip（`-SkipCore -SkipWorker -SkipService -SkipTauri`） | 成功；manifest 与 worker 哈希一致 |
+| GATE PS7 / PS5.1 | 均 PASS=10 FAIL=1（GATE-03 属 P4）SKIP=1（GATE-06 未设 pin） |
+| CI helper 本地全链路 | 三库暂存 3 个；map/X 清单/`.rhat`/`.vsec` 校验通过；临时证书签名后 `Status=Valid`，Root/My 清理后无残留 |
+| release worker 无 pin 行为 | 未设 allow 时 build.rs panic；`VERTHYS_ALLOW_UNSIGNED_RELEASE=1` 时通过 |
+| 交付面 | `src-tauri/verthys.dll`、`binaries/verthys.dll`、`target/{debug,release}/verthys.dll` 均不存在 |
+
+**遗留（不阻断 P1-7，已分配后续阶段）**：
+
+- 完整 Tauri/NSIS 构建、安装后运行与 CI 真实执行未验证（P1-8）。
+- GitHub Actions 实跑（临时证书、三库路径、`GITHUB_ENV`）未执行；本地等价链路已验证。
+- `worker.artifacts.json` 已由 P1-10 收敛为 worker/core 静态库配对（§12.13）；`ErrorCode::DllNotFound` 命名保留（P1-10 后续命名清理）。
+- 更新器健康检查 `check_worker` 的内层 3s 等待与外层 30s 超时不一致（既有，不属 P1-7；交 P1-8 评估）。
+- `tests/gate.ps1` 的 release worker 构建未注入静态库/pin（既有，人工门禁，不在 P1-7 CI 链路）。
+- PS5.1 下部分未改动的测试脚本仍无 BOM（既有，不在本次范围）。
+
+**裁决**：P1-7 在声明的覆盖范围内「可合并（附建议）」；P1 阶段发布门禁仍以 P1-8 的完整构建与 CI 实跑为最终条件。
+
+### 12.13 P1-10 worker/core 静态库配对（2026-12-07）
+
+#### 12.13.1 实现
+
+| 变更 | 位置 | 说明 |
+| --- | --- | --- |
+| 绑定记录 schema 2 | `build_production.ps1` | `build/core/worker.artifacts.json` 记录 `core_static_sha256`、`flatccrt_sha256`、`libsodium_sha256`、`worker_sha256`、`rhash_symbols`、`built_at`；删除 `dll_sha256` |
+| 统一库解析 | `Get-CurrentWorkerCoreLibs` | worker 构建与 `-SkipWorker` 共用同一函数解析当前 Release 三库并校验同配置；以 `build/core/verthys.artifacts.json` 的 `config` 为权威来源，覆盖 Ninja 单配置 Debug 无法靠路径段识别的情况 |
+| 构建期校验 | 阶段 2 | 三库暂存后逐库复算 SHA-256，与源库一致才允许继续构建；链接完成后再次复核暂存库，防止复制校验后、链接期间被改写；清除 `VERTHYS_THIRD_PARTY_LIB_DIR`，防止 build.rs 从暂存目录之外链接第三方库 |
+| 复用校验 | 阶段 2 `-SkipWorker` | schema 必须为 2 且六个字段齐全；当前源库哈希、`build/worker-libs` 暂存副本哈希必须与记录一致；`rhash_symbols` 必须等于当前 X 清单；worker 哈希、`.vsec`、`.rhat`、签名仍按原流程校验 |
+| 字段完整性 | `Assert-VerthysStampSha256` | 三库与 worker 哈希必须是完整 64 位小写十六进制；短/空字段给出「记录缺失或损坏」而不是 Substring 异常 |
+| 失败提示 | 同上 | 任一库/暂存副本/worker 字节变化、旧 schema、缺字段或配置非 Release 均要求去掉 `-SkipWorker` 重建 |
+
+#### 12.13.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 记录生成 | local 产线重建成功；stamp schema 2，三库与 worker 哈希齐全，`rhash_symbols=15` |
+| 正常复用 | `-SkipWorker` 连续通过 |
+| 源库变化 | 篡改 stamp `core_static_sha256` → 拒绝：`worker 绑定的静态库已变化: verthys_core_static.lib` |
+| 暂存副本变化 | 篡改 `build/worker-libs/verthys_core_static.lib` → 拒绝：`静态库暂存副本与绑定记录不一致` |
+| 旧 schema | stamp `schema=1` → 拒绝：`worker 绑定记录 schema=1 不支持（需要 2）` |
+| worker 变化 | 向 worker 追加字节 → 拒绝：`worker 产物已被改动` |
+| 第三方目录污染 | 构建时设置 `VERTHYS_THIRD_PARTY_LIB_DIR` 指向空目录 → 脚本清除后构建成功 |
+| 短/空哈希 | stamp `worker_sha256=abc` → 拒绝：`字段 worker_sha256 缺失或损坏` |
+| 大小写不符 | stamp 哈希改为大写 → 拒绝：`字段 core_static_sha256 缺失或损坏` |
+| 缺诊断字段 | 删除 `rhash_symbols` / `built_at` → 分别拒绝并提示重建 |
+| 配置非 Release | 将核心契约 `config` 改为 `Debug` → 拒绝：`核心产物配置不是 Release` |
+| 恢复后 | 还原 stamp、暂存库、worker 与契约 → `-SkipWorker` 再次通过 |
+| 门禁 | PS7 与 PS5.1 均 PASS=10 FAIL=1（GATE-03 属 P4）SKIP=1（GATE-06 未设 pin） |
+
+#### 12.13.3 未覆盖
+
+- 真实 core 重建导致源库变化的场景用 stamp/暂存篡改模拟同一哈希差异路径，未执行一次完整 core 重建后验证 `-SkipWorker` 拒绝；下次 core 重建时应按同一逻辑生效。
+- `Find-BuiltArtifact` 多命中时仍取首个 Release；当前布局每库仅一份源产物，未加唯一性断言，作为构建卫生项保留。
+- 完整安装包、CI 实跑与 host E2E 仍归 P1-8。
+
+#### 12.13.4 复审与修复（2026-12-07）
+
+独立复审裁决「修改后复审」：无阻断，1 严重 + 4 一般。已全部处置：
+
+| 发现 | 级别 | 修复 |
+| --- | --- | --- |
+| `VERTHYS_THIRD_PARTY_LIB_DIR` 未被清除，worker 可能链接暂存目录之外的第三方库而记录仍指向暂存副本 | 严重 | `build_production.ps1`、`ci_signing.ps1`、`dev_runtime.ps1` 在设置 `VERTHYS_CORE_LIB_DIR` 后清除该变量；污染空目录构建实测通过 |
+| Ninja 单配置 Debug 无法通过路径段识别 | 一般 | `Get-CurrentWorkerCoreLibs` 读取核心产物契约 `config`，非 `Release` 直接拒绝；契约 Debug 实测拒绝 |
+| 短/空哈希在拼接诊断信息时 Substring 越界 | 一般 | 新增 `Assert-VerthysStampSha256`，要求完整 64 位小写十六进制；短哈希实测给出明确错误 |
+| `rhash_symbols`/`built_at` 未校验，与「字段齐全」文档不一致 | 一般 | `-SkipWorker` 强制校验 `rhash_symbols == 当前 X 清单条数` 与 `built_at` 非空 |
+| `BUILD.md` 参数表仍写「仅校验 worker 存在」 | 一般 | 更新 `-SkipCore`/`-SkipWorker` 行为描述 |
+| 建议：复制校验与链接之间仍有 TOCTOU 窗口 | 建议 | 链接完成后、写绑定记录前再次复核三库暂存副本哈希 |
+
+复审未覆盖：真实 core 重建、完整 CI/安装包与 host E2E；建议项（多命中唯一性断言）保留为构建卫生项。
+
+二次聚焦复审裁决「可合并（附建议）」：原严重项与 4 个一般项确认修复，无新增阻断/严重。两条建议已处置——哈希字段改为严格小写校验（`-cnotmatch`），`BUILD.md` 阶段 2 示例补充清除 `VERTHYS_THIRD_PARTY_LIB_DIR`；同时修复 `-SkipService` 同类短哈希诊断越界。
+
+### 12.14 P1-8 完整构建、安装与 host E2E（2026-12-07）
+
+#### 12.14.1 实现与修复
+
+| 项 | 说明 |
+| --- | --- |
+| 版本 | 根 `VERSION` 采用 5.1.5；`ci/sync_version.ps1` 同步两个 `Cargo.toml`、`package.json`、`package-lock.json`、`src/app/config.ts`；`Cargo.lock` 与 `dep-versions.txt` 随之刷新 |
+| 旧 DLL 升级清理 | `installer-hooks.nsh` POSTINSTALL 删除 `$INSTDIR\verthys.dll` 与 `$INSTDIR\binaries\verthys.dll`，使用 `/REBOOTOK`，仍存在时记录警告不阻断升级。实测 5.1.3→5.1.5 覆盖升级后安装目录 DLL 归零 |
+| 版本漂移门禁 | `build_production.ps1` 收尾签名与阶段 5 均以启动快照 `$buildVersion` 为准，live `VERSION` 不一致即失败；修复构建期间 VERSION 被改写导致安装包名错配 |
+| 供应链 | `url` 2.5.8→2.5.9（RUSTSEC-2026-0592）；npm `ws`→8.23.1（高危 DoS）；`deny.toml` 保留 chrono ignore（unmaintained、无补丁、已用于 updater/log/audit，迁移 time/jiff 前保留）并记录 cookie ignore（RUSTSEC-2026-0594 仅 Unix fork，项目仅 Windows） |
+| CI lint 债务 | `clippy -D warnings` 暴露 31 处既有 lint：按最小机械修复（去除多余借用、Result 传播简化、`contains`/`is_multiple_of`/`values_mut`、测试模块移位、类型别名、`trim_end_matches` 字符数组等）；两处 Tauri/进度函数因参数即契约保留定向 `allow(too_many_arguments)` |
+| 测试缺陷 | `pepper_process_shutdown_clears_material` 成功路径缺少 `return 0;`，C 函数落空返回未定义值，导致确定性/偶发 FAIL；补显式返回后通过 |
+| 服务端静态 worker 认证 | `security-service/src/client_auth.c` 的 `vty_auth_check_module` 原先强制要求客户端加载 `verthys.dll`；静态 worker 无该模块，创建/解锁被服务以 `module-auth` 拒绝（事件 3002）。改为：存在 `verthys.dll` 时仍校验该模块；不存在时回退校验主镜像发布者签名（客户端映像认证已先执行） |
+
+#### 12.14.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 全量构建 | `build_production.ps1 -Profile local -AllowLocal` 成功：核心 Release + 调用方认证门禁 + worker release/debug + P2 服务 + Tauri/NSIS + 更新物料；锁文件门禁通过 |
+| 安装包 | `Verthys_5.1.5_x64-setup.exe`，Authenticode `Valid`，文件/产品版本 5.1.5；最终安装包 SHA256=`cc054ad94e5aa8a5f437bf2291b4cac1d048cee4b57268157f4ca9b5bffadd79` |
+| 覆盖升级 | 5.1.3→5.1.5 成功；安装目录递归 `verthys.dll` 计数 0；worker 哈希与 staged 一致；app 签名 `Valid`；服务 5.1.5 `Running`；根 CA 存在 |
+| 安装完整性 | 安装副本 `Test-VsecBaseline=True`；service-payload exe/根 CA 与构建产物哈希一致 |
+| W-03/W-14 | 安装版通过合法 updater 健康标记触发真实 `worker_init`：`子进程启动成功且就绪检测通过`、`worker 子进程已启动: PID=`、`核心版本预检通过 api=0019 fmt=4`、`核心为静态链接，无运行时模块加载` |
+| W-14 功能解锁 | 用 `e2e_rotate` 特性宿主（真实 AppHandle/AppState/控制器/安装版静态 worker/已安装 5.1.5 服务）执行完整链路：`worker_init → create → add_record → lock → unlock_recovery → rotate_run_commit → cleanup → rotate_keyfile_attach`，三次连续 `PASS`（11285ms / 11820ms / 12374ms）；服务端 `module-auth` 修复后创建/解锁不再被拒，运行期间无 3002 拒绝。证据：`build/w14-host-e2e.json`、`build/w14-host-e2e-run1.txt`、`build/w14-host-e2e-run2.txt` |
+| 服务端单测 | `build_security_service_test -Profile local -TestHooks -RunTests -NoSign`：1/1 passed（含 `test_client_auth` 负向用例；fail-closed 修改后重跑） |
+| 服务认证一致性 | 安装服务 SHA256=`2ca3ecd0…df321d` 与构建产物一致；`vty_auth_check_module` 无 DLL 回退主镜像签名、动态 DLL 路径不可读 fail-closed |
+| W-11 | 复制安装 exe+worker 到临时目录并翻转 `.text` 字节：`self-signature failed: TRUST_FAILED`，`code=Some(3591)`（0xE07），无 ready，worker 不存活；`resolve_worker` 命中临时副本；恢复后再次 ready。证据：`build/p18-host-e2e-final.json` |
+| Rust | src-tauri 709 passed/2 ignored、`clippy -D warnings` 通过；worker 208 passed/1 ignored、`clippy -D warnings` 通过 |
+| 前端 | vue-tsc 通过；106 files / 1073 tests 通过；`npm audit --audit-level=high` 通过（剩余 3 moderate 来自 vue-tsc→minimatch，低于阻断阈值） |
+| Core | Debug 全量测试目标构建后 `ctest` 3/3 通过（`verthys_tests` 535s、`verthys_scd_acg`、`verthys_scd_dll_acg`） |
+| 门禁 | PS7 与 PS5.1 均 PASS=10 FAIL=1（GATE-03 属 P4）SKIP=1（GATE-06 未设 pin） |
+| CI 静态等价 | 5 个 workflow YAML 用 PyYAML 解析通过；发布脚本 `node --check` 通过；vendor hash、updater boundary、version check、cargo-deny 两 crate 通过；SBOM 未单独重跑 |
+
+#### 12.14.3 未覆盖与限制
+
+- **W-14 性能未设正式预算**：功能解锁链已通过（11.3s/11.8s/12.4s，含创建、写记录、锁库、恢复码解锁、多次轮换与读回）；未运行独立性能基准套件，也未对每一步设性能阈值。三次运行的 result 归档：`build/w14-host-e2e-run1.txt`、`build/w14-host-e2e-run2.txt`、`build/w14-host-e2e.json`。
+- **W-14 内核防护未 armed**：日志显示 `[kernel-guard] 宿主预 ARM 未生效（preferred）: 安全服务拒绝内核命令（状态 5/UNAVAILABLE）`；功能链在非 armed 状态通过，armed 路径未覆盖。服务启动/重装后出现的 3001/3003 与 machine-state 初始化/单测负向用例对应，不是 W-14 拒绝；W-14 运行期间无 3002 `module-auth` 拒绝。
+- **W-14 UI 主路径未点击级 E2E**：功能链由 `e2e_rotate` 特性宿主驱动真实控制器与服务，安装版生产二进制不含该特性分支；安装版本身已由 W-03 启动/就绪证据覆盖。
+- **真实 GitHub Actions 未运行**：本机无 `gh`/`act`/`actionlint`，用户选择「本地等价 + 静态校验」；workflow 仅在本地按步骤等价执行，未触发远端 runner。
+- **卸载 E2E 未执行**：用户选择覆盖升级并保留安装；卸载器服务/CA/ProgramData 清理沿用既有 P2 覆盖，不在本轮重跑。
+- 安装器 `Delete /REBOOTOK` 的占用文件延迟删除未在真实占用场景实测。
+- E2E 通过临时写入并恢复用户 updater 状态触发健康路径；探针仅在本机临时脚本中，未进入仓库，且以 finally 恢复目录。
+- `pin-project-lite 0.2.17` 为 yanked（`yanked="warn"`，既有依赖）；未在本次升级。
+
+#### 12.14.4 复审与处置
+
+独立复审首轮裁决「拒绝合并」：阻断为 npm 更新后 `dep-versions.txt` 未再刷新（fast-uri 3.1.8→3.1.9、ws 8.22.0→8.23.1），已运行 `ci/refresh_dep_versions.ps1` 并核对。严重项为 W-14 证据不足；补跑 `e2e_rotate` 宿主级解锁 E2E 后，暴露并修复服务端仍强制 `verthys.dll` 模块认证的阻断缺陷（静态 worker 创建/解锁被 `module-auth` 拒绝），重新构建/安装服务后 W-14 连续两次 `PASS`。二次复审裁决「可合并（附建议）」：确认无认证绕过；已把动态客户端 `verthys.dll` 路径读取失败改为 fail-closed，并同步 `client_auth.h`、`SECURITY_DESIGN.md`、`05-service-boundary.md` 的认证描述；W-14 两次结果与 kernel guard 未 armed 限制已归档。一般项已处置：安装器清理改 `/REBOOTOK` + 复核警告；chrono ignore 理由改为「直接依赖、unmaintained、无补丁、已用于 updater/log/audit」；E2E 状态恢复风险记录为临时探针限制。
+
+**裁决**：P1-8 的构建、覆盖升级、worker 启动/篡改拒绝、host 级创建/解锁/轮换功能链与 CI 本地等价门禁通过；W-14 未设正式性能预算且未做 UI 点击级 E2E，真实 GitHub Actions 未运行。P1 阶段发布门禁仍需在具备 CI 凭据的环境中补齐真实 Actions 后最终签署。

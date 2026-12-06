@@ -1,19 +1,20 @@
-/* worker.rs — Worker：持有 DLL + 句柄
+/* worker.rs — Worker：持有静态核心入口表 + 句柄
  *
  * 职责：
- *   - struct Worker（持有 Library / VerthysHandle / scan_cursor / scan_shm）
+ *   - struct Worker（持有 CoreApi / VerthysHandle / scan_cursor / scan_shm）
  *   - impl Worker：new + 所有 call_xxx 方法（FFI 调用封装）
- *   - impl Drop（清理游标 + 共享内存 + Lock → Deinit + 清零 GMK）
+ *   - impl Drop（清理游标 + 共享内存 + Lock → Deinit → 进程级材料清理 + 清零 GMK）
  *
- * 依赖：libloading、std::os::raw::c_char、crate::log::init_diag、
- *       crate::defense、ffi_types（大量函数指针类型）、scan_shm（windows）、
- *       progress_cb（注册回调）、gmk::GMK（Drop 清零）、diagnostics::format_os_error。
+ * 依赖：core_api（编译期符号表）、std::os::raw::c_char、crate::log::init_diag、
+ *       ffi_types（大量函数指针类型）、scan_shm（windows）、progress_cb（注册回调）、
+ *       gmk::GMK（Drop 清零）。
  */
 
 mod container;
-mod dll;
+mod core_api;
 mod ffi_guards;
 mod import;
+mod init;
 mod keyfile;
 mod modules;
 mod records;
@@ -22,7 +23,7 @@ mod scan;
 mod security;
 mod storage;
 
-use libloading::Library;
+use core_api::CoreApi;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -36,7 +37,8 @@ pub(crate) use container::check_container_magic;
 pub(crate) use ffi_guards::{clamp_enum_count, ffi_call, VerifyPersistOutcome};
 
 pub(crate) struct Worker {
-    _lib: Library,
+    /// 编译期解析的核心符号表（静态链接，无运行时加载）
+    api: CoreApi,
     handle: VerthysHandle,
     /// 游标批量扫描状态
     scan_cursor: Option<VerthysScanCursorPtr>,
@@ -46,8 +48,6 @@ pub(crate) struct Worker {
     /// 运行时守卫完整掩码（bit0=心跳运行 bit1=挂起守卫接线）。
     /// 心跳位由心跳线程启动后置位；挂起位由主进程经 runtime_guards op 下发。
     runtime_guards: AtomicU32,
-    /// 旧 DLL 缺少 Verthys_NotifyRuntimeGuards 时只记录一次诊断，不阻断主循环。
-    guards_symbol_warned: AtomicBool,
     /// 心跳线程停止标志与句柄（arm_heartbeat 成功后存在）。
     heartbeat_stop: Option<Arc<AtomicBool>>,
     heartbeat_thread: Option<JoinHandle<()>>,
@@ -64,9 +64,10 @@ impl Drop for Worker {
         }
         // 清理扫描游标 + 共享内存
         let _ = self.call_scan_close();
-        // 安全清理：Lock → Deinit + 清零 GMK
+        // 安全清理：Lock → Deinit + 进程级材料清理（静态 EXE 无 DllMain DETACH）
         let _ = self.call_lock();
         let _ = self.call_deinit();
+        self.call_process_shutdown();
         GMK.with(|g| *g.borrow_mut() = None);
     }
 }

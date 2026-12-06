@@ -25,7 +25,8 @@
  * 安全约束：
  *   - 胡椒仅驻留于受保护内存（VirtualLock），不通过任何函数返回
  *   - verthys_pepper_get() 返回借用指针，调用方用后不得保留
- *   - 进程退出/Deinit 时安全清零
+ *   - 仅在进程级关闭时安全清零：DLL 卸载（DllMain DETACH）或
+ *     静态 EXE 显式调用 verthys_process_shutdown；Verthys_Deinit 不清零
  *   - Shamir 分片不含原始胡椒，单份分片无意义
  *
  * 深模块：对外只暴露生命周期、OS 托管、分片与来源查询接口，隐藏胡椒存储/派生/分片细节。
@@ -76,8 +77,12 @@ int verthys_pepper_inject(const uint8_t pepper[VERTHYS_KEY_BYTES]);
 const uint8_t *verthys_pepper_get(void);
 
 /*
- * 销毁胡椒模块（Verthys_Deinit 时调用）。
+ * 销毁胡椒模块（进程级关闭时调用，幂等）。
  * 安全清零胡椒内存并解锁内存页。
+ *
+ * 调用点只有两处：DLL_PROCESS_DETACH（主动卸载）与静态 EXE 的
+ * verthys_process_shutdown；Verthys_Deinit 不调用（胡椒是进程级材料，
+ * 不跟随单个句柄生命周期释放）。
  */
 void verthys_pepper_deinit(void);
 

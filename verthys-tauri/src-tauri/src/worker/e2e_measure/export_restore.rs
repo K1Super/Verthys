@@ -342,13 +342,10 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
 
     let worker = std::env::var("VERTHYS_WORKER_E2E_WORKER")
         .expect("缺少 VERTHYS_WORKER_E2E_WORKER");
-    let dll = std::env::var("VERTHYS_WORKER_E2E_DLL")
-        .expect("缺少 VERTHYS_WORKER_E2E_DLL");
     let fixture_dir = std::path::PathBuf::from(
         std::env::var("VERTHYS_NATIVE_E2E_DIR").expect("缺少 VERTHYS_NATIVE_E2E_DIR"),
     );
     assert!(std::path::Path::new(&worker).is_file(), "worker 不存在: {worker}");
-    assert!(std::path::Path::new(&dll).is_file(), "DLL 不存在: {dll}");
 
     let fixtures: Vec<(std::path::PathBuf, u64)> = [10.0_f64, 17.73]
         .iter()
@@ -382,7 +379,7 @@ fn worker_native_export_restore_e2e() -> Result<(), String>
     let password = "native-e2e-export-pass";
     let token = "native-e2e-export-token";
 
-    let session = WorkerSession::spawn(&worker, &dll).expect("启动 worker 失败");
+    let session = WorkerSession::spawn(&worker).expect("启动 worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     session
         .authorize_path("v4_create", "write", &vault)

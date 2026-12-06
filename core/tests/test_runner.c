@@ -107,14 +107,20 @@ TEST(preset_feature_bits_matrix);
 TEST(preset_switch_readback_idempotent);
 TEST(preset_snapshot_concurrent_stress);
 
+/* test_pepper_lifecycle.c — 静态 EXE 进程级胡椒清理（1 项） */
+TEST(pepper_process_shutdown_clears_material);
+
 /* test_emergency.c — 应急响应分级（3 项） */
 TEST(emergency_telemetry_no_trigger);
 TEST(emergency_degrade_requires_window_threshold);
 TEST(emergency_handler_swap_and_null);
 
-/* test_integrity_verify.c — 构建期签名验签（2 项） */
+/* test_integrity_verify.c — 构建期签名验签（2 项 + 测试钩子回归） */
 TEST(integrity_verify_unconfigured_passes);
 TEST(integrity_verify_startup_cache_replay_invalidate);
+#if defined(VERTHYS_TEST_HOOKS)
+TEST(integrity_find_sections_after_first_match);
+#endif
 
 
 
@@ -434,6 +440,7 @@ TEST(perf_vault_unlock_latency);
 TEST(perf_module_switch_latency);
 TEST(perf_blake3_throughput);
 TEST(perf_import_commit_path);
+TEST(api_perf_scan_export);
 
 /* test_pepper.c — 胡椒持久化格式与密钥槽闭环 */
 TEST(pepper_first_seal_roundtrip);
@@ -826,6 +833,7 @@ int main(int argc, char **argv)
     RUN_TEST(preset_feature_bits_matrix);
     RUN_TEST(preset_switch_readback_idempotent);
     RUN_TEST(preset_snapshot_concurrent_stress);
+    RUN_TEST(pepper_process_shutdown_clears_material);
     test_state_checkpoint("security_preset");
 
     /* 防御闭环状态事实化（七路径判定矩阵 / 锁定态 / 并发快照） */
@@ -971,6 +979,9 @@ int main(int argc, char **argv)
     /* 构建期签名验签测试 */
     RUN_TEST(integrity_verify_unconfigured_passes);
     RUN_TEST(integrity_verify_startup_cache_replay_invalidate);
+#if defined(VERTHYS_TEST_HOOKS)
+    RUN_TEST(integrity_find_sections_after_first_match);
+#endif
     test_state_checkpoint("integrity");
 
 
@@ -1287,6 +1298,7 @@ int main(int argc, char **argv)
     RUN_TEST(perf_module_switch_latency);
     RUN_TEST(perf_blake3_throughput);
     RUN_TEST(perf_import_commit_path);
+    RUN_TEST(api_perf_scan_export);
     test_state_checkpoint("perf");
 
     TEST_SUMMARY();

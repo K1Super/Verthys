@@ -84,7 +84,7 @@
 
 [package]
 name = "verthys-tauri"
-version = "5.1.3"
+version = "5.1.5"
 description = "Verthys 加密数据管理器"
 authors = ["Verthys"]
 edition = "2021"

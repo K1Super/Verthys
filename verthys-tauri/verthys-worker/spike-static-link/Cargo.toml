@@ -1,0 +1,19 @@
+[package]
+name = "verthys-static-link-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "verthys-static-link-spike"
+path = "src/main.rs"
+
+# 与 worker release 档位保持一致，确保 spike 验证的是生产链接形态。
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+overflow-checks = true

@@ -1,5 +1,3 @@
-use libloading::Symbol;
-
 #[cfg(windows)]
 use crate::runtime::scan_shm;
 
@@ -37,11 +35,7 @@ impl Worker {
 
         // 2. 打开 C 游标（复用 vbtree_scan_all，绑定瞬时只读快照）
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysScanOpenExFn> = match lib.get(b"Verthys_ScanOpenEx") {
-                Ok(f) => f,
-                Err(_) => { shm.destroy(); return Err(0xFFFFFFFF); }
-            };
+            let func: VerthysScanOpenExFn = self.api.Verthys_ScanOpenEx;
             let mut cursor: VerthysScanCursorPtr = std::ptr::null_mut();
             // 传 C 前同样 clamp：batch_size 进入游标状态，保持与预分配上限一致
             let r = ffi_call(|| { func(self.handle, start_lid, clamp_enum_count(batch_size),
@@ -94,15 +88,8 @@ impl Worker {
             None => return Err(0xFFFFFFFF),
         };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysScanFetchFn> = match lib.get(b"Verthys_ScanFetch") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
-            let free_fn: Symbol<VerthysScanRecordFreeFn> = match lib.get(b"Verthys_ScanRecordFree") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
+            let func: VerthysScanFetchFn = self.api.Verthys_ScanFetch;
+            let free_fn: VerthysScanRecordFreeFn = self.api.Verthys_ScanRecordFree;
 
             // 上限截断后以同一值驱动预分配与 FFI：两者尺寸必须一致，
             // C 端按传入条数写入 out_count 条，缓冲过小即溢出
@@ -179,11 +166,8 @@ impl Worker {
         // 2. 关闭 C 游标（注销 memory_guard → 解锁 → 安全擦除 → 释放）
         if let Some(cursor) = self.scan_cursor.take() {
             unsafe {
-                let lib = &self._lib;
-                if let Ok(func) = lib.get(b"Verthys_ScanClose") {
-                    let func: Symbol<VerthysScanCloseFn> = func;
-                    let _ = ffi_call(|| { func(cursor) });
-                }
+                let func: VerthysScanCloseFn = self.api.Verthys_ScanClose;
+                let _ = ffi_call(|| { func(cursor) });
             }
         }
     }
@@ -201,11 +185,7 @@ impl Worker {
             None => return 0,
         };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysScanCloseFn> = match lib.get(b"Verthys_ScanClose") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysScanCloseFn = self.api.Verthys_ScanClose;
             ffi_call(|| { func(cursor) }).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -247,11 +227,7 @@ impl Worker {
 
         // 2. 打开 C 摘要扫描游标（Verthys_ScanSummaryOpen，复用 VerthysScanCursor 结构）
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysScanSummaryOpenFn> = match lib.get(b"Verthys_ScanSummaryOpen") {
-                Ok(f) => f,
-                Err(_) => { shm.destroy(); return Err(0xFFFFFFFF); }
-            };
+            let func: VerthysScanSummaryOpenFn = self.api.Verthys_ScanSummaryOpen;
             let mut cursor: VerthysScanCursorPtr = std::ptr::null_mut();
             // 传 C 前同样 clamp：与全量扫描同纪律
             let r = ffi_call(|| { func(self.handle, start_lid, clamp_enum_count(batch_size), &mut cursor) }).unwrap_or(0xFFFFFFFF);
@@ -302,16 +278,8 @@ impl Worker {
             None => return Err(0xFFFFFFFF),
         };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysScanSummaryFetchFn> = match lib.get(b"Verthys_ScanSummaryFetch") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
-            let free_fn: Symbol<VerthysScanSummaryRecordFreeFn> =
-                match lib.get(b"Verthys_ScanSummaryRecordFree") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysScanSummaryFetchFn = self.api.Verthys_ScanSummaryFetch;
+            let free_fn: VerthysScanSummaryRecordFreeFn = self.api.Verthys_ScanSummaryRecordFree;
 
             // 上限截断后以同一值驱动预分配与 FFI（与全量扫描同纪律）
             let mc = clamp_enum_count(max_count) as usize;

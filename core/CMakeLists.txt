@@ -210,6 +210,7 @@ set(VERTHYS_SHARED_SOURCES
 set(VERTHYS_API_SOURCES
     src/api/lifecycle/verthys_api.c
     src/api/lifecycle/verthys_security_runtime.c
+    src/api/lifecycle/process_shutdown.c
     src/api/security/verthys_api_security.c
     src/api/shared/verthys_api_utils.c
     src/api/transfer/verthys_export_import.c
@@ -331,11 +332,19 @@ add_library(verthys_core_shared_obj OBJECT ${VERTHYS_SHARED_SOURCES})
 # 产品 API 对象库
 add_library(verthys_core_obj OBJECT ${VERTHYS_API_SOURCES})
 
+# DLL 专用 TLS 目录对象：手工 _tls_index / _tls_used。
+# 仅提供给 DLL 与直接链接对象库、会调用 Verthys_Init 的测试宿主；
+# verthys_core_static 明确排除——该目录会把 TLS 模板固定为 0，
+# 覆盖 Rust 可执行文件的 CRT TLS 目录，导致 #[thread_local] 越界。
+add_library(verthys_tls_directory_obj OBJECT
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/security/layer4_hook_defense/tls_directory.c)
+
 # 两个对象库共用编译/链接设置：任一新增对象库必须经本循环，
 # 避免 include 路径或加固旗标在某个库上静默缺失。
 foreach(_verthys_obj
         verthys_core_shared_obj
-        verthys_core_obj)
+        verthys_core_obj
+        verthys_tls_directory_obj)
     # 仅当构建包含 MASM thunk 时才允许 C 代码引用该符号，
     # 避免其他工具链在链接阶段出现未解析外部符号。
     if(MSVC)
@@ -415,7 +424,11 @@ endif()
 
 # 生产 DLL：仅导出 .def 列出的公共函数。
 # 链接边界：共享对象库（安全基础设施）+ 产品 API。
+# tls_directory.c 只属于 DLL 链接边界：其手工 TLS 目录会覆盖宿主 CRT
+# 的 TLS 模板（静态核心链接进 EXE 后会使宿主 __declspec(thread) 越界），
+# 因此不得进入 verthys_core_static。
 add_library(verthys_core SHARED
+    $<TARGET_OBJECTS:verthys_tls_directory_obj>
     $<TARGET_OBJECTS:verthys_core_shared_obj>
     $<TARGET_OBJECTS:verthys_core_obj>)
 target_include_directories(verthys_core
@@ -441,6 +454,28 @@ target_link_options(verthys_core PRIVATE
     /DEF:${VERTHYS_DEF_FILE}
 )
 verthys_apply_hardening(verthys_core)
+
+# ---------- 静态核心库（P1 Worker 静态链接） ----------
+# 与 DLL 同源对象（同一编译定义/加固旗标/测试钩子开关），仅打包方式不同。
+# Rust worker 通过 VERTHYS_CORE_LIB_DIR 链接本库，不再加载 verthys.dll。
+# 说明：verthys.h 的 VERTHYS_API 恒为空，导出面由 .def 白名单控制，
+#       静态链接无需额外宏；依赖库由消费方显式链接。
+add_library(verthys_core_static STATIC
+    $<TARGET_OBJECTS:verthys_core_shared_obj>
+    $<TARGET_OBJECTS:verthys_core_obj>)
+set_target_properties(verthys_core_static PROPERTIES
+    OUTPUT_NAME verthys_core_static
+    MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+target_include_directories(verthys_core_static PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# 静态库不执行链接；PUBLIC 依赖仅用于 CMake 消费方传播。
+# Rust 侧由 static spike 的 build.rs 显式链接 flatccrt/libsodium 与系统库。
+target_link_libraries(verthys_core_static PUBLIC flatccrt libsodium)
+if(WIN32)
+    target_link_libraries(verthys_core_static PUBLIC
+        user32 wintrust crypt32 shlwapi psapi bcrypt ncrypt tbs)
+endif()
+
 # .rhat 生成仅覆盖产品实际保留的共享关键函数（--xlist core）。
 
 # ===================================================================== *

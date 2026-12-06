@@ -12,6 +12,7 @@
     "core:window:allow-destroy",
     "dialog:allow-open",
     "dialog:allow-save",
-    "process:allow-exit"
+    "process:allow-exit",
+    "allow-app-commands"
   ]
 }

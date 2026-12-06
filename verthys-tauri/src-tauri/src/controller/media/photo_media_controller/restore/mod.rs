@@ -70,14 +70,14 @@ pub async fn photo_restore_start(
     let started = Instant::now();
     let total = expected_hashes.len() as u64;
     if let Err(msg) = require_unlocked(&app, &state, "photo_restore_start") {
-        return Ok(restore_payload(
+        return restore_payload(
             failure_result(total, started, msg, Some(ERROR_CODE_NOT_READY.to_string())),
             RestoreExtras::default(),
-        )?);
+        );
     }
     let token = token.trim().to_string();
     if token.len() < 8 {
-        return Ok(restore_payload(
+        return restore_payload(
             failure_result(
                 total,
                 started,
@@ -85,29 +85,29 @@ pub async fn photo_restore_start(
                 None,
             ),
             RestoreExtras::default(),
-        )?);
+        );
     }
     if path.trim().is_empty() {
-        return Ok(restore_payload(
+        return restore_payload(
             failure_result(total, started, "未选择备份文件".to_string(), None),
             RestoreExtras::default(),
-        )?);
+        );
     }
     if let Err(msg) = ensure_source_allowed(&path) {
-        return Ok(restore_payload(
+        return restore_payload(
             failure_result(total, started, msg, None),
             RestoreExtras::default(),
-        )?);
+        );
     }
 
     let job_id = generate_job_id();
     let cancel = match state.try_begin_data_plane_job(&job_id) {
         Ok(flag) => flag,
         Err(msg) => {
-            return Ok(restore_payload(
+            return restore_payload(
                 failure_result(total, started, msg, Some(ERROR_CODE_BUSY.to_string())),
                 RestoreExtras::default(),
-            )?)
+            )
         }
     };
 

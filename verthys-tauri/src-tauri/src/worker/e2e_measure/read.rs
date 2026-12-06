@@ -437,13 +437,10 @@ fn worker_native_read_e2e() -> Result<(), String>
 
     let worker = std::env::var("VERTHYS_WORKER_E2E_WORKER")
         .expect("缺少 VERTHYS_WORKER_E2E_WORKER");
-    let dll = std::env::var("VERTHYS_WORKER_E2E_DLL")
-        .expect("缺少 VERTHYS_WORKER_E2E_DLL");
     let fixture_dir = std::path::PathBuf::from(
         std::env::var("VERTHYS_NATIVE_E2E_DIR").expect("缺少 VERTHYS_NATIVE_E2E_DIR"),
     );
     assert!(std::path::Path::new(&worker).is_file(), "worker 不存在: {worker}");
-    assert!(std::path::Path::new(&dll).is_file(), "DLL 不存在: {dll}");
     assert!(fixture_dir.is_dir(), "样本目录不存在: {}", fixture_dir.display());
 
     let sizes = read_e2e_sizes_bytes();
@@ -473,7 +470,7 @@ fn worker_native_read_e2e() -> Result<(), String>
     let vault = dir.path().join("native_read_e2e.verthys").to_string_lossy().to_string();
     let password = "native-e2e-read-pass";
 
-    let session = WorkerSession::spawn(&worker, &dll).expect("启动 worker 失败");
+    let session = WorkerSession::spawn(&worker).expect("启动 worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     session
         .authorize_path("v4_create", "write", &vault)

@@ -167,8 +167,8 @@ impl WorkerSession {
     /// 此方法读取该信号，无需发送 ping，避免协议失步（ping 响应与 ready 信号混淆）。
     ///
     /// 诊断价值：
-    ///   - 收到 ready 信号 → DLL 加载成功、Verthys_Init 成功、主循环已启动
-    ///   - 超时 + stderr 有内容 → 可判断 worker 卡在哪一步（DLL 加载/Verthys_Init）
+    ///   - 收到 ready 信号 → 核心初始化成功、Verthys_Init 成功、主循环已启动
+    ///   - 超时 + stderr 有内容 → 可判断 worker 卡在哪一步（核心初始化/Verthys_Init）
     ///   - 超时 + stderr 为空 → worker 使用旧版本二进制（无 eprintln 诊断）
     pub fn wait_for_ready_signal(&self) -> Result<(), String> {
         let request_tx = self

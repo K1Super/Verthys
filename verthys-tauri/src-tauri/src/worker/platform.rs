@@ -7,7 +7,7 @@
 //!   - JobHandle：Job Object 句柄的 newtype（实现 Send + Sync），仅 Windows
 //!   - prepare_suspended_worker：对挂起态 worker 施加 Job/DACL，不恢复执行
 //!   - resume_and_close_suspended_worker：REGISTER 后恢复执行并关闭临时句柄
-//!   - verify_install_paths：Release 下校验 worker 与 DLL 位于安装目录内
+//!   - verify_install_paths：Release 下校验 worker 位于安装目录内
 //!   - kill_orphan_workers：清理孤儿 verthys-worker 进程（非 Windows 为 no-op）
 
 #[cfg(target_os = "windows")]
@@ -226,14 +226,14 @@ pub(crate) fn process_creation_time_quad(process: HANDLE) -> Result<u64, String>
     Ok(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
 }
 
-/// Release 下校验 worker 与 DLL 均位于宿主安装目录内。
+/// Release 下校验 worker 位于宿主安装目录内。
 ///
-/// 开发构建跳过：dev 产物分散在 target 与仓库构建目录，路径不共根。
+/// 开发构建跳过：dev 产物位于 target 目录，与宿主不共根。
 /// 目的：宿主解析出的路径一旦被替换为目录外文件，立即拒绝启动。
-pub(crate) fn verify_install_paths(worker_exe: &str, dll_path: &str) -> Result<(), String> {
+pub(crate) fn verify_install_paths(worker_exe: &str) -> Result<(), String> {
     #[cfg(debug_assertions)]
     {
-        let _ = (worker_exe, dll_path);
+        let _ = worker_exe;
         Ok(())
     }
     #[cfg(not(debug_assertions))]
@@ -244,18 +244,15 @@ pub(crate) fn verify_install_paths(worker_exe: &str, dll_path: &str) -> Result<(
             .ok_or_else(|| "宿主路径缺少父目录".to_string())?;
         let root =
             std::fs::canonicalize(exe_dir).map_err(|e| format!("规范化安装目录失败: {}", e))?;
-        // 未打包的 release 开发树（target/release）中 worker 与 DLL 分处不同目录，
-        // 该布局不是部署形态；安装目录中两者必须同根。
+        // 未打包的 release 开发树（target/release）不是部署形态，跳过目录归属校验。
         let root_text = root.display().to_string().to_lowercase();
         if root_text.ends_with("\\target\\release") {
             return Ok(());
         }
-        for path in [worker_exe, dll_path] {
-            let canonical = std::fs::canonicalize(path)
-                .map_err(|e| format!("规范化路径失败 {}: {}", path, e))?;
-            if !canonical.starts_with(&root) {
-                return Err(format!("路径越界: {} 不在安装目录内", canonical.display()));
-            }
+        let canonical = std::fs::canonicalize(worker_exe)
+            .map_err(|e| format!("规范化路径失败 {}: {}", worker_exe, e))?;
+        if !canonical.starts_with(&root) {
+            return Err(format!("路径越界: {} 不在安装目录内", canonical.display()));
         }
         Ok(())
     }

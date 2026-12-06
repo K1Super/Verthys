@@ -1,4 +1,4 @@
-# scripts/dev/dev_runtime.ps1 - signed development runtime preparation
+﻿# scripts/dev/dev_runtime.ps1 - signed development runtime preparation
 #
 # ASCII only: Windows PowerShell 5.1 decodes BOM-less files with the ANSI code
 # page, so localized comments can break parsing.
@@ -176,17 +176,14 @@ function Write-VerthysDevStamp {
         [Parameter(Mandatory = $true)][string]$CoreFingerprint,
         [Parameter(Mandatory = $true)][string]$WorkerFingerprint,
         [Parameter(Mandatory = $true)]$Signing,
-        [Parameter(Mandatory = $true)][string]$DllSha256,
         [Parameter(Mandatory = $true)][string]$WorkerSha256
     )
 
     $stamp = [ordered]@{
-        schema            = 1
+        schema            = 2
         coreFingerprint   = $CoreFingerprint
         workerFingerprint = $WorkerFingerprint
         publisherSha256   = $Signing.PublisherSha256
-        dllSha256         = $DllSha256
-        workerDllSha256   = $DllSha256
         workerSha256      = $WorkerSha256
         updatedAt         = (Get-Date).ToUniversalTime().ToString("o")
     }
@@ -220,7 +217,7 @@ function Test-VerthysDevCoreUpToDate {
     if ($null -eq $stamp) {
         return $false
     }
-    if ([int](Get-VerthysDevStampField -Stamp $stamp -Name "schema") -ne 1) {
+    if ([int](Get-VerthysDevStampField -Stamp $stamp -Name "schema") -ne 2) {
         return $false
     }
     if ([string](Get-VerthysDevStampField -Stamp $stamp -Name "coreFingerprint") -ne $Fingerprint) {
@@ -231,9 +228,6 @@ function Test-VerthysDevCoreUpToDate {
     }
 
     $hash = (Get-FileHash -LiteralPath $DllPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ([string](Get-VerthysDevStampField -Stamp $stamp -Name "dllSha256") -ne $hash) {
-        return $false
-    }
     if ((Get-VerthysDevSignerSha256 -Path $DllPath) -ne $Signing.PublisherSha256) {
         return $false
     }
@@ -256,7 +250,7 @@ function Test-VerthysDevWorkerUpToDate {
         [string]$WorkerPath,
         [string]$StampPath,
         [string]$Fingerprint,
-        [string]$DllSha256,
+        [string]$CoreFingerprint,
         $Signing
     )
 
@@ -268,10 +262,13 @@ function Test-VerthysDevWorkerUpToDate {
     if ($null -eq $stamp) {
         return $false
     }
+    if ([int](Get-VerthysDevStampField -Stamp $stamp -Name "schema") -ne 2) {
+        return $false
+    }
     if ([string](Get-VerthysDevStampField -Stamp $stamp -Name "workerFingerprint") -ne $Fingerprint) {
         return $false
     }
-    if ([string](Get-VerthysDevStampField -Stamp $stamp -Name "workerDllSha256") -ne $DllSha256) {
+    if ([string](Get-VerthysDevStampField -Stamp $stamp -Name "coreFingerprint") -ne $CoreFingerprint) {
         return $false
     }
     $hash = (Get-FileHash -LiteralPath $WorkerPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -283,18 +280,14 @@ function Test-VerthysDevWorkerUpToDate {
 
 function Sync-VerthysDevStage {
     param(
-        [Parameter(Mandatory = $true)][string]$DllPath,
         [Parameter(Mandatory = $true)][string]$WorkerPath
     )
 
-    # Single producer shared with build_production and CI. It stages the DLL,
-    # the worker, syncs target\debug, verifies byte identity, and writes the
-    # bundle manifest consumed by the Rust build gate.
+    # Single producer shared with build_production and CI. P1-7 起只 stage
+    # worker（发布包不再交付 verthys.dll），同步 target\debug 并写清单。
     $stage = & (Join-Path $script:DevRepoRoot "scripts\build\stage_bundle_assets.ps1") `
         -Channel dev `
-        -DllSource $DllPath `
         -WorkerSource $WorkerPath `
-        -ContractPath (Join-Path $script:DevRepoRoot "build_dev\core\verthys.artifacts.json") `
         -Producer "build_dev.ps1" `
         -SyncTargets dev `
         -RepoRoot $script:DevRepoRoot
@@ -342,23 +335,39 @@ function Initialize-VerthysDevRuntime {
         Write-Host ("[dev] Dev core signed: {0}" -f $dllPath) -ForegroundColor Green
     }
 
-    $dllHash = (Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    # P1-7：worker 静态链接核心，从 build_dev 暂存三个 Release 静态库。
+    $workerLibDir = Join-Path $devBuildDir "worker-libs"
+    New-Item -ItemType Directory -Path $workerLibDir -Force | Out-Null
+    $staticLibs = @(
+        (Join-Path $devBuildDir "core\Release\verthys_core_static.lib"),
+        (Join-Path $devBuildDir "Release\flatccrt.lib"),
+        (Join-Path $devBuildDir "Release\libsodium.lib")
+    )
+    foreach ($lib in $staticLibs) {
+        if (-not (Test-Path -LiteralPath $lib -PathType Leaf)) {
+            throw ("Dev static library missing: {0} (rebuild the isolated core)" -f $lib)
+        }
+        Copy-Item -LiteralPath $lib -Destination $workerLibDir -Force
+    }
+    $env:VERTHYS_CORE_LIB_DIR = $workerLibDir
+    Remove-Item Env:VERTHYS_THIRD_PARTY_LIB_DIR -ErrorAction SilentlyContinue
+    $env:VERTHYS_PUBLISHER_SHA256 = $Signing.PublisherSha256
+
     $workerFingerprint = Get-VerthysDevWorkerFingerprint
     if (Test-VerthysDevWorkerUpToDate `
             -WorkerPath $workerPath `
             -StampPath $stampPath `
             -Fingerprint $workerFingerprint `
-            -DllSha256 $dllHash `
+            -CoreFingerprint $coreFingerprint `
             -Signing $Signing) {
         Write-Host "[dev] Dev worker up to date; skipping rebuild" -ForegroundColor Green
     } else {
         $workerExit = 1
         $apiVersion = Get-VerthysDevCoreApiVersion
-        $env:VERTHYS_DLL_PATH = $dllPath
         $env:VERTHYS_WORKER_API_VERSION = $apiVersion
         try {
             Push-Location $workerDir
-            Write-Host ("[dev] Building worker against the signed dev DLL (API {0})..." -f $apiVersion) -ForegroundColor Cyan
+            Write-Host ("[dev] Building worker (static core, API {0})..." -f $apiVersion) -ForegroundColor Cyan
             & cargo build --release --target-dir $workerTargetDir
             $workerExit = $LASTEXITCODE
         } finally {
@@ -384,14 +393,13 @@ function Initialize-VerthysDevRuntime {
         -CoreFingerprint $coreFingerprint `
         -WorkerFingerprint $workerFingerprint `
         -Signing $Signing `
-        -DllSha256 $dllHash `
         -WorkerSha256 $workerHash
 
-    $stage = Sync-VerthysDevStage -DllPath $dllPath -WorkerPath $workerPath
-    Write-Host ("[dev] Packaging assets staged (channel=dev, dll={0}, worker={1})" -f $dllHash.Substring(0, 12), $workerHash.Substring(0, 12)) -ForegroundColor Gray
+    $stage = Sync-VerthysDevStage -WorkerPath $workerPath
+    Write-Host ("[dev] Packaging assets staged (channel=dev, worker={0})" -f $workerHash.Substring(0, 12)) -ForegroundColor Gray
 
     return [pscustomobject]@{
-        DllPath         = $dllPath
+        DllPath         = $dllPath   # 仅用于开发测试/诊断；发布包不再交付 DLL
         WorkerPath      = $workerPath
         PublisherSha256 = $Signing.PublisherSha256
         StagedHostDir   = $stage.HostDir

@@ -33,7 +33,7 @@ import { initUnlock } from "./unlock";
  *
  * 流程：
  *   1. 路径预检（目录存在性、可写性、系统保护目录）
- *   2. worker_init（启动子进程，加载 DLL）
+ *   2. worker_init（启动静态链接核心的 worker 子进程）
  *   3. verthys_create（unlock→lock→unlock，文件落地）
  *   4. 检查全局密钥记录
  *   5. 更新全局状态（仅在前面全部成功后）

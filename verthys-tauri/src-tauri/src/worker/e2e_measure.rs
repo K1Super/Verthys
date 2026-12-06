@@ -1,6 +1,6 @@
 //! worker/e2e_measure.rs — 导入数据面端到端测量（仅测试构建）
 //!
-//! 目的：用真实 `verthys-worker.exe` + 真实 `verthys.dll`，走与生产导入
+//! 目的：用真实 `verthys-worker.exe`（静态链接核心），走与生产导入
 //! 相同的 IPC 协议（签名信封、JSON、base64）测量：
 //!   - worker 启动与就绪
 //!   - 建库 / 解锁
@@ -11,7 +11,6 @@
 //!
 //! 环境变量：
 //!   VERTHYS_WORKER_E2E_WORKER  worker 可执行文件（必填）
-//!   VERTHYS_WORKER_E2E_DLL     verthys.dll（必填，须与 worker 构建期基线一致）
 //!   VERTHYS_WORKER_E2E_LABEL   结果标签（默认 unknown）
 //!   VERTHYS_WORKER_E2E_PHOTO_BYTES      单张照片精确字节数
 //!   VERTHYS_WORKER_E2E_PHOTO_SIZES_MB   逗号分隔的小数 MiB 列表（如 10,17.73,24.43）

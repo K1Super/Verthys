@@ -384,7 +384,7 @@ export interface VerthysSummaryEntry {
   created_time: number;
 }
 
-/** 账号记录字段（前端序列化为 JSON → base64 → 传给 worker → DLL 存储） */
+/** 账号记录字段（前端序列化为 JSON → base64 → 传给 worker → 静态核心存储） */
 export interface AccountFields {
   platform: string;
   username: string;

@@ -1,0 +1,1198 @@
+# Gateway 策略表（P0 基线）
+#
+# policy.toml 是网关授权策略的唯一真相。
+# 本文件由 P0 基线生成，后续新增命令必须手工登记并经 P2a 分类评审。
+# 字段语义见 docs/vault-boundary/03-command-gateway.md 第 3.9 节。
+
+[[command]]
+name = "log_fatal"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_preflight"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_init_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "worker_init"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "worker_destroy"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_preheat"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_unlock"
+class = "sensitive"
+grant = "dialog"
+confirm = false
+confirm_when = "recovery_or_rebind"
+reduces_protection = false
+quota = { kind = "unlock_failures", unit = "count", amount = 5, scope = "user_minute" }
+args = { path = "required" }
+
+[[command]]
+name = "verthys_create"
+class = "sensitive"
+grant = "dialog"
+confirm = false
+confirm_when = "overwrite"
+reduces_protection = false
+args = { path = "required" }
+
+[[command]]
+name = "verthys_recovery_rotate"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_pcr_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_pcr_enable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_pcr_disable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_pcr_reseal"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_keyfile_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_keyfile_enable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_keyfile_disable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_reseal_device"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_enable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_rotate_password"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_disable"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_bind_recovery"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_reseal_device"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_delete"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_begin"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_attach_keyfile"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_unlock_module"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_run"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_cancel"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_commit"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_rotate_abort"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_prepare_lock"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_lock"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_lock_persist"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_flush"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_verify_disk_persist"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_force_close_import_session"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_add_record"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_get_record"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_enumerate_records"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_enumerate_records_stream"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_import_begin"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_add_records_batch"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_add_chunk_batch"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_import_end"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_import_checkpoint"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_wal_recover"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_forget_import_keys"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_gc_orphan_chunks"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_storage_stats"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_compact_storage"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "photo_import_start"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
+args = { path = "required" }
+
+[[command]]
+name = "photo_import_cancel"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "file_import_start"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
+
+[[command]]
+name = "file_import_cancel"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "photo_preview_get"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "photo_full_begin"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+args = { stream_id = "required" }
+
+[[command]]
+name = "photo_full_next"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+args = { stream_id = "required" }
+
+[[command]]
+name = "photo_full_cancel"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+args = { stream_id = "required" }
+
+[[command]]
+name = "photo_export_start"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
+args = { path = "required" }
+
+[[command]]
+name = "photo_export_cancel"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "photo_restore_start"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
+args = { path = "required" }
+
+[[command]]
+name = "photo_restore_cancel"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "video_stream_open"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+args = { stream_id = "required" }
+
+[[command]]
+name = "video_stream_close"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+args = { stream_id = "required" }
+
+[[command]]
+name = "photo_meta_get"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "photo_meta_probe"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "photo_parse_start"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_scan_open"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_scan_next"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_scan_close"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_scan_summary_open"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_scan_summary_next"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_scan_summary_close"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_list_ids_by_type"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_delete_record"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_delete_records"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_get_summary_count"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_has_record_by_type"
+class = "read"
+grant = "none"
+confirm = false
+reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
+
+[[command]]
+name = "verthys_export"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
+args = { path = "required" }
+
+[[command]]
+name = "verthys_import"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
+args = { path = "required" }
+
+[[command]]
+name = "verthys_security_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rollback_anchor_list"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rollback_anchor_release_batch"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_rollback_anchor_scan"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rollback_anchor_scan_cancel"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_rollback_anchor_scan_forget_root"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_system_snapshot"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_boot_epoch"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_derive_and_store_global_key"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_verify_global_key"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_change_global_key"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "verthys_clear_global_key"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "verthys_module_key_unlock"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "verthys_module_key_lock"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_seal"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_module_open"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "verthys_module_probe_outer"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_reconcile_key_presence"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_reset_global_key_state"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "set_privacy_mode"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "get_privacy_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "adopt_privacy_session"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "reconcile_privacy"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "clear_clipboard"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "read_file_bytes"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+args = { path = "required" }
+
+[[command]]
+name = "write_file_bytes"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
+args = { path = "required" }
+
+[[command]]
+name = "read_user_file"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+args = { path = "required" }
+
+[[command]]
+name = "user_file_stat"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "check_disk_space"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "write_user_file"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
+args = { path = "required" }
+
+[[command]]
+name = "write_user_file_stream"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
+args = { path = "required", stream_id = "required" }
+
+[[command]]
+name = "append_user_file_chunk"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
+args = { path = "required", stream_id = "required" }
+
+[[command]]
+name = "finalize_user_file_stream"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
+args = { path = "required", stream_id = "required" }
+
+[[command]]
+name = "abort_user_file_stream"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+args = { path = "required", stream_id = "required" }
+
+[[command]]
+name = "get_device_fingerprint"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "set_device_binding"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "check_device_binding"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_brute_check"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_brute_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_session_start"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_session_stop"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "security_session_set_hardening"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "security_service_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_module_patrol"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_add_trusted_path"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "security_clear_trusted_paths"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "security_cleanup_recent"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_secure_delete"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "security_cleanup_crash_residue"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_harden_private_dir"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_read_serial"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_register_device"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_check_clone"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_volume_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_register_current"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_rebind_device"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "security_usb_shadow_sleep"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "security_usb_try_recover"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_usb_purge"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "security_usb_shadow_status"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_get_preset_config"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "security_apply_preset"
+class = "sensitive"
+grant = "none"
+confirm = true
+reduces_protection = true
+
+[[command]]
+name = "security_load_preset_state"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_audit_kernel_degraded"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_check"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_prepare"
+class = "update"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "updater_begin_lock"
+class = "update"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_confirm_lock"
+class = "update"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_abort_lock"
+class = "update"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_install"
+class = "update"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "updater_cancel"
+class = "update"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_set_critical"
+class = "update"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_startup_state"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_run_health"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_repair_state"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "updater_run_repair"
+class = "update"
+grant = "none"
+confirm = true
+reduces_protection = false
+
+[[command]]
+name = "updater_export_logs"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+args = { path = "required" }
+
+[[command]]
+name = "diagnostics_export_logs"
+class = "file"
+grant = "path"
+confirm = false
+reduces_protection = false
+args = { path = "required" }
+
+[[command]]
+name = "diagnostics_tail_logs"
+class = "dev"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "devfixture_status"
+class = "dev"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "devfixture_profile_get"
+class = "dev"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "devfixture_profile_save"
+class = "dev"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "devfixture_profile_clear"
+class = "dev"
+grant = "none"
+confirm = false
+reduces_protection = false
+

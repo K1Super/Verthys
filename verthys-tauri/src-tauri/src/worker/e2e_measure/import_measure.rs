@@ -113,8 +113,6 @@ fn worker_import_e2e_measure()
 
     let worker = std::env::var("VERTHYS_WORKER_E2E_WORKER")
         .expect("缺少 VERTHYS_WORKER_E2E_WORKER");
-    let dll = std::env::var("VERTHYS_WORKER_E2E_DLL")
-        .expect("缺少 VERTHYS_WORKER_E2E_DLL");
     let label = std::env::var("VERTHYS_WORKER_E2E_LABEL").unwrap_or_else(|_| "unknown".into());
     let photo_sizes = env_photo_sizes_bytes();
     let rounds = env_usize("VERTHYS_WORKER_E2E_ROUNDS", 3);
@@ -124,7 +122,6 @@ fn worker_import_e2e_measure()
     let json_out = std::env::var("VERTHYS_WORKER_E2E_JSON").ok();
 
     assert!(std::path::Path::new(&worker).is_file(), "worker 不存在: {worker}");
-    assert!(std::path::Path::new(&dll).is_file(), "DLL 不存在: {dll}");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -139,7 +136,7 @@ fn worker_import_e2e_measure()
     let password = "worker-e2e-measure-pass";
 
     let started = Instant::now();
-    let session = WorkerSession::spawn(&worker, &dll).expect("启动 worker 失败");
+    let session = WorkerSession::spawn(&worker).expect("启动 worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     let ready_ms = started.elapsed().as_millis();
 
@@ -274,7 +271,6 @@ fn worker_import_e2e_measure()
         let report = serde_json::json!({
             "label": label,
             "worker": worker,
-            "dll": dll,
             "batch": batch,
             "flush": flush,
             "defer": defer,
@@ -321,10 +317,7 @@ fn worker_dedupe_skips_before_open()
 
     let worker = std::env::var("VERTHYS_WORKER_E2E_WORKER")
         .expect("缺少 VERTHYS_WORKER_E2E_WORKER");
-    let dll = std::env::var("VERTHYS_WORKER_E2E_DLL")
-        .expect("缺少 VERTHYS_WORKER_E2E_DLL");
     assert!(std::path::Path::new(&worker).is_file(), "worker 不存在: {worker}");
-    assert!(std::path::Path::new(&dll).is_file(), "DLL 不存在: {dll}");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -350,7 +343,7 @@ fn worker_dedupe_skips_before_open()
     let vault = dir.path().join("dedupe.verthys").to_string_lossy().to_string();
     let password = "worker-dedupe-e2e-pass";
 
-    let session = WorkerSession::spawn(&worker, &dll).expect("启动 worker 失败");
+    let session = WorkerSession::spawn(&worker).expect("启动 worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     session
         .authorize_path("v4_create", "write", &vault)

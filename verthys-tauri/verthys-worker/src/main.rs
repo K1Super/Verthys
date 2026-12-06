@@ -2,8 +2,8 @@
  * main.rs — verthys-worker 入口文件
  *
  * 架构定位：入口层（entry）
- *   - 仅负责：panic hook 安装、参数解析、控制器派发
- *   - 业务逻辑（DLL 加载、IPC 主循环）下沉至 runtime.rs
+ *   - 仅负责：panic hook 安装、控制器派发
+ *   - 业务逻辑（核心初始化、IPC 主循环）下沉至 runtime.rs
  *   - 日志基础设施（diag!/init_diag!）下沉至 log.rs
  *
  */
@@ -12,25 +12,41 @@ mod log;
 mod runtime;
 mod defense;
 
-// 从日志基础设施层导入诊断宏（入口文件不做常规输出；
-// 仅启动期致命错误在日志未初始化前直接写 stderr）
-use crate::log::init_diag;
-
 fn main() {
-    /* 会话材料（主密钥、会话标识、挑战值）经 stdin 首行交付，必须先于
-     * 任何 DLL 加载与日志初始化读取：缺失或非法即失败关闭，
-     * 禁止 worker 以无认证 IPC 形态运行。 */
+    /* S0 最前置：父进程身份校验必须先于任何 bootstrap 读取，避免攻击者
+     * 通过行为差异推断校验结果。失败只写 stderr 原因码，不含路径明文。 */
+    if let Err(error) = runtime::parent_check::verify_parent() {
+        eprintln!("[worker] parent-check failed: {}", error.code());
+        std::process::exit(0xE02);
+    }
+
+    /* S0：release 构建校验自身 Authenticode 签名与编译期发布者 pin。
+     * debug 构建跳过，开发运行时允许未签名 worker。 */
+    if let Err(error) = runtime::authenticode::verify_self_signature() {
+        eprintln!("[worker] self-signature failed: {}", error.code());
+        std::process::exit(0xE07);
+    }
+
+    /* 会话材料（主密钥、会话标识、挑战值）经 stdin 首行交付：缺失或非法
+     * 即失败关闭，禁止 worker 以无认证 IPC 形态运行。 */
     if let Err(e) = runtime::ipc_auth::init_from_stdin() {
         eprintln!("[worker] IPC 认证初始化失败: {}", e);
-        std::process::exit(4);
+        std::process::exit(0xE04);
     }
 
-    /* 启动链最前置：先固定 System32-only DLL 搜索并预加载不依赖 Win32k 的导入，
-     * 再隐藏主线程调试可见性。此步失败必须失败关闭，否则后续任何
-     * mitigation 都可能建立在已被劫持的 DLL 搜索路径上。 */
+    /* 启动链：先固定 System32-only DLL 搜索并预加载不依赖 Win32k 的导入，
+     * 再应用进程级 mitigation。两步失败都必须失败关闭，否则后续所有
+     * 加固会建立在不可信基线上。 */
     if defense::apply_early_dll_policy().is_err() {
-        std::process::exit(3);
+        std::process::exit(0xE03);
     }
+    let sandbox_attrs = match defense::apply_process_sandbox() {
+        Ok(attrs) => attrs,
+        Err(_) => {
+            eprintln!("[worker] tier-1 mitigation failed");
+            std::process::exit(0xE05);
+        }
+    };
     defense::hide_current_thread_from_debugger();
 
     // Step 1: 环境初始化 — 安装崩溃诊断（panic hook + Windows 异常过滤）
@@ -41,16 +57,8 @@ fn main() {
     // （内容层分片密钥只存在于 C 层句柄，worker 侧无驻留密钥需要清零）
     log::register_panic_wiper(runtime::wipe_thread_gmk);
 
-    // Step 2: 参数解析 — 提取 dll_path
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        init_diag!("usage: verthys-worker <dll_path>");
-        std::process::exit(1);
-    }
-    let dll_path = &args[1];
-
-    // Step 3: 控制器派发 — 业务逻辑由 runtime::run 承载
-    // 入口仅传递已解析的参数，不涉及 DLL 加载、stdin/stdout 循环等业务逻辑
-    let exit_code = runtime::run(dll_path);
+    // Step 2: 控制器派发 — 业务逻辑由 runtime::run 承载
+    // 核心为静态链接，启动不再依赖宿主传入模块路径；入口仅传递已应用的沙盒属性
+    let exit_code = runtime::run(sandbox_attrs);
     std::process::exit(exit_code);
 }

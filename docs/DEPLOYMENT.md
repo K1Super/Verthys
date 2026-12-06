@@ -20,19 +20,19 @@ Verthys 仅支持 Windows（x64），当前版本以根 `VERSION` 为准。打�
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| C 核心 DLL | `build/core/Release/verthys.dll` | 随安装包以 `resources` 打包（副本在 `src-tauri/verthys.dll`） |
+| C 核心 DLL（不随包交付） | `build/core/Release/verthys.dll` | 仅用于调用方认证门禁与核心测试；发布包不含该文件 |
 | P2 服务载荷 | `src-tauri/service-payload/VerthysSecuritySvc.exe`、`VerthysRootCA.cer` | 随 `resources` 打包，perMachine 安装器 POSTINSTALL 调用 `/install /quiet` |
 | worker | `verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe` | 随安装包以 `externalBin: ["binaries/verthys-worker"]` 打包（Tauri 自动追加目标三元组后缀） |
 | NSIS 安装包 | `verthys-tauri/src-tauri/target/release/bundle/nsis/*.exe` | 最终分发件 |
 
-说明：`tauri.conf.json` 中 `externalBin` 相对 `src-tauri/` 解析，副本必须落在 `src-tauri\binaries\`（`build_production.ps1` 的 `$BinariesDir`）；`resources` 从 `src-tauri/` 查找 `verthys.dll` 与 `service-payload/*`（`$DllTarget`）。
+说明：`tauri.conf.json` 中 `externalBin` 相对 `src-tauri/` 解析，副本必须落在 `src-tauri\binaries\`；`resources` 从 `src-tauri/` 查找 `service-payload/*`。发布包不再部署 `verthys.dll`；从旧版（仍含 DLL）覆盖升级时，安装器 POSTINSTALL 会删除 `$INSTDIR\verthys.dll` 与 `$INSTDIR\binaries\verthys.dll`，被占用时按 `/REBOOTOK` 延迟到重启清理。
 
 ## 3. 签名与调用方认证
 
-production 发布链路要求发布者 Authenticode 代码签名证书，构建期把证书 DER 的 SHA-256 钉扎进 `verthys.dll`，运行期 `Verthys_Init` 在初始化任何状态之前校验「宿主主模块 + DLL 自身」两条签名：
+production 发布链路要求发布者 Authenticode 代码签名证书，构建期把证书 DER 的 SHA-256 钉扎进 worker，运行期 worker 启动时校验「宿主主模块」签名并在解锁期执行 `.vsec/.rhat` 完整性校验：
 
 - `build_production.ps1 -Profile production` 强制要求 `VERTHYS_SIGNING_THUMBPRINT` 或 `VERTHYS_SIGNING_PFX`；缺失即 fail-fast，不允许产出未签名发布候选。
-- `verthys.dll`、`verthys-worker.exe`、`Verthys.exe` 三件均完成 Authenticode 签名并通过构建期指纹复核；`Verthys.exe` 由 Tauri `bundle.windows.signCommand` 在 bundle type 补丁之后签名，安装包内嵌的是已签名字节。
+- `verthys-worker.exe`、`Verthys.exe` 两件完成 Authenticode 签名并通过构建期指纹复核；`Verthys.exe` 由 Tauri `bundle.windows.signCommand` 在 bundle type 补丁之后签名，安装包内嵌的是已签名字节。
 - 构建期功能门禁使用真实证书对临时宿主做正负对照：未签名进程调用 `Verthys_Init` 必须返回 `UNAUTHORIZED`，目标发布者签名宿主必须放行。
 - `-Profile local` 未提供证书时不启用调用方认证并显式告警；该产物只用于本机复现，禁止分发。
 - 证书必须在目标系统信任（公共 CA 或企业预置根）；链不受信时应用按 fail-closed 拒绝启动。
@@ -51,13 +51,12 @@ production 发布链路要求发布者 Authenticode 代码签名证书，构建�
 
 安装后按以下顺序验证核心二进制已正确部署（命令在 PowerShell 执行）：
 
-1. 检查安装目录（默认 `%ProgramFiles%\Verthys`）下存在 `verthys.dll`、`verthys-worker-x86_64-pc-windows-msvc.exe` 与 `service-payload\VerthysSecuritySvc.exe`。
+1. 检查安装目录（默认 `%ProgramFiles%\Verthys`）下存在 `verthys-worker-x86_64-pc-windows-msvc.exe` 与 `service-payload\VerthysSecuritySvc.exe`，且不存在 `verthys.dll`。
 2. 哈希一致性：以构建产物为基准比对安装副本。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 ".\build\core\Release\verthys.dll"
-Get-FileHash -Algorithm SHA256 "<安装目录>\verthys.dll"
 Get-FileHash -Algorithm SHA256 ".\verthys-tauri\src-tauri\binaries\verthys-worker-x86_64-pc-windows-msvc.exe"
+Get-FileHash -Algorithm SHA256 "<安装目录>\verthys-worker-x86_64-pc-windows-msvc.exe"
 Get-FileHash -Algorithm SHA256 "<安装目录>\verthys-worker-x86_64-pc-windows-msvc.exe"
 ```
 

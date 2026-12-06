@@ -264,14 +264,14 @@ async fn photo_full_next_inner(
         return Err("读取 job 非法".to_string());
     }
     let raw = send_worker(
-        &app,
+        app,
         serde_json::json!({"op": "photo_read_job_next", "job_id": job_id}),
         READ_NEXT_TIMEOUT,
     )
     .await?;
     let reply = parse_reply("photo_read_job_next", &raw)?;
     if !reply.ok {
-        state.remove_photo_read_key(&job_id);
+        state.remove_photo_read_key(job_id);
         return Err(read_error(&reply));
     }
     let read = reply
@@ -281,11 +281,11 @@ async fn photo_full_next_inner(
         "chunk" => false,
         "done" => true,
         "cancelled" => {
-            state.remove_photo_read_key(&job_id);
+            state.remove_photo_read_key(job_id);
             return Err("E_PHOTO_READ_CANCELLED".to_string());
         }
         other => {
-            state.remove_photo_read_key(&job_id);
+            state.remove_photo_read_key(job_id);
             return Err(format!("原图读取状态异常: {}", other));
         }
     };
@@ -293,11 +293,11 @@ async fn photo_full_next_inner(
     let payload: Vec<u8> = match (read.shm_name.as_deref(), read.shm_len) {
         (Some(shm_name), Some(shm_len)) => {
             if !is_valid_shm_name(shm_name) || shm_len == 0 {
-                state.remove_photo_read_key(&job_id);
+                state.remove_photo_read_key(job_id);
                 return Err("原图共享内存参数非法".to_string());
             }
             let key = state
-                .photo_read_key(&job_id)
+                .photo_read_key(job_id)
                 .ok_or_else(|| "原图读取密钥缺失".to_string())?;
             match read_shm_blob(
                 shm_name,
@@ -307,13 +307,13 @@ async fn photo_full_next_inner(
             ) {
                 Ok((bytes, shm_done)) => {
                     if shm_done != done {
-                        state.remove_photo_read_key(&job_id);
+                        state.remove_photo_read_key(job_id);
                         return Err("原图共享内存状态不一致".to_string());
                     }
                     bytes
                 }
                 Err(e) => {
-                    state.remove_photo_read_key(&job_id);
+                    state.remove_photo_read_key(job_id);
                     return Err(e);
                 }
             }
@@ -323,27 +323,27 @@ async fn photo_full_next_inner(
                 .decode(data_b64.as_bytes())
                 .map_err(|_| "原图块编码非法".to_string())?,
             None => {
-                state.remove_photo_read_key(&job_id);
+                state.remove_photo_read_key(job_id);
                 return Err("原图读取响应缺少数据".to_string());
             }
         },
     };
 
     let Some(chunk_index) = read.chunk_index else {
-        state.remove_photo_read_key(&job_id);
+        state.remove_photo_read_key(job_id);
         return Err("原图读取响应缺少块序号".to_string());
     };
     let Some(chunk_total) = read.chunk_total else {
-        state.remove_photo_read_key(&job_id);
+        state.remove_photo_read_key(job_id);
         return Err("原图读取响应缺少块总数".to_string());
     };
     if let Err(e) = validate_full_chunk(done, chunk_index, chunk_total, payload.len()) {
-        state.remove_photo_read_key(&job_id);
+        state.remove_photo_read_key(job_id);
         return Err(format!("原图分块状态非法: {}", e));
     }
     if done {
-        state.remove_photo_read_key(&job_id);
-        end_read_job(&app, &job_id).await;
+        state.remove_photo_read_key(job_id);
+        end_read_job(app, job_id).await;
     }
     Ok(IpcResponse::new(payload))
 }

@@ -19,7 +19,7 @@
  *   - DllMain 函数仅允许完成模块状态标记注册与关闭线程回调两项操作
  */
 #include "tls_loader.h"
-#include "verthys_pepper.h"    /* 胡椒托管框架资源清理逻辑 */
+#include "process_shutdown.h"  /* DLL 卸载与静态 EXE 共用的进程级清理 */
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -64,10 +64,9 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD dwReason, LPVOID lpvReserved)
          *   故无需推迟到后台线程，保持在 DETACH 内同步执行。
          */
         if (lpvReserved == NULL) {
-            tls_loader_shutdown();
-            /* 模块主动卸载时清空胡椒内存区域并解除内存页保护锁定
-             * 胡椒数据为进程全局变量，仅在DLL手动卸载时执行销毁，不跟随句柄生命周期释放 */
-            verthys_pepper_deinit();
+            /* 主动卸载：执行与静态 EXE 显式关闭相同的进程级清理序列
+             * （TLS 状态收尾 + 胡椒内存清零）。 */
+            verthys_process_shutdown();
         }
         /* 进程直接退出时跳过手动资源释放，交由操作系统自动回收所有资源 */
         break;

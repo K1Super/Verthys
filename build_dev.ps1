@@ -227,7 +227,6 @@ try {
     $signing = Resolve-VerthysDevSigning
     $devRuntime = Initialize-VerthysDevRuntime -Signing $signing
     $cargoRunner = Set-VerthysDevCargoRunner
-    $env:VERTHYS_DEV_DLL_PATH = $devRuntime.DllPath
 } catch {
     Write-Host ""
     Write-Host "========================================" -ForegroundColor Red

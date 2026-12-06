@@ -1,25 +1,22 @@
-# scripts/build/stage_bundle_assets.ps1 - single producer for packaging assets
+﻿# scripts/build/stage_bundle_assets.ps1 - single producer for packaging assets
 #
-# ASCII only: Windows PowerShell 5.1 decodes BOM-less files with the ANSI code
-# page, so localized text can break parsing.
+# Encoding: UTF-8 with BOM. Windows PowerShell 5.1 decodes BOM-less files with
+# the ANSI code page, so localized comments can break parsing.
 #
-# Copies verthys.dll and the worker sidecar into the Tauri packaging paths,
-# optionally syncs the Tauri target directories used at runtime, verifies byte
-# identity, and writes the bundle manifest consumed by the Rust build gate.
-# Every producer (production build, dev runtime, CI jobs) calls this script so
-# the staging paths, hashes, and manifest can never diverge.
+# P1-7 起发布包不再交付 verthys.dll：worker 静态链接核心，打包路径只有
+# src-tauri\binaries\verthys-worker-x86_64-pc-windows-msvc.exe。
+# 本脚本复制 worker、可选同步 Tauri target 目录、校验字节一致并写入
+# bundle-assets.json（schema 2，worker-only），供 Rust build gate 消费。
 #
 # Channel semantics:
-#   dev        - dev-signed DLL / dev worker, contract under build_dev/
-#   production - release-signed DLL / release worker, contract under build/
+#   dev        - dev worker, manifest under build_dev/
+#   production - release worker, manifest under build/
 #
 # Exit code is non-zero on any verification failure.
 
 param(
     [Parameter(Mandatory = $true)][ValidateSet("dev", "production")][string]$Channel,
-    [Parameter(Mandatory = $true)][string]$DllSource,
     [Parameter(Mandatory = $true)][string]$WorkerSource,
-    [Parameter(Mandatory = $true)][string]$ContractPath,
     [Parameter(Mandatory = $true)][string]$Producer,
     [ValidateSet("none", "dev", "production")][string]$SyncTargets = "none",
     [string]$WorkerDebugSource = "",
@@ -37,13 +34,10 @@ $repoFull = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
 
 $srcTauri = Join-Path $repoFull "verthys-tauri\src-tauri"
 $binariesDir = Join-Path $srcTauri "binaries"
-$stagedDll = Join-Path $srcTauri "verthys.dll"
 $stagedWorker = Join-Path $binariesDir "verthys-worker-x86_64-pc-windows-msvc.exe"
 
-foreach ($required in @($DllSource, $WorkerSource, $ContractPath)) {
-    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
-        throw "staging source missing: $required"
-    }
+if (-not (Test-Path -LiteralPath $WorkerSource -PathType Leaf)) {
+    throw "staging source missing: $WorkerSource"
 }
 foreach ($dir in @($srcTauri, $binariesDir)) {
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -83,15 +77,26 @@ function Copy-VerifiedFile {
     return $sourceHash
 }
 
-$dllHash = Copy-VerifiedFile -Source $DllSource -Destination $stagedDll
 $workerHash = Copy-VerifiedFile -Source $WorkerSource -Destination $stagedWorker
+
+# P1-7 清理：历史版本曾在 src-tauri 与 Tauri target 部署 DLL。发布包已不再
+# 交付该文件，残留副本会误导门禁/离线审计，部署时一并删除。
+$legacyDllPaths = @(
+    (Join-Path $srcTauri "verthys.dll"),
+    (Join-Path $srcTauri "target\debug\verthys.dll"),
+    (Join-Path $srcTauri "target\release\verthys.dll")
+)
+foreach ($legacy in $legacyDllPaths) {
+    if (Test-Path -LiteralPath $legacy -PathType Leaf) {
+        Remove-Item -LiteralPath $legacy -Force
+    }
+}
 
 if ($SyncTargets -eq "dev") {
     $debugDir = Join-Path $srcTauri "target\debug"
     if (-not (Test-Path -LiteralPath $debugDir)) {
         New-Item -ItemType Directory -Path $debugDir -Force | Out-Null
     }
-    $null = Copy-VerifiedFile -Source $DllSource -Destination (Join-Path $debugDir "verthys.dll")
     $null = Copy-VerifiedFile -Source $WorkerSource -Destination (Join-Path $debugDir "verthys-worker.exe")
 } elseif ($SyncTargets -eq "production") {
     $releaseDir = Join-Path $srcTauri "target\release"
@@ -111,24 +116,17 @@ if ($SyncTargets -eq "dev") {
 
 $manifest = Write-VerthysBundleManifest `
     -Channel $Channel `
-    -DllPath $stagedDll `
-    -DllSource $DllSource `
     -WorkerPath $stagedWorker `
     -WorkerSource $WorkerSource `
-    -ContractPath $ContractPath `
-    -WorkerDllSha256 $dllHash `
-    -WorkerSha256 $workerHash `
     -Producer $Producer `
     -RepoRoot $repoFull
 
-Write-Host ("[stage] channel={0} dll={1} worker={2} targets={3}" -f `
-    $Channel, $dllHash.Substring(0, 12), $workerHash.Substring(0, 12), $SyncTargets)
+Write-Host ("[stage] channel={0} worker={1} targets={2}" -f `
+    $Channel, $workerHash.Substring(0, 12), $SyncTargets)
 
 return [pscustomobject]@{
     Channel      = $Channel
-    DllPath      = $stagedDll
     WorkerPath   = $stagedWorker
-    DllSha256    = $dllHash
     WorkerSha256 = $workerHash
     Manifest     = $manifest
 }

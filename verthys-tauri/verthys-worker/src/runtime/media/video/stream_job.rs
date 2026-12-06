@@ -209,7 +209,7 @@ pub(crate) fn handle_read(worker: &Worker, req: &Request) -> Response {
             eof,
             Some((shm_name, actual_len as u64)),
         );
-        return video_response(OP, payload);
+        video_response(OP, payload)
     }
     #[cfg(not(windows))]
     {

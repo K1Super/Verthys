@@ -6,16 +6,13 @@
   验证完成后删除临时库；所有密钥只驻留本脚本内存。
 #>
 param(
-    [string]$Worker = "",
-    [string]$Dll = ""
+    [string]$Worker = ""
 )
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not $Worker) { $Worker = Join-Path $repoRoot 'verthys-tauri/verthys-worker/target/release/verthys-worker.exe' }
-if (-not $Dll) { $Dll = Join-Path $repoRoot 'build/core/Release/verthys.dll' }
 if (-not (Test-Path -LiteralPath $Worker)) { throw "worker 缺失: $Worker" }
-if (-not (Test-Path -LiteralPath $Dll)) { throw "verthys.dll 缺失: $Dll" }
 
 Import-Module (Join-Path $PSScriptRoot '../lib/VerthysTestHygiene.psm1') -Force
 # 见证密钥不受 LOCALAPPDATA 隔离影响，必须在改写环境变量前记录真实快照。
@@ -32,7 +29,7 @@ New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
 $oldTestStateDir = $env:VERTHYS_TEST_STATE_DIR
 $env:VERTHYS_TEST_STATE_DIR = Join-Path $isoRoot 'security_state'
 New-Item -ItemType Directory -Path $env:VERTHYS_TEST_STATE_DIR -Force | Out-Null
-# P2 安全服务是生产强制依赖；worker 测试使用测试钩子 DLL，显式旁路机器预算。
+# P2 安全服务是生产强制依赖；worker 测试使用测试钩子核心，显式旁路机器预算。
 $oldMachineBypass = $env:VERTHYS_TEST_MACHINE_LIMITER_BYPASS
 $env:VERTHYS_TEST_MACHINE_LIMITER_BYPASS = '1'
 
@@ -75,7 +72,6 @@ $bootstrap = (@{ v = 2; ch = 'b'; sid = (Hex $sid); key = (Hex $master); challen
 
 $psi = [Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $Worker
-$psi.ArgumentList.Add($Dll)
 $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true

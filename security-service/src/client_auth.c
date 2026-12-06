@@ -220,32 +220,63 @@ int vty_auth_check_module(HANDLE process, const wchar_t *expected_sha256)
         return -1;
     }
     memset(modules, 0, sizeof(modules));
-    if (!EnumProcessModulesEx(process, modules, (DWORD)sizeof(modules),
+    if (EnumProcessModulesEx(process, modules, (DWORD)sizeof(modules),
                               &needed, LIST_MODULES_ALL)) {
-        return -1;
-    }
-    count = needed / (DWORD)sizeof(HMODULE);
-    if (count > VTY_AUTH_MODULE_SLOTS) count = VTY_AUTH_MODULE_SLOTS;
+        count = needed / (DWORD)sizeof(HMODULE);
+        if (count > VTY_AUTH_MODULE_SLOTS) count = VTY_AUTH_MODULE_SLOTS;
 
-    for (i = 0; i < count; i++) {
-        wchar_t module_path[VTY_PATH_MAX];
-        const wchar_t *base;
+        for (i = 0; i < count; i++) {
+            wchar_t base_name[VTY_PATH_MAX];
+            wchar_t module_path[VTY_PATH_MAX];
+            const wchar_t *base;
 
-        if (modules[i] == NULL) continue;
-        if (GetModuleFileNameExW(process, modules[i], module_path,
-                                 VTY_PATH_MAX) == 0) {
-            continue;
+            if (modules[i] == NULL) continue;
+            if (GetModuleBaseNameW(process, modules[i], base_name,
+                                   VTY_PATH_MAX) == 0) {
+                continue;
+            }
+            base_name[VTY_PATH_MAX - 1u] = L'\0';
+            if (_wcsicmp(base_name, L"verthys.dll") != 0) continue;
+
+            found = 1;
+            /* 已确认存在 verthys.dll：路径读取失败必须 fail-closed，
+             * 不能退回主镜像校验而跳过该模块的发布者验签。 */
+            if (GetModuleFileNameExW(process, modules[i], module_path,
+                                     VTY_PATH_MAX) == 0) {
+                return -1;
+            }
+            module_path[VTY_PATH_MAX - 1u] = L'\0';
+            base = wcsrchr(module_path, L'\\');
+            base = (base != NULL) ? base + 1 : module_path;
+            if (_wcsicmp(base, L"verthys.dll") != 0) {
+                return -1;
+            }
+            if (vty_auth_verify_authenticode(module_path, expected_sha256) != 0) {
+                return -1;
+            }
         }
-        module_path[VTY_PATH_MAX - 1u] = L'\0';
-        base = wcsrchr(module_path, L'\\');
-        base = (base != NULL) ? base + 1 : module_path;
-        if (_wcsicmp(base, L"verthys.dll") != 0) continue;
-        found = 1;
-        if (vty_auth_verify_authenticode(module_path, expected_sha256) != 0) {
+    }
+
+    if (found) {
+        return 0;
+    }
+
+    /*
+     * 静态链接 worker 不加载 verthys.dll：核心代码在主镜像内，客户端映像
+     * 发布者认证已在 vty_auth_client_process 完成。此处复核主镜像签名，
+     * 兼容旧动态客户端（存在 verthys.dll 时仍按模块校验）。
+     */
+    {
+        wchar_t main_path[VTY_PATH_MAX];
+        if (GetModuleFileNameExW(process, NULL, main_path, VTY_PATH_MAX) == 0) {
+            return -1;
+        }
+        main_path[VTY_PATH_MAX - 1u] = L'\0';
+        if (vty_auth_verify_authenticode(main_path, expected_sha256) != 0) {
             return -1;
         }
     }
-    return found ? 0 : -1;
+    return 0;
 }
 
 void vty_auth_log_denied(const VtyClientIdentity *identity,

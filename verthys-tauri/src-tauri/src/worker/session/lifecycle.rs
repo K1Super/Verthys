@@ -106,13 +106,13 @@ impl SessionInner {
 }
 
 impl WorkerSession {
-    /// 启动子进程：verthys-worker.exe <dll_path>
+    /// 启动子进程：verthys-worker.exe（静态链接核心，无模块路径参数）
     ///
     /// 使用 tokio::process::Command 创建子进程，获取异步句柄。
     /// Actor 任务在当前 tokio 运行时中 spawn。
     ///
     /// 必须在 tokio 运行时上下文中调用（通常由 spawn_blocking 包裹）。
-    pub fn spawn(worker_exe: &str, dll_path: &str) -> Result<Self, String> {
+    pub fn spawn(worker_exe: &str) -> Result<Self, String> {
         // 捕获当前 tokio 运行时句柄
         // spawn 通常在 tokio::task::spawn_blocking 中调用，运行时上下文可用
         let runtime_handle = tokio::runtime::Handle::try_current().map_err(|e| {
@@ -122,9 +122,9 @@ impl WorkerSession {
             )
         })?;
 
-        // 先校验产物归属：Release 下 worker 与 DLL 必须位于安装目录内，
+        // 先校验产物归属：Release 下 worker 必须位于安装目录内，
         // 避免解析逻辑被替换后启动目录外二进制。
-        verify_install_paths(worker_exe, dll_path)?;
+        verify_install_paths(worker_exe)?;
 
         // 会话密钥与挑战值经匿名管道首行交付（Actor 启动后写入），
         // 不进入子进程环境块：环境块可被同用户进程以 PROCESS_VM_READ 读取。
@@ -135,8 +135,13 @@ impl WorkerSession {
         if let Some((key, value)) = dev_machine_limiter_bypass() {
             cmd.env(key, value);
         }
-        cmd.arg(dll_path)
-            .stdin(std::process::Stdio::piped())
+        // debug 构建允许未受信父进程（dev 宿主与 worker 不在同一目录）；
+        // release 构建不包含该参数，父进程校验保持强制。
+        #[cfg(debug_assertions)]
+        {
+            cmd.arg("--allow-untrusted-parent");
+        }
+        cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             // 安全兜底：Actor 任务异常终止时子进程不会成为孤儿
@@ -284,11 +289,7 @@ impl WorkerSession {
         let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_string())?;
         let stderr = child.stderr.take().ok_or_else(|| "no stderr".to_string())?;
 
-        log::info!(
-            "[watchdog] worker 子进程已启动: PID={}, dll={}",
-            pid,
-            dll_path
-        );
+        log::info!("[watchdog] worker 子进程已启动: PID={}", pid);
 
         // 创建 Actor 请求通道
         let (request_tx, request_rx) = mpsc::channel::<ActorRequest>(32);

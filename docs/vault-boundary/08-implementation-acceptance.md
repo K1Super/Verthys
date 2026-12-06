@@ -1,142 +1,260 @@
 # 08 — 实施与验收
 
 > 本文件把前七份设计转化为可执行的任务分解、依赖顺序、回滚方案与端到端验收矩阵
+> Last updated: 2026-12-06 · 维护人：K1Super
 
 ---
 
+## 0. 批次与阶段门禁
+
+### 0.1 批次边界
+
+| 批次 | 阶段 | 范围 | 进入条件 |
+| --- | --- | --- | --- |
+| Batch 1 | P0/P1/P2/P3 | 基线、静态核心、父进程校验、网关、参数授权、加固、Batch 1 门禁 | R5 文档定稿复审通过 |
+| Batch 2 | P4/P5 | 服务拆分、Setup、服务请求日志、unlock/export 会签、export/unlock 配额 | Batch 1 阶段门禁全部通过 |
+| Batch 3 | 独立立项 | 宿主零口令、全量服务持久配额 | 重新立项并修订 ADR |
+
+Batch 1 未通过阶段门禁前不得启动 Batch 2；Batch 3 未重新立项不得实施。
+
+### 0.2 阶段门禁
+
+每个核心阶段（P0、P1、P2、P3、P4、P5）完成后必须执行，缺一项不得进入下一阶段：
+
+1. 全量构建：Debug 与 Release 都通过，无警告升级为错误的遗漏
+2. 全量回归：单元、集成、E2E 全部通过；不得删除测试、放宽断言或跳过用例
+3. 安全专项：篡改、绕过、授权、配额、审计、受限模式、安装回滚
+4. 独立专家评审团全链路代码复审：审查者不得是本阶段实现者；按 `AI-CODE-REVIEWER` 裁决
+5. 更新 `09-review-record.md`：记录范围、发现、处置、裁决
+6. 未通过则停留在本阶段修复并重新执行 1–5
+
+阶段门禁不是“检查清单打卡”，是合并门禁：有阻断不得通过，有未处置严重项不得进入下一阶段。
+
+### 0.3 编码前置条件
+
+- 本目录文档完成 R5 定稿复审，接口冻结项无冲突
+- P0 的策略 schema、分类台账、grant 模型、capability 生成样例通过评审
+- P1 的完整性 spike S-1 至 S-6 已于 2026-12-06 通过；证据见 `09-review-record.md` 第 12 节。spike 发现并修复 `.vsec` 节查找缺陷，P1 实施前必须重新注入并验证生产产物
+- 未满足以上条件不得开始编码；不得以“先写起来再补设计”绕过
+
 ## 1. 阶段划分
 
-| 阶段 | 名称 | 产出 | 依赖 |
-| --- | --- | --- | --- |
-| P0 | 基线准备 | 策略表骨架、共享 crate 骨架、门禁骨架、功能回归基线 | 无 |
-| P1 | Worker 身份与静态核心 | 父进程校验、静态链接、删除 DLL | P0 |
-| P2 | 命令网关与 unlock | 网关、策略表、dialog_grant、原生确认 | P1 |
-| P3 | 进程加固 | host/worker/service 分层 mitigation、CFG | P1 |
-| P4 | 服务边界 | Setup 拆分、导入表白名单 | P0 |
-| P5 | 密钥、审计与配额 | 宿主零口令、双层审计、配额服务化 | P2 |
-| P6 | 收口 | 全量回归、发布预检、文档同步 | P2–P5 |
+| 阶段 | 批次 | 名称 | 产出 | 依赖 |
+| --- | --- | --- | --- | --- |
+| P0 | Batch 1 | 基线准备 | 策略 schema、分类台账、grant 模型、Tauri ACL 样例、门禁骨架、功能/性能基线 | R5 复审 |
+| P1 | Batch 1 | Worker 身份与静态核心 | 父进程校验、自签名、静态链接、`.vsec/.rhat` 连续性、删除 DLL | P0 |
+| P2 | Batch 1 | 命令网关与 unlock | 网关、策略表、参数级授权、dialog/path/stream grant、原生确认、配额单位 | P1 |
+| P3 | Batch 1 | 进程加固 | host 受限模式、worker/service mitigation、CFG | P1；P3-2 依赖 P2 |
+| P4 | Batch 2 | 服务边界 | Setup 拆分、导入表白名单、安装/升级/卸载/回退 | Batch 1 门禁 |
+| P5 | Batch 2 | 审计与配额（缩减） | 本地链事件、服务请求日志、unlock/export 会签、export/unlock 配额 | P2、P4 |
+| P6 | Batch 1/2 | 收口 | 全量回归、性能、发布预检、文档同步 | 对应批次 |
 
-P3、P4 可与 P2 并行；P5 必须等 P2 的网关与命令分类稳定
+P3 可与 P2 并行；P5 必须等 P2 与 P4 稳定；Batch 3 不在本表内。
 
 ## 2. P0 基线准备
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P0-1 建立策略表骨架 | `src-tauri/src/security/gateway/policy.toml` | 能解析，含全部现有命令的占位分类 |
-| P0-2 建立共享 crate | `crates/verthys-secret/` | host/worker 可依赖，单元测试通过 |
-| P0-3 建立门禁脚本 | `ci/gates/` | 可在当前代码上运行并输出报告（先告警） |
-| P0-4 功能回归基线 | `tests/baseline/` | 创建、解锁、读写、导入、导出、轮换、锁定全流程通过 |
-| P0-5 性能基线 | `tests/perf/` | 解锁、扫描 1 万条、导出 1 千条有可复现数据 |
+| P0-1 策略 schema 与全量登记 | `src-tauri/src/security/gateway/policy.toml` | 含全部现有命令；字段为 class/grant/confirm/quota/args/reduces_protection |
+| P0-2 分类台账初稿 | `src-tauri/src/security/gateway/classification.md` | 每条 S/W 命令有理由；降级命令标记 `reduces_protection` |
+| P0-3 grant 模型与单测 | `src-tauri/src/security/gateway/grant.rs` | dialog/path/stream 生命周期、规范化、一次性、过期测试通过 |
+| P0-4 Tauri ACL 最小样例 | `permissions/app.toml`、`capabilities/default.json` | 单个应用权限集列出全部 164 条命令；capability 引用 `allow-app-commands`；AppManifest 非空但全部已登记命令被允许，行为不变 |
+| P0-5 门禁骨架 | `ci/gates/` | GATE-01 至 GATE-12 可运行；P0 报告模式，P1 起逐步转 Enforce |
+| P0-6 功能回归基线 | `tests/baseline/` | 创建、解锁、读写、导入、导出、轮换、锁定全流程通过 |
+| P0-7 性能基线 | `tests/perf/` | 解锁、扫描 1 万条、导出 1 千条有可复现数据 |
+| P0-8 共享 crate 决策 | `crates/verthys-secret/` | 只建骨架与依赖边界；Batch 3 前不实施口令下沉 |
 
-P0 不改变行为，只建立度量与骨架
+P0 不改变行为，只建立度量、schema 与骨架。P0 阶段门禁：基线全绿、schema/台账/grant 单测通过、应用权限集覆盖全部已登记命令；否则不进入 P1。
+
+P0 门禁为报告模式：GATE-02 与 GATE-09 在 P1 转为硬门禁，GATE-03 在 P4 转为硬门禁，GATE-06 在发布签名接入后转为硬门禁。P0 不要求当前动态 DLL/服务通过拆分后的门禁。
+
+P0-7 覆盖 `perf_vault_unlock_latency`、`perf_import_commit_path`、`perf_chunk_throughput`、`perf_module_switch_latency`、`perf_blake3_throughput` 与 `api_perf_scan_export`（扫描 1 万条、导出 1 千条）。`api_perf_scan_export` 在 `build_test` 执行；开启 caller 签名的构建会自动 SKIP，不得把 SKIP 当作基准数据。
 
 ## 3. P1 Worker 身份与静态核心
 
+### 3.1 任务
+
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P1-1 父进程校验模块 | `verthys-worker/src/runtime/parent_check.rs` | W-01 至 W-03 通过 |
-| P1-2 pin 注入 | `verthys-worker/build.rs` | release 空 pin 构建失败 |
+| P1-1 父进程校验模块 | `verthys-worker/src/runtime/parent_check.rs` | W-01 至 W-03、W-13 通过 |
+| P1-2 pin 与自签名 | `verthys-worker/build.rs`、`main.rs` | release 空 pin 构建失败；W-12、B-06 通过 |
 | P1-3 静态库目标 | `core/CMakeLists.txt` | 产出 `verthys_core_static.lib` |
-| P1-4 Rust 静态链接 | `verthys-worker/build.rs`、`runtime/worker/dll.rs` | worker 不再加载 DLL |
-| P1-5 删除 DLL 交付 | `tauri.conf.json`、构建脚本 | 发布包无 `verthys.dll` |
-| P1-6 门禁 01/02/07/08 | `ci/gates/` | B-01/02/07/08 通过 |
-| P1-7 worker_init 参数收敛 | `src-tauri/src/lib.rs`、`src/lib/ipc/worker.ts` | 不再传递 DLL 路径，现有流程无回归 |
+| P1-4 完整性 spike | `core/tools/rhash_gen.c`、`scripts/lib/vsec.ps1` | S-1 至 S-6 全部通过；否则停止 P1 |
+| P1-5 Rust 静态链接 | `verthys-worker/build.rs`、`runtime/worker/{core_api.rs,init.rs}` | worker 不再加载 DLL；map 15/15、无 `verthys.dll` 导入、TLS 加载标记测试通过（证据见 `09-review-record.md` §12.8） |
+| P1-6 `.vsec/.rhat` 重建 | `build_production.ps1`、`scripts/lib/vsec.ps1` | W-09/W-10/W-11、B-13 通过；GATE-09 通过；worker map 必须在 bin 链接后立即生成，打补丁前校验含全部 X 符号且不含测试 harness 符号。进展：`.rhat`/`.vsec`/签名顺序与 GATE-09 已落地（§12.10），W-11 运行期 KILL 待 host E2E |
+| P1-7 删除 DLL 交付 | `tauri.conf.json`、构建脚本 | 发布包无 `verthys.dll`。已完成：Tauri resources、staging、bundle manifest（schema 2 worker-only）与 build.rs 移除 DLL；GATE-02/07/09 通过；CI 临时签名/静态库/完整性链与门禁扫描已收敛（§12.12.4）。完整安装包、CI 实跑与 host E2E 归 P1-8 |
+| P1-8 门禁 01/02/07/08/09/10 | `ci/gates/`、构建/安装链 | B-01/02/07/08/09/10 通过。已完成：5.1.5 全量 Tauri/NSIS 构建、覆盖升级（清理旧 DLL）、安装后 W-03/W-11/W-14 worker 启动/篡改拒绝验证、`e2e_rotate` host 级创建/写记录/锁库/恢复码解锁/轮换 E2E、CI 本地等价门禁；真实 GitHub Actions 未执行（本机无 gh/act 权限，§12.14）。W-14 未设正式性能预算、未做 UI 点击级 E2E |
+| P1-9 worker_init 参数收敛 | `src-tauri/src/lib.rs`、`src/lib/ipc/worker.ts` | 不再传递 DLL 路径，现有流程无回归。进展：命令与前端参数已移除；host 预检/启动/测试链路已改为 worker-only（§12.11） |
+| P1-10 worker/core 配对记录 | `worker.artifacts.json`（构建目录）、构建脚本 | 记录静态库与 worker 哈希，不再绑定 DLL。已完成：schema 2 记录三库与 worker 哈希；`-SkipWorker` 对当前源库、`build/worker-libs` 暂存副本与记录三方比对，旧 schema/缺字段/任一哈希不符均拒绝（§12.13） |
 
-回滚：
+### 3.2 完整性 spike（P1 前置门禁）
 
-- 保留 DLL 目标一个发布周期作为源码级回退，但发布包不得包含
-- 若静态链接出现无法定位的崩溃，回退 worker 到动态加载，同时保留父进程校验
-- 回退必须记录到 `09-review-record.md`
+| 编号 | 内容 | 失败动作 |
+| --- | --- | --- |
+| S-1 | worker 链接 map 含 core 函数边界与 `.pdata` | 停止 P1，回到 00 重新裁决 |
+| S-2 | `rhash_gen --patch worker.exe --xlist core` 成功 | 停止 P1 |
+| S-3 | `.vsec` 注入后三槽非零 | 停止 P1 |
+| S-4 | 签名顺序正确，签名后只读验证 | 构建失败 |
+| S-5 | 二进制验签入口 `integrity_verify_startup` 干净通过、篡改 KILL；`.rhat` 扫描检出内存补丁（`Verthys_VerifyIntegrity` 是容器数据校验接口，不是二进制验签入口） | 停止 P1 |
+| S-6 | worker 自签名与 patch 副本拒绝 | 停止 P1 |
+
+结果：2026-12-06 在 `build_test` Release 上 S-1 至 S-6 全部通过；详细证据与缺陷处置见 `09-review-record.md` 第 12 节。
+
+### 3.3 回滚
+
+- 不保留“静态链接但 `.vsec` 全零”的发布版本；这是安全回退，禁止
+- 若静态链接出现无法定位的崩溃，回退 worker 到动态加载，同时保留父进程校验与自签名
+- 若 S-1 失败，只能在“签名 DLL + 加固加载器”与“保留动态加载”之间重新裁决
+- 回退必须记录到 `09-review-record.md`，并重新执行 P1 阶段门禁
+
+### 3.4 独立复审承接项（2026-12-06）
+
+| 编号 | 来源 | 任务 | 完成判据 |
+| --- | --- | --- | --- |
+| P1-R1 | `09-review-record.md` §12.7 R-1 | 运行期 `.vsec` clean/tamper 门禁 | GATE-09 或 `build_production.ps1` 对生产 DLL/worker 执行：干净产物验签通过；改写 `.text` 后 KILL 或拒绝；不得只检查 `.vsec` 非零与 `.rhat` 存在 |
+| P1-R2 | §12.7 R-2 | 静态 EXE 生命周期 | 明确 `DllMain` 的替代路径；W-03/W-14 覆盖静态 worker 的 `Verthys_Init`/`Deinit`/unlock；pepper 清理语义有代码与测试记录，不依赖 DLL 卸载。进展：TLS 目录拆分（§12.8）、`verthys_process_shutdown` 与胡椒清理回归（§12.9）已完成；W-03/W-14 host 全流程待 P1-8/P1-9 |
+| P1-R4 | §12.7 R-4 | X 清单单一事实源 | 生产 worker 不再硬编码 15 个符号的 `/INCLUDE` 清单；改由实际调用或 `runtime_hash.h` 生成；X 符号缺失仍使 `rhash_gen` 构建失败 |
+
+P1 阶段门禁：W-01 至 W-14、B-01/02/07/08/09/10、P1-R1/R2/R4、全量回归、独立复审全部通过。
 
 ## 4. P2 命令网关与 unlock
 
+### 4.1 P2a 基础网关与默认拒绝
+
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P2-1 网关核心 | `src-tauri/src/security/gateway/{policy,authorize,grant,confirm,quota}.rs` | 单元测试覆盖四类策略 |
-| P2-2 全量策略登记 | `policy.toml` | 与 `generate_handler!` 完全一致 |
-| P2-3 app manifest | `src-tauri/build.rs` | 未 allow 的命令被框架拒绝 |
-| P2-4 dialog_grant | 网关 + 文件选择封装 | G-01 至 G-04 通过 |
-| P2-5 原生确认 | 网关 + Win32 TaskDialog | G-05 通过 |
-| P2-6 前端 IPC 封装 | `src/lib/ipc/{internal,dialog,sensitive}.ts` | 现有功能无回归 |
-| P2-7 门禁 04/05 | `ci/gates/` | B-04/05 通过 |
+| P2a-1 网关核心 | `src-tauri/src/security/gateway/{policy,authorize,args,grant,quota}.rs` | 单元测试覆盖策略、参数、grant、配额 |
+| P2a-2 全量策略登记 | `policy.toml` | 与 `generate_handler!` 完全一致 |
+| P2a-3 分类台账定稿 | `classification.md` | 每条 S/W 有理由；降级命令全部 S/I + confirm |
+| P2a-4 Tauri ACL 生成 | `src-tauri/build.rs`、`capabilities/app.json` | G-17、B-12、B-14 通过；未 allow 命令被框架拒绝 |
+| P2a-5 门禁 04/05/11 | `ci/gates/` | B-04/05/11 通过 |
 
-回滚：
+### 4.2 P2b 授权、确认与配额
 
-- 网关以 feature 开关控制一个发布周期，关闭时记录审计并显示“受限模式”
-- feature 开关在下一个发布周期删除，不得长期保留
-- 关闭网关期间只允许内部测试，不对外发布
+| 任务 | 文件/位置 | 完成判据 |
+| --- | --- | --- |
+| P2b-1 dialog_grant | 网关 + 文件选择封装 | G-01 至 G-04、G-14 通过 |
+| P2b-2 path_grant | 网关 + 开放/保存封装 | G-10、G-11 通过 |
+| P2b-3 stream_grant | 网关 + 流式封装 | G-12、G-15 通过 |
+| P2b-4 原生确认 | 网关 + Win32 TaskDialog | G-05、G-13 通过 |
+| P2b-5 配额单位与计数 | 网关 + handler `QuotaCharge` | G-06；K-08 在 Batch 1 用 host 计数 |
+| P2b-6 前端 IPC 封装 | `src/lib/ipc/{internal,dialog,stream,sensitive}.ts` | 现有功能无回归；不缓存 grant |
+| P2b-7 本地审计事件 | `audit_log.rs` 新增事件类型 | K-11 通过 |
+| P2b-8 受限模式拒绝 | 网关读取 `HardeningState` | G-19 通过 |
+
+### 4.3 回滚
+
+- 网关回滚开关只允许 `#[cfg(debug_assertions)]`，release 不编入
+- 开关开启期间只允许内部测试，不对外发布；关闭后删除开关代码
+- 不得用运行时配置、注册表或环境变量关闭网关
+- 回滚必须记录到 `09-review-record.md`
+
+P2 阶段门禁：G-01 至 G-19、B-04/05/11/12、全量回归、独立复审全部通过。
 
 ## 5. P3 进程加固
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
 | P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | H-01、H-04 通过 |
-| P3-2 worker 补 RedirectionTrust | `verthys-worker/src/defense.rs` | H-02 通过 |
-| P3-3 service 补 RedirectionTrust | `security-service/src/service_main.c` | H-03 通过 |
-| P3-4 CFG 构建开关 | CMake、`.cargo/config.toml` | H-07 通过 |
-| P3-5 兼容性验收 | 输入法、WebView2、更新 | H-05、H-06 通过 |
+| P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | H-09、H-10、H-11 通过 |
+| P3-3 worker 补 RedirectionTrust | `verthys-worker/src/defense.rs` | H-02、H-12 通过 |
+| P3-4 service 补 RedirectionTrust | `security-service/src/service_main.c` | H-03 通过 |
+| P3-5 CFG 构建开关 | CMake、`.cargo/config.toml` | H-07 通过 |
+| P3-6 兼容性验收 | 输入法、WebView2、更新 | H-05、H-06 通过 |
 
-回滚：Tier-1 不允许运行时关闭；如需回退，只能发布新版本修订 ADR，并在发布说明中标注
+回滚：worker/service Tier-1 不允许运行时关闭；host 失败进入受限模式，不退出；如需回退，只能发布新版本修订 ADR，并在发布说明中标注
 
-## 6. P4 服务边界
+P3 阶段门禁：H-01 至 H-12、全量回归、独立复审全部通过。
+
+## 6. P4 服务边界（Batch 2）
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
 | P4-1 拆分 util_identity | `security-service/src/util_sid.c`、`util_privilege.c` | 两个目标均可编译 |
 | P4-2 Setup 目标 | `security-service/CMakeLists.txt`、`setup/` | 产出 `VerthysSetup.exe` |
 | P4-3 服务移除安装源 | CMake | 服务不再链接 `setup/*.c` |
-| P4-4 安装器集成 | `installer-hooks.nsh`、`tauri.conf.json` | S-02、S-04 通过 |
-| P4-5 门禁 03 | `ci/gates/` | B-03 通过 |
+| P4-4 删除 `--install` 分支 | `service_main.c`、导入表 | S-11 通过 |
+| P4-5 安装器集成 | `installer-hooks.nsh`、`tauri.conf.json` | S-02、S-04、S-09、S-10 通过 |
+| P4-6 门禁 03 | `ci/gates/` | B-03 通过 |
+| P4-7 P2 文档取代标注 | `docs/P2_SECURITY_SERVICE_PLAN.md` | ADR-15 取代记录完成 |
 
-回滚：保留旧安装路径一个发布周期，Setup 失败时可回退到旧命令；回退期内两个路径不能同时安装驱动
+回滚：不保留双安装路径；升级失败回退到上一发布包，回退必须同时恢复服务、驱动与注册表版本
 
-## 7. P5 密钥、审计与配额
+P4 阶段门禁：S-01 至 S-12、B-03、干净 VM 安装/升级/卸载/回退、独立复审全部通过。
+
+## 7. P5 审计与配额（Batch 2，缩减）
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P5-1 共享 crate 完成 | `crates/verthys-secret/` | host/worker 单元测试通过 |
-| P5-2 worker 会话密钥 | `verthys-worker/src/runtime/session_secret.rs` | K-05 通过 |
-| P5-3 session op | worker 协议与 dispatch | K-02 至 K-04 通过 |
-| P5-4 host 删除口令读取 | 六个调用点 | K-01 通过 |
-| P5-5 服务审计链 | `security-service/src/audit_chain.c`、`AUDIT_APPEND` | K-06、K-07、K-11 通过 |
-| P5-6 配额服务化 | `QUOTA_TAKE`、machine_state 扩展 | K-08、K-09 通过 |
-| P5-7 本地链事件 | `audit_log.rs` 新增类型 | K-11 通过 |
+| P5-1 本地链关联字段 | `audit_log.rs` 增加 request_id 关联 | K-11、K-12 通过 |
+| P5-2 服务请求日志 | `security-service/src/audit_chain.c`、`AUDIT_APPEND` | 独立长度前缀消息；协议版本 +1；K-06、K-07、K-12、K-14、K-15 通过 |
+| P5-3 unlock/export 会签 | host 网关 + 服务协议 | K-12 通过 |
+| P5-4 export/unlock 持久配额 | `QUOTA_TAKE`、machine_state 扩展 | 64B 扩展结构；K-08、K-09、K-16 通过 |
+| P5-5 审计失败姿态 | 网关 + worker/service | K-10 通过 |
+| P5-6 声明校验 | 验收报告 | K-17 通过；不得出现“host 零口令” |
 
-回滚：审计链与服务配额可独立关闭；关闭时敏感操作必须失败，不允许“无审计继续”
+明确不做：宿主零口令（P5-4 原任务）、全量服务持久配额、全量事件服务会签。
+
+回滚：服务请求日志与服务配额可独立关闭；关闭时 unlock/export 必须失败，不允许“无审计继续”
+
+P5 阶段门禁：K-06 至 K-17、全量回归、独立复审全部通过。
 
 ## 8. P6 收口
 
+### 8.1 Batch 1 收口
+
 | 任务 | 完成判据 |
 | --- | --- |
-| 全量回归 | 所有 E2E 用例通过 |
+| Batch 1 全量回归 | E2E-01 至 E2E-07、E2E-10 至 E2E-22（E2E-08/09 除外）、E2E-24、E2E-25 通过 |
 | 性能对比 | 不劣于基线 20%；超出需评审记录 |
-| 发布预检 | GATE-01 至 GATE-08 全绿 |
+| 发布预检 | GATE-01 至 GATE-12 全绿 |
 | 文档同步 | 本目录与代码一致 |
-| 测试后门清除 | GATE-08 通过 |
-| 安装/升级/卸载 | 三个场景在干净虚拟机通过 |
+| 测试后门清除 | GATE-08、GATE-10 通过 |
+| 独立复审 | 阶段门禁记录完整 |
+
+### 8.2 Batch 2 收口
+
+| 任务 | 完成判据 |
+| --- | --- |
+| Batch 2 全量回归 | E2E-08、E2E-09、E2E-23、E2E-24 通过 |
+| 安装/升级/卸载/回退 | 四个场景在干净虚拟机通过 |
+| 服务请求日志 | K-06、K-07、K-12、K-14、K-15 通过 |
+| 配额持久化 | K-08、K-09、K-16 通过 |
+| 文档取代 | P2 文档与 ADR-03 取代标注完成 |
+
+### 8.3 总体完成
+
+Batch 1 与 Batch 2 各自通过阶段门禁，才可宣称方案完成；Batch 3 不在完成定义内。
 
 ## 9. 端到端验收矩阵
 
-| 编号 | 场景 | 步骤 | 期望 |
-| --- | --- | --- | --- |
-| E2E-01 | 新用户主流程 | 安装 → 创建 → 解锁 → 新增记录 → 读取 → 导出 → 锁定 | 全部成功，审计完整 |
-| E2E-02 | XSS 无手势解锁 | 脚本直接调用 unlock，无 dialog_grant | `E_GATEWAY_GRANT` |
-| E2E-03 | XSS 有手势解锁 | 用户选择文件后脚本调用 unlock | 成功；属于已解锁边界 |
-| E2E-04 | 自建 worker 客户端 | 独立程序启动 release worker 并发送 unlock | worker 退出 0xE02 |
-| E2E-05 | DLL 复用 | 尝试 `LoadLibrary verthys.dll` | 文件不存在 |
-| E2E-06 | 离线攻击 | 复制容器与 keyfile 到另一台机器 | 无法解锁 |
-| E2E-07 | 导出配额 | 一小时内第 4 次导出 | `E_GATEWAY_QUOTA` |
-| E2E-08 | 审计篡改 | 修改本地链一条 | 服务链校验不一致并告警 |
-| E2E-09 | 服务拆分 | 安装、升级、卸载 | 无残留，T2 查询正常 |
-| E2E-10 | 进程加固 | 读回三进程 Tier-1 | 全部为 1 |
-| E2E-11 | 崩溃恢复 | 运行中强杀 worker | host 清理会话，重新解锁成功 |
-| E2E-12 | 锁定清零 | 锁定后扫描 worker 内存 | 无口令、无 K_c |
-| E2E-13 | 中文输入法 | host 加固后输入中文 | 正常 |
-| E2E-14 | 照片主流程 | 导入 1 万张 → 浏览 → 导出 100 张 → 分类 | 成功，配额未误伤 |
-| E2E-15 | 轮换 | 全库轮换含 keyfile 与模块 | 成功，审计完整 |
-| E2E-16 | 恢复码 | 换机恢复 → 重绑 → 再次解锁 | 成功 |
-| E2E-17 | 设备重绑 | 介质变化后解锁 | 原生确认后成功 |
-| E2E-18 | 更新 | 检查 → 下载 → 锁库 → 安装 → 重启 | 成功，审计完整 |
+| 编号 | 批次 | 场景 | 步骤 | 期望 |
+| --- | --- | --- | --- | --- |
+| E2E-01 | Batch 1 | 新用户主流程 | 安装 → 创建 → 解锁 → 新增记录 → 读取 → 导出 → 锁定 | 全部成功，审计完整 |
+| E2E-02 | Batch 1 | XSS 无手势解锁 | 脚本直接调用 unlock，无 dialog_grant | `E_GATEWAY_GRANT` |
+| E2E-03 | Batch 1 | XSS 有手势解锁 | 用户选择文件后脚本调用 unlock | 成功；属于已解锁边界 |
+| E2E-04 | Batch 1 | 自建 worker 客户端 | 独立程序启动 release worker 并发送 unlock | worker 退出 0xE02 |
+| E2E-05 | Batch 1 | DLL 复用 | 尝试 `LoadLibrary verthys.dll` | 文件不存在 |
+| E2E-06 | Batch 1 | 离线攻击 | 复制容器与 keyfile 到另一台机器 | 无法解锁 |
+| E2E-07 | Batch 1 | 导出配额 | 一小时内第 4 次导出 | `E_GATEWAY_QUOTA` |
+| E2E-08 | Batch 2 | 审计篡改 | 修改本地链一条 | 本地链校验失败；服务请求日志与本地链序号不一致，事件日志 3010 |
+| E2E-09 | Batch 2 | 服务拆分 | 安装、升级、卸载、回退 | 无残留，T2 查询正常，回退到上一发布包成功 |
+| E2E-10 | Batch 1 | 进程加固 | Full 模式读回三进程 Tier-1 | 全部为 1 |
+| E2E-11 | Batch 1 | 崩溃恢复 | 运行中强杀 worker | host 清理会话，重新解锁成功 |
+| E2E-12 | Batch 1 | 锁定清零 | 锁定后扫描 worker 内存 | 无 K_c、无 MDEK；Batch 1 不检查 host 口令 |
+| E2E-13 | Batch 1 | 中文输入法 | host 加固后输入中文 | Full 正常；Restricted 仍可输入 |
+| E2E-14 | Batch 1 | 照片主流程 | 导入 1 万张 → 浏览 → 导出 100 张 → 分类 | 成功，配额未误伤 |
+| E2E-15 | Batch 1 | 轮换 | 全库轮换含 keyfile 与模块 | 成功，审计完整 |
+| E2E-16 | Batch 1 | 恢复码 | 换机恢复 → 重绑 → 再次解锁 | 成功 |
+| E2E-17 | Batch 1 | 设备重绑 | 介质变化后解锁 | 原生确认后成功 |
+| E2E-18 | Batch 1 | 更新 | 检查 → 下载 → 锁库 → 安装 → 重启 | 成功，审计完整 |
+| E2E-19 | Batch 1 | patch worker 副本 | 修改 worker `.text` 后启动 | 自签名/完整性失败，退出 0xE07 |
+| E2E-20 | Batch 1 | host 受限模式 | 人为使 host Tier-1 失败 | 进入 Restricted；unlock/export 返回 `E_GATEWAY_RESTRICTED` |
+| E2E-21 | Batch 1 | path_grant 越权 | 授权路径 A，调用路径 B | `E_GATEWAY_GRANT` |
+| E2E-22 | Batch 1 | stream_grant 换绑 | 打开 stream A，调用换 stream B | `E_GATEWAY_GRANT` |
+| E2E-23 | Batch 2 | 服务请求日志 | unlock/export 后检查日志 | 有 request_id、序号、HMAC；不声称动作发生 |
+| E2E-24 | Batch 1/2 | 配额单位 | 浏览、照片、导出、导入混合 | 只有已定义单位扣减，未定义命令不误伤 |
+| E2E-25 | Batch 1 | 发布绕过字符串 | 扫描 release 二进制 | 无网关/完整性/父校验绕过字符串 |
 
 ## 10. 风险登记
 
@@ -146,26 +264,52 @@ P0 不改变行为，只建立度量与骨架
 | R-02 | host 加固影响 WebView2/输入法 | 无法使用 | 中 | 验收覆盖；必要时修订 ADR | 平台 |
 | R-03 | 网关误伤正常流程 | 功能回归 | 中 | 策略表按现有调用梳理；灰度 | 后端 |
 | R-04 | dialog_grant 体验变化 | 用户困惑 | 低 | 保留一次显式点击；不新增说明文案 | 产品 |
-| R-05 | 服务拆分导致升级失败 | 安装失败 | 中 | 旧路径保留一个周期；回滚脚本 | 发布 |
-| R-06 | 审计双写不一致 | 误报告警 | 低 | 关联序号；启动校验 | 后端 |
+| R-05 | 服务拆分导致升级失败 | 安装失败 | 中 | 不保留双路径；升级/回退到上一发布包 E2E；安装器回滚 | 发布 |
+| R-06 | 服务请求日志与本地链不一致 | 误报告警 | 低 | `(session_id, request_id)` 关联；启动校验 | 后端 |
 | R-07 | 配额阈值不合理 | 误伤批量操作 | 中 | 初始宽松；可配置；性能基线覆盖 | 产品 |
 | R-08 | 父进程校验误判 | worker 无法启动 | 低 | 目录规范化测试；错误码可诊断 | 后端 |
 | R-09 | CFG 与第三方库冲突 | 链接失败 | 低 | 只对自有目标开启 | 构建 |
 | R-10 | 共享 crate 引入循环依赖 | 构建失败 | 低 | 只依赖系统 API 与 zeroize | 架构 |
+| R-11 | `.rhat/.vsec` 无法在 Rust worker 上重建 | 静态链接不可用 | 中 | P1 spike S-1 至 S-6 前置；失败停止 P1 | 构建/安全 |
+| R-12 | Tauri capability 生成与运行时不符 | 默认拒绝失效 | 中 | P0-4 最小样例；GATE-04/05 比对集合，GATE-12 校验生成机制 | 后端 |
+| R-13 | path/stream grant 重放或规范化差异 | 越权读写 | 中 | 一次性/过期/绑定；规范化单测；E2E-21/22 | 安全 |
+| R-14 | host 受限模式被误认为可用 | 用户困惑 | 中 | 原生提示 + 网关拒绝 + 状态面板 | 产品 |
+| R-15 | 服务请求日志被当作动作证据 | 取证误判 | 中 | 文案与 UI 统一称“请求日志”；ADR-17 | 安全 |
+| R-16 | P4 安装链破坏 T2 查询 | 功能回归 | 中 | S-02、S-05、S-09、S-10；干净 VM | 发布 |
+| R-17 | Batch 3 延期被误解为已实现 | 安全声明失真 | 中 | 01/08/09 标注；K-17 校验 | 架构 |
 
 ## 11. 完成定义
 
-同时满足以下条件才算完成：
+### 11.1 Batch 1 完成
 
-1. GATE-01 至 GATE-08 全部通过
-2. E2E-01 至 E2E-18 全部通过
-3. 三进程 Tier-1 读回全部为 1
-4. 发布包不含 `verthys.dll`、测试二进制、测试后门字符串
-5. host 进程内存扫描无口令、无 K_c
-6. 本地链与服务链在全部关键事件上一致
+同时满足：
+
+1. GATE-01 至 GATE-12 全部通过
+2. Batch 1 E2E 全部通过（E2E-01 至 E2E-07、E2E-10 至 E2E-22（E2E-08/09 除外）、E2E-24、E2E-25）
+3. worker Tier-1 读回全部为 1；host Full 全为 1 或 Restricted 有审计
+4. 发布包不含 `verthys.dll`、测试二进制、测试/绕过字符串
+5. worker 内存无 K_c、无 MDEK；不宣称 host 零口令
+6. 本地链覆盖全部网关事件
 7. 性能不劣于基线 20%
 8. 文档与代码一致，无悬空引用
-9. 未引入新进程、内核组件、原生渲染、TPM 依赖
+9. 阶段门禁记录完整，独立复审通过
+
+### 11.2 Batch 2 完成
+
+同时满足：
+
+1. Batch 2 E2E 通过（E2E-08、E2E-09、E2E-23、E2E-24）
+2. 安装、升级、卸载、回退四场景在干净 VM 通过
+3. 服务请求日志与本地链在 unlock/export 上可关联
+4. export/unlock 配额在服务重启后保留
+5. P2 文档与 ADR-03 取代标注完成
+6. 阶段门禁记录完整，独立复审通过
+
+### 11.3 不在完成定义内
+
+- Batch 3 的宿主零口令与全量服务持久配额
+- 对 A1 重实现/patch/memory read 的“阻断”承诺
+- 对服务请求日志的“动作真实发生”证明
 
 ## 12. 非目标复核
 

@@ -1,4 +1,4 @@
-<#
+﻿<#
   tests/e2e/product.ps1 — 产品链端到端门禁
 
   范围：公共 C API 建库 → 记录 → 模块启用 → 保存/锁定/口令解锁 →
@@ -13,14 +13,15 @@
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
-    [string]$OutJson
+    [string]$OutJson,
+    [string]$BuildDir = 'build'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildDir = Join-Path $repoRoot 'build'
+$buildDir = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repoRoot $BuildDir }
 $testsExe = Join-Path $buildDir 'core/tests/Release/verthys_tests.exe'
 $cmake = $null
 $cmakeCandidates = @(

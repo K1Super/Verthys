@@ -1,4 +1,4 @@
-# tests/attack/a18-suspend.ps1 — worker 挂起看门狗端到端验证
+﻿# tests/attack/a18-suspend.ps1 — worker 挂起看门狗端到端验证
 #
 # 覆盖：
 #   健康期：真实 worker 心跳正常，看门狗不得误杀；
@@ -12,14 +12,12 @@
 # 输出契约：单行 RESULT PASS|FAIL <detail>
 param(
     [string]$OutJson,
-    [string]$Worker = '',
-    [string]$Dll = ''
+    [string]$Worker = ''
 )
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $Worker) { $Worker = Join-Path $repoRoot 'verthys-tauri/verthys-worker/target/release/verthys-worker.exe' }
-if (-not $Dll) { $Dll = Join-Path $repoRoot 'build/core/Release/verthys.dll' }
 $srcTauri = Join-Path $repoRoot 'verthys-tauri/src-tauri'
 
 if (-not (Test-Path -LiteralPath $Worker)) {
@@ -27,10 +25,6 @@ if (-not (Test-Path -LiteralPath $Worker)) {
     # worker 的通道负责本用例，避免把“未构建”误报为看门狗失效。
     Write-Output 'RESULT A18S SKIP release worker 缺失'
     exit 0
-}
-if (-not (Test-Path -LiteralPath $Dll)) {
-    Write-Output 'RESULT A18S FAIL verthys.dll 缺失'
-    exit 1
 }
 
 Import-Module (Join-Path $PSScriptRoot '../lib/VerthysTestHygiene.psm1') -Force
@@ -44,7 +38,6 @@ New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
 
 $env:VERTHYS_A18 = '1'
 $env:VERTHYS_A18_WORKER = $Worker
-$env:VERTHYS_A18_DLL = $Dll
 $lines = @()
 $exitCode = -1
 try {
@@ -57,7 +50,6 @@ finally {
     Pop-Location
     $env:VERTHYS_A18 = $null
     $env:VERTHYS_A18_WORKER = $null
-    $env:VERTHYS_A18_DLL = $null
     $env:LOCALAPPDATA = $oldLocalAppData
     Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
     Complete-VerthysTestHygiene -Scope $hygiene
@@ -86,7 +78,6 @@ if ($OutJson) {
         verdict   = $result
         elapsed_ms = $elapsedMs
         worker    = $Worker
-        dll       = $Dll
         detail    = ($lines | Select-Object -Last 12) -join "`n"
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $OutJson -Encoding utf8
 }

@@ -18,7 +18,7 @@
  *   健康检查器自身有守护（select shutdown 信号）。
  *
  *  setup 钩子预检缓存：
- *   DLL 完整性校验 + 依赖预检结果缓存 AppState；
+ *   worker 架构 + 导入依赖预检结果缓存 AppState；
  *   worker_init 从缓存取，总超时缩至 10-15s。
  *
  *  watch channel 等待：
@@ -125,25 +125,20 @@ impl WorkerLifecycleState {
 
 /// setup 钩子预检结果缓存
 ///
-/// 应用启动时（lib.rs setup）执行 DLL 完整性校验 + 依赖预检，
-/// 结果缓存到此结构。worker_init 从缓存取，跳过重复校验，
-/// 总超时从 30s 缩至 10-15s（仅 spawn + ready 信号）。
+/// 首次 `worker_init` 惰性执行 worker 架构与依赖预检，
+/// 结果缓存到此结构；后续初始化从缓存取，跳过重复校验。
 #[derive(Clone)]
 pub struct SetupCache {
     /// worker 可执行文件绝对路径
     pub worker_exe: String,
-    /// DLL 绝对路径
-    pub dll_path: String,
-    /// DLL 完整性校验是否通过
-    pub integrity_verified: bool,
-    /// DLL 依赖预检是否通过
+    /// worker 导入依赖预检是否通过
     pub dependencies_checked: bool,
 }
 
 impl SetupCache {
     /// 预检是否全部通过
     pub fn is_valid(&self) -> bool {
-        self.integrity_verified && self.dependencies_checked
+        self.dependencies_checked
     }
 }
 
@@ -548,8 +543,6 @@ mod tests {
 
         let cache = SetupCache {
             worker_exe: "/path/to/worker".into(),
-            dll_path: "/path/to/dll".into(),
-            integrity_verified: true,
             dependencies_checked: true,
         };
         lc.set_setup_cache(cache);

@@ -22,7 +22,7 @@
  * - handle_factory    ：Windows内核对象句柄统一工厂，强制 bInheritHandle=FALSE
  * - shared_memory     ：跨进程共享内存只读映射与记录解析
  * - device_fingerprint：生成设备唯一机器码（基于硬件信息经SHA-256哈希）
- * - path_resolver     ：解析关键可执行文件/DLL路径，并提供完整性校验
+ * - path_resolver     ：解析关键可执行文件路径，并提供完整性校验
  * - resource_guard    ：校验前端资源目录完整性（SHA-256）
  * - shm_schema        ：通过include!引入SHM协议契约，确保主/子进程数据结构同源
  * - app_paths         ：解析应用数据目录（使用SHGetKnownFolderPath，支持便携模式与长路径）

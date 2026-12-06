@@ -16,8 +16,8 @@ Verthys 仅支持 Windows / MSVC / x64。工具链来源有两种：本地 `VERT
 |---|---|
 | （无参数） | 全量：stage 0/0.5/0.6 前置 + C 核心 + worker(release+debug) + 部署复制与哈希校验 + 前端类型检查 + Rust 检查 + NSIS 打包 + 产物校验 |
 | `-Clean` | 显式全量清理构建产物与打包暂存（`build/`、worker `target/`、`src-tauri/target/`、`service-payload/`、`build_security_service/` 与 staging 三件）；发布构建时使用 |
-| `-SkipCore` | C DLL 已存在且无需重编（跳过阶段 1，仅校验 `verthys.dll` 存在） |
-| `-SkipWorker` | worker 二进制已存在（跳过阶段 2，仅校验 `verthys-worker.exe` 存在） |
+| `-SkipCore` | C DLL 已存在且无需重编（跳过阶段 1 的编译；仍执行 `.vsec` 注入、签名、契约刷新与调用方认证门禁） |
+| `-SkipWorker` | 跳过 worker 重建；复用前校验 schema 2 绑定记录、当前源库与 `build/worker-libs` 暂存副本三方一致，并校验 worker 哈希、`.vsec`、`.rhat` 与签名 |
 | `-SkipTauri` | 仅构建组件、不打包（`build_dev.ps1` 预检回调即用此参数） |
 | `-NoPause` | 失败/成功后不暂停等待 Enter（CI 场景；双击运行不传以查看输出） |
 
@@ -63,17 +63,21 @@ cmake --build build
 
 ```powershell
 $env:CARGO_INCREMENTAL = "0"
-$env:VERTHYS_DLL_PATH  = <产物契约记录的最终 DLL 绝对路径>
+$env:VERTHYS_CORE_LIB_DIR = <verthys_core_static.lib + flatccrt.lib + libsodium.lib 统一暂存目录>
+Remove-Item Env:VERTHYS_THIRD_PARTY_LIB_DIR -ErrorAction SilentlyContinue   # 禁止绕过暂存目录
+$env:VERTHYS_PUBLISHER_SHA256 = <发布者证书 SHA-256>   # release 必填
 cargo build --release      # 阶段 2 主线
 cargo build                # debug（开发环境用，失败仅告警不影响打包）
 ```
 
-`$env:CARGO_INCREMENTAL = "0"` 为阶段 2 内的纵深防御，与 `Cargo.toml [profile.dev] incremental=false` 共同规避 LNK1181。`VERTHYS_DLL_PATH` 必须指向签名后的最终 DLL：worker 在 Release 下把该文件的 SHA-256 固化为加载前置校验，路径滞后会导致运行期拒绝加载。worker 构建完成后、复制打包前完成 Authenticode 签名。
+`$env:CARGO_INCREMENTAL = "0"` 为阶段 2 内的纵深防御，与 `Cargo.toml [profile.dev] incremental=false` 共同规避 LNK1181。worker 静态链接 `verthys_core_static.lib`，不再加载 DLL、不再固化 DLL 摘要；构建后按顺序执行 map 校验 → `rhash_gen` 补丁 → `.vsec` 注入 → Authenticode → `.vsec` 复核，然后才复制打包。
+
+`local` profile 未解析到发布证书时，`build_production.ps1` 会设置 `VERTHYS_ALLOW_UNSIGNED_RELEASE=1`，允许生成未钉扎 release worker 供本机复现；该产物不可分发。`production` 缺少发布者 pin 时仍由 worker `build.rs` 直接失败。
 
 ### 阶段 3：部署打包素材（单一生产者）
 
-- 由 `scripts/build/stage_bundle_assets.ps1` 统一完成：复制已签名的 `verthys.dll` → `src-tauri/verthys.dll`、`verthys-worker.exe` → `src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe`，同步 worker 到 Tauri `target/{release,debug}/`，逐文件哈希复核后写入 `bundle-assets.json`。
-- 清单记录通道（dev/production）、契约哈希、DLL/worker 哈希与 worker 编译期绑定的 DLL 哈希；`build.rs` 据此拒绝通道错配、过期素材与未配对组合。
+- 由 `scripts/build/stage_bundle_assets.ps1` 统一完成：复制 `verthys-worker.exe` → `src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe`，同步 worker 到 Tauri `target/{release,debug}/`，逐文件哈希复核后写入 `bundle-assets.json`；同时清理历史遗留的 `src-tauri/verthys.dll` 与 target 目录 DLL 副本。
+- 清单记录通道（dev/production）、版本与 worker 哈希（schema 2）；`build.rs` 据此拒绝通道错配与过期素材。worker 已静态链接核心，发布包不再交付 `verthys.dll`；worker 与静态核心的配对由 `build/core/worker.artifacts.json`（schema 2）固化，`-SkipWorker` 复用前对源库、暂存副本与记录做三方比对。
 - 同一脚本被 `build_dev.ps1` 与两个 CI 作业调用；禁止再手工 `Copy-Item` 部署打包素材。
 
 ### 阶段 4：Tauri 打包（NSIS 安装包，含两个前置门）
@@ -102,11 +106,11 @@ production 构建必须能解析发布者代码签名证书，缺失即 fail-fas
 
 | 产物 | 路径 |
 |---|---|
-| C 核心 DLL | `build/core/verthys.dll`（Ninja）或 `build/core/Release/verthys.dll`（Visual Studio）；以 `build/core/verthys.artifacts.json` 的 `dll` 字段为准 |
+| C 核心 DLL（不随包交付） | `build/core/verthys.dll`（Ninja）或 `build/core/Release/verthys.dll`（Visual Studio）；仅用于调用方认证门禁与核心测试 |
+| worker 打包产物 | `verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe` |
 | worker（release） | `verthys-tauri/verthys-worker/target/release/verthys-worker.exe` |
 | worker（debug） | `verthys-tauri/verthys-worker/target/debug/verthys-worker.exe` |
-| worker 打包名 | `verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe` |
-| DLL 打包副本 | `verthys-tauri/src-tauri/verthys.dll` |
+| DLL 打包副本 | 不存在；发布包与 `src-tauri/` 不得再部署 `verthys.dll` |
 | NSIS 安装包 | `verthys-tauri/src-tauri/target/release/bundle/nsis/*.exe` |
 | 前端产物 | `verthys-tauri/dist/`（`tauri.conf.json` 的 `frontendDist` 指向 `../dist`） |
 
@@ -123,7 +127,7 @@ production 构建必须能解析发布者代码签名证书，缺失即 fail-fas
 | 前端 vite 构建报“文件被另一进程占用” | `node`/`esbuild` 残留进程持有 `dist/` 或缓存文件句柄 | 定位占用进程并结束：`Get-Process node,esbuild`，找到后 `Stop-Process -Id <PID> -Force`，再重试；与阶段 0 杀死僵尸进程同源机制 | 通用诊断法；关联 `build_production.ps1` 阶段 0 |
 | dev 模式“worker 就绪信号超时” | `src-tauri/target/{debug,release}/` 下存在旧版 worker 副本被旧 `resolve_worker_path` 优先匹配 | 阶段 3 已把新 worker 同步到 target 树并做哈希校验，覆盖 fallback 路径 | `build_production.ps1` 阶段 3 |
 | CI 构建与本地行为差异 | CI 的 core Release 步骤走 `build_core.release.ps1` → Visual Studio 多配置（`build/core/Release/verthys.dll`）；`build_production.ps1` 注入环境走 Ninja；本地 `VERTHYS_*` 路径为 Visual Studio 多配置；测试 exe 布局随生成器不同 | 按各自上下文使用对应命令；产物路径一律以 `build/core/verthys.artifacts.json` 为准 | `.github/workflows/core.yml`；`scripts/lib/env.load.ps1` 来源 2 |
-| worker 启动报 `DLL 摘要不匹配` | worker Release 基线绑定的是旧 DLL（签名或重建后未重新编译 worker） | 用 `build_production.ps1` 重建；脚本注入 `VERTHYS_DLL_PATH` 指向签名后 DLL，并禁止签名发布使用 `-SkipWorker` | `build_production.ps1`；`verthys-worker/build.rs` |
+| worker 启动报 `.vsec`/签名错误 | worker 未完成 `.rhat` 补丁、`.vsec` 注入或签名顺序错误 | 用 `build_production.ps1` 重建；阶段 2 会校验 map/`.rhat`/`.vsec` 与签名顺序 | `build_production.ps1`；`verthys-worker/build.rs` |
 | production 构建提示“生产签名缺少发布者证书” | 未注入 `VERTHYS_SIGNING_THUMBPRINT` / `VERTHYS_SIGNING_PFX` | 按发布签名前置条件注入证书后重试；local 复现可改用 `-Profile local` | `scripts/lib/release_signing.ps1` |
 | 自建 CA 签名复核返回 `UnknownError` / `NotTrusted` | 构建机未安装 Verthys 根证书，证书链无法验证 | 安装根证书到 `Cert:\CurrentUser\Root`（管理员可用 `LocalMachine\Root`）后重建 | `scripts/signing/Install-VerthysRootTrust.ps1` |
 

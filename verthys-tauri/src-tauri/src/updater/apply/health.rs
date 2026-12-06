@@ -2,7 +2,7 @@
  * updater/health.rs — 新版本启动健康自检
  *
  * 自检结论必须由 Rust 判定：前端只负责触发与展示。判定依据是安装后真实
- * 存在的 DLL、worker 状态与版本握手，不触发容器解锁，也不修改用户数据。
+ * 存在的 worker 状态与版本握手，不触发容器解锁，也不修改用户数据。
  */
 
 use super::lkg;
@@ -11,14 +11,12 @@ use super::marker::{self, PendingMarker};
 use super::repair;
 use super::UpdaterError;
 use crate::controller::vault::worker_controller;
-use crate::infrastructure::path_resolver;
 use crate::state::{AppState, WorkerLifecycleState};
 use serde::Serialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-const DLL_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,11 +99,9 @@ pub async fn run(app: &AppHandle) -> Result<HealthReport, UpdaterError> {
         ));
     }
 
-    let dll_item = check_dll(app).await;
     let (worker_item, worker_started_by_health) = check_worker(app).await;
     let abi_item = check_abi(&marker, app).await;
     let items = vec![
-        dll_item,
         worker_item,
         abi_item,
         HealthItem {
@@ -115,8 +111,6 @@ pub async fn run(app: &AppHandle) -> Result<HealthReport, UpdaterError> {
             detail: Some("只读探测需要业务会话，健康自检不触发解锁".to_string()),
         },
     ];
-    // 自检启动的 worker 不在前端预加载缓存内；销毁后让后续解锁重新启动，
-    // 避免状态机停在 Ready 而前端仍认为未初始化。
     if worker_started_by_health {
         let _ = worker_controller::worker_destroy(app.state::<AppState>()).await;
     }
@@ -182,35 +176,6 @@ pub async fn run(app: &AppHandle) -> Result<HealthReport, UpdaterError> {
     ))
 }
 
-async fn check_dll(app: &AppHandle) -> HealthItem {
-    let started = Instant::now();
-    let path = match path_resolver::resolve_dll_path(app) {
-        Ok(value) => value,
-        Err(error) => {
-            return item_failed("dll_integrity", started, error);
-        }
-    };
-    let has_baseline = !path_resolver::get_dll_hash_prefix().is_empty();
-    let result = tokio::time::timeout(
-        DLL_CHECK_TIMEOUT,
-        tokio::task::spawn_blocking(move || path_resolver::verify_dll_integrity(&path)),
-    )
-    .await;
-    match result {
-        Ok(Ok(Ok(()))) if has_baseline => {
-            item_ok("dll_integrity", started, "加密核心哈希与编译基线一致")
-        }
-        Ok(Ok(Ok(()))) => item_skipped(
-            "dll_integrity",
-            started,
-            "开发构建未嵌入 DLL 哈希基线，跳过比对",
-        ),
-        Ok(Ok(Err(error))) => item_failed("dll_integrity", started, error),
-        Ok(Err(error)) => item_failed("dll_integrity", started, error.to_string()),
-        Err(_) => item_failed("dll_integrity", started, "DLL 完整性校验超时"),
-    }
-}
-
 /// 检查 worker；返回值第二项表示是否由本次自检启动了 worker。
 async fn check_worker(app: &AppHandle) -> (HealthItem, bool) {
     let started = Instant::now();
@@ -242,7 +207,7 @@ async fn check_worker(app: &AppHandle) -> (HealthItem, bool) {
 
     let init = tokio::time::timeout(
         WORKER_READY_TIMEOUT,
-        worker_controller::worker_init(app.clone(), app.state::<AppState>(), String::new()),
+        worker_controller::worker_init(app.clone(), app.state::<AppState>()),
     )
     .await;
     let item = match init {
@@ -274,7 +239,7 @@ async fn check_abi(_marker: &PendingMarker, app: &AppHandle) -> HealthItem {
         item_ok(
             "abi_negotiation",
             started,
-            "worker 预检已校验 DLL 接口与容器格式版本",
+            "worker 会话存活且已完成就绪握手",
         )
     } else {
         item_failed(
@@ -289,15 +254,6 @@ fn item_ok(name: &str, started: Instant, detail: &str) -> HealthItem {
     HealthItem {
         name: name.to_string(),
         status: "ok".to_string(),
-        duration_ms: started.elapsed().as_millis() as u64,
-        detail: Some(detail.to_string()),
-    }
-}
-
-fn item_skipped(name: &str, started: Instant, detail: &str) -> HealthItem {
-    HealthItem {
-        name: name.to_string(),
-        status: "skipped".to_string(),
         duration_ms: started.elapsed().as_millis() as u64,
         detail: Some(detail.to_string()),
     }

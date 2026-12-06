@@ -238,7 +238,7 @@ unsafe fn windows_system32_prefix() -> Option<String> {
 
 /* 预加载列表：只包含不依赖 Win32k 的导入，确保可以在禁用 Win32k 系统调用
  * 之前完成 DllMain 初始化。shell32/user32 依赖 win32u，加载后再禁用会失败；
- * verthys.dll 的静态导入由加载器在 mitigation 之后解析。
+ * 核心代码由 worker 静态链接，其导入在进程加载期由加载器解析，早于 mitigation 应用。
  * 全部使用 System32-only 搜索，禁止应用目录/当前目录同名 DLL 抢占。 */
 const PRELOAD_DLLS: [&str; 4] = [
     "shlwapi.dll",
@@ -283,7 +283,7 @@ pub fn apply_early_dll_policy() -> Result<(), String> {
 
 /// 应用 Worker 进程级 mitigation。
 ///
-/// 必须在加载 verthys.dll 之前调用；关键策略任一失败即失败关闭。
+/// 必须在静态核心初始化与任何第三方库加载之前调用；关键策略任一失败即失败关闭。
 /// 返回与 process_sandbox.h 对齐的属性位掩码。
 pub fn apply_process_sandbox() -> Result<u32, String> {
     unsafe {

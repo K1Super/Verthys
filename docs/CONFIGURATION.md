@@ -41,6 +41,7 @@ production 构建必须能解析发布者证书，否则在 CMake 配置前 fail
 | `VERTHYS_SIGNING_PFX` | 发布者证书 PFX 路径 | 空 | 与指纹二选一；私钥经 `EphemeralKeySet` 只驻留进程内存 |
 | `VERTHYS_SIGNING_PFX_PASSWORD` | PFX 口令 | 空 | 仅 PFX 模式使用；不落盘、不打印 |
 | `VERTHYS_PUBLISHER_SHA256` | 显式钉扎指纹（64 位十六进制） | 空 | 非空时必须与证书 DER SHA-256 完全一致，否则构建失败 |
+| `VERTHYS_ALLOW_UNSIGNED_RELEASE` | 本机复现放行未钉扎 release worker | 空 | 仅 `build_production.ps1 -Profile local` 未解析到发布证书时由脚本设置 `1`；产物禁止分发。`production` 在证书解析阶段 fail-fast，不能借此绕过 |
 | `VERTHYS_SIGNING_TIMESTAMP_URL` | RFC 3161 时间戳服务地址 | 空 | 非空时签名附带可信时间戳；为空时告警 |
 
 自建 CA 场景：`VERTHYS_SIGNING_THUMBPRINT` 指向叶证书，构建机必须先把根证书安装到 `Cert:\CurrentUser\Root`（管理员可用 `LocalMachine\Root`）；建议同时设置 `VERTHYS_SIGNING_TIMESTAMP_URL`，否则证书到期后签名失效。
@@ -90,12 +91,12 @@ production 构建必须能解析发布者证书，否则在 CMake 配置前 fail
 | `-ReleaseNotes` | 写入发布物料的版本说明 |
 | `-CompatAbiMin` / `-CompatAbiMax` | 清单兼容 ABI 区间，默认 min `0x000B`、max 取当前 ABI |
 
-流程：阶段 0 清进程 → 0.1 更新域边界门 → 0.2 版本载体同步 → 0.5 加载 env → 0.6 依赖/补丁校验 → 1 C 核心 DLL → 1.1 `.vsec` 注入 + DLL 签名 + 契约刷新 → 1.2 调用方认证功能门禁 → 2 worker（基线绑定签名后 DLL，构建后签名）→ 3 部署二进制 + 哈希校验 → 3.6 P2 服务构建与分发 → 4 Tauri（打包前签名主程序 + NSIS）→ 5 产物校验。构建期额外设置 `$env:CARGO_INCREMENTAL="0"`（纵深防御 LNK1181）与 `$env:VERTHYS_DLL_PATH`（worker 完整性基线唯一来源）。
+流程：阶段 0 清进程 → 0.1 更新域边界门 → 0.2 版本载体同步 → 0.5 加载 env → 0.6 依赖/补丁校验 → 1 C 核心 DLL → 1.1 `.vsec` 注入 + DLL 签名 + 契约刷新 → 1.2 调用方认证功能门禁 → 2 worker（静态链接核心；map 校验 → `.rhat` → `.vsec` → 签名 → 复核）→ 3 部署二进制 + 哈希校验 → 3.6 P2 服务构建与分发 → 4 Tauri（打包前签名主程序 + NSIS）→ 5 产物校验。构建期额外设置 `$env:CARGO_INCREMENTAL="0"`（纵深防御 LNK1181）与 `$env:VERTHYS_CORE_LIB_DIR`（三库统一暂存目录）；worker 不再接收 `VERTHYS_DLL_PATH`。
 
 ### 2.2 `build_dev.ps1`（开发启动器，构建期 + 运行期）
 无命令行参数。步骤：加载 env → 清残留进程 → 检查端口 1420 → 校验依赖/补丁 → 校验核心二进制
 （缺失时回退 `build_production.ps1 -Profile local -AllowLocal -SkipTauri -NoPause`）→ `npx tauri dev`。
-开发运行期消费生产构建产物：`build/core/Release/verthys.dll` 与 `verthys-worker/target/{release,debug}`。
+开发运行期消费生产构建产物：`verthys-worker/target/{release,debug}`；发布包不再交付 `verthys.dll`。
 
 ### 2.3 `scripts/build/build_core.release.ps1`（独立 Release DLL，构建期）
 用法：`powershell -ExecutionPolicy Bypass -File scripts/build/build_core.release.ps1 [-Clean] [-NoPause] [-ReleaseSigning] [-TestHooks] [-RequireTestIsolation]`
@@ -124,7 +125,7 @@ production 构建必须能解析发布者证书，否则在 CMake 配置前 fail
 | `bundle.windows.nsis.installerHooks` | `./installer-hooks.nsh` | POSTINSTALL/PREUNINSTALL 服务安装与卸载 |
 | `bundle.useLocalToolsDir` | `true` | 使用本地工具目录 |
 | `bundle.icon` | 32/128/128@2x PNG + icns + ico | 图标 |
-| `bundle.resources` | `verthys.dll` + `service-payload/VerthysSecuritySvc.exe` + `service-payload/VerthysRootCA.cer` | 打包核心 DLL 与 P2 服务载荷（从 src-tauri/ 查找） |
+| `bundle.resources` | `service-payload/VerthysSecuritySvc.exe` + `service-payload/VerthysRootCA.cer` | 打包 P2 服务载荷（从 src-tauri/ 查找）；发布包不再包含 `verthys.dll` |
 | `bundle.externalBin` | `["binaries/verthys-worker"]` | 外部 worker 二进制（src-tauri/binaries/） |
 
 ## 4. 前端脚本（`verthys-tauri/package.json`，构建期/开发期）

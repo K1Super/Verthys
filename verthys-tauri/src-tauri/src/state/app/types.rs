@@ -87,6 +87,7 @@ pub struct DataPlaneJob {
 ///     私有（通过锁中毒恢复方法访问）
 ///   - `pending_io_count` / `io_notify` / `*_lock_acquired_ms`：
 ///     私有（通过 begin_io/end_io/wait_io_complete 等方法访问）
+///
 /// IO 计数 RAII 守卫：Drop 时自动 end_io，保证异常与早退路径计数归零。
 pub struct IoGuard<'a> {
     pub(super) state: &'a AppState,

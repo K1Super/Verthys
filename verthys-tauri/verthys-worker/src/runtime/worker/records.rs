@@ -1,5 +1,3 @@
-use libloading::Symbol;
-
 use crate::log::diag;
 use crate::runtime::ffi_types::*;
 
@@ -8,11 +6,7 @@ use super::{ffi_call, Worker};
 impl Worker {
     pub(crate) fn call_add_record(&self, rtype: u32, name: &str, data: &[u8]) -> Result<u64, u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysAddRecordFn> = match lib.get(b"Verthys_AddRecord") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
+            let func: VerthysAddRecordFn = self.api.Verthys_AddRecord;
             let name_c = match std::ffi::CString::new(name) {
                 Ok(c) => c,
                 Err(_) => {
@@ -44,11 +38,7 @@ impl Worker {
     /// 指针在调用期间有效；本方法只负责 FFI 调用与错误码转换。
     pub(crate) fn call_add_records(&self, records: &[VerthysRecordC]) -> Result<Vec<u64>, u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysAddRecordsFn> = match lib.get(b"Verthys_AddRecords") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
+            let func: VerthysAddRecordsFn = self.api.Verthys_AddRecords;
             let mut ids = vec![0u64; records.len()];
             let r = ffi_call(|| {
                 func(self.handle, records.as_ptr(), records.len() as u32, ids.as_mut_ptr())
@@ -64,11 +54,7 @@ impl Worker {
 
     pub(crate) fn call_get_record(&self, id: u64) -> Result<(u32, String, Vec<u8>), u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetRecordFn> = match lib.get(b"Verthys_GetRecord") {
-                Ok(f) => f,
-                Err(_) => return Err(0xFFFFFFFF),
-            };
+            let func: VerthysGetRecordFn = self.api.Verthys_GetRecord;
             let mut rec = VerthysRecordC {
                 rtype: 0,
                 name: std::ptr::null(),
@@ -94,11 +80,9 @@ impl Worker {
                 Vec::new()
             };
             /* 借用指针已深拷贝到自有缓冲，立即清零 C 层缓存，
-             * 缩短明文在 DLL 堆中的驻留窗口。旧 DLL 不导出该符号时
-             * 保持原行为，由 next GetRecord/Lock 失效缓存。 */
-            if let Ok(clear) = lib.get::<VerthysClearRecordCacheFn>(b"Verthys_ClearRecordCache") {
-                let _ = ffi_call(|| { clear(self.handle) });
-            }
+             * 缩短明文在核心堆中的驻留窗口。 */
+            let clear: VerthysClearRecordCacheFn = self.api.Verthys_ClearRecordCache;
+            let _ = ffi_call(|| { clear(self.handle) });
             Ok((rec.rtype, name, data))
         }
     }
@@ -106,19 +90,14 @@ impl Worker {
 
     pub(crate) fn call_delete_record(&self, id: u64) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysDeleteRecordFn> = match lib.get(b"Verthys_DeleteRecord") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysDeleteRecordFn = self.api.Verthys_DeleteRecord;
             ffi_call(|| { func(self.handle, id) }).unwrap_or(0xFFFFFFFF)
         }
     }
 
     /// 原子替换单条记录（API 0x0017）：同一次提交内墓碑化旧记录并写入新记录。
     ///
-    /// 旧核心未导出该符号时返回 `VERTHYS_SYMBOL_UNSUPPORTED`，调用方回退
-    /// 到"写新 + 读回 + 删旧"路径；真实调用失败原样返回 C 层错误码。
+    /// 真实调用失败原样返回 C 层错误码。
     pub(crate) fn call_replace_record(
         &self,
         old_id: u64,
@@ -127,12 +106,7 @@ impl Worker {
         data: &[u8],
     ) -> Result<u64, u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysReplaceRecordFn> =
-                match lib.get(b"Verthys_ReplaceRecord") {
-                    Ok(f) => f,
-                    Err(_) => return Err(VERTHYS_SYMBOL_UNSUPPORTED),
-                };
+            let func: VerthysReplaceRecordFn = self.api.Verthys_ReplaceRecord;
             let name_c = match std::ffi::CString::new(name) {
                 Ok(c) => c,
                 Err(_) => {
@@ -166,11 +140,7 @@ impl Worker {
             return 0; /* VERTHYS_OK */
         }
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysDeleteRecordsFn> = match lib.get(b"Verthys_DeleteRecords") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysDeleteRecordsFn = self.api.Verthys_DeleteRecords;
             ffi_call(|| { func(self.handle, ids.as_ptr(), ids.len()) }).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -180,11 +150,7 @@ impl Worker {
     pub(crate) fn call_get_summary_count(&self) -> (u32, u64) {
         let mut count: u64 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetSummaryCountFn> = match lib.get(b"Verthys_GetSummaryCount") {
-                Ok(f) => f,
-                Err(_) => return (0xFFFFFFFF, 0),
-            };
+            let func: VerthysGetSummaryCountFn = self.api.Verthys_GetSummaryCount;
             let rc = ffi_call(|| { func(self.handle, &mut count as *mut u64) }).unwrap_or(0xFFFFFFFF);
             (rc, count)
         }
@@ -196,11 +162,7 @@ impl Worker {
     pub(crate) fn call_has_record_by_type(&self, rtype: u8) -> (u32, bool) {
         let mut found: u8 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysHasRecordByTypeFn> = match lib.get(b"Verthys_HasRecordByType") {
-                Ok(f) => f,
-                Err(_) => return (0xFFFFFFFF, false),
-            };
+            let func: VerthysHasRecordByTypeFn = self.api.Verthys_HasRecordByType;
             let rc = ffi_call(|| { func(self.handle, rtype, &mut found as *mut u8) }).unwrap_or(0xFFFFFFFF);
             (rc, found != 0)
         }
@@ -215,12 +177,7 @@ impl Worker {
         let mut found: u8 = 0;
         let mut lid: u64 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysFindFirstLidByTypeFn> =
-                match lib.get(b"Verthys_FindFirstLidByType") {
-                    Ok(f) => f,
-                    Err(_) => return (0xFFFFFFFF, false, 0),
-                };
+            let func: VerthysFindFirstLidByTypeFn = self.api.Verthys_FindFirstLidByType;
             let rc = ffi_call(|| { func(self.handle, rtype, &mut found as *mut u8, &mut lid as *mut u64) }).unwrap_or(0xFFFFFFFF);
             (rc, found != 0, lid)
         }
@@ -240,12 +197,7 @@ impl Worker {
         let mut found: u8 = 0;
         let mut lid: u64 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysFindLidByNameFn> =
-                match lib.get(b"Verthys_FindLidByName") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysFindLidByNameFn = self.api.Verthys_FindLidByName;
             let rc = ffi_call(|| {
                 func(
                     self.handle,
@@ -279,12 +231,7 @@ impl Worker {
             return 0xFFFFFFFF;
         }
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysListIdsByTypeFn> =
-                match lib.get(b"Verthys_ListIdsByType") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysListIdsByTypeFn = self.api.Verthys_ListIdsByType;
             ffi_call(|| {
                 func(
                     self.handle,
@@ -300,10 +247,9 @@ impl Worker {
         }
     }
 
-    /// 全量存活记录 ID 枚举（目录叶迭代，可选符号）。
+    /// 全量存活记录 ID 枚举（目录叶迭代）。
     ///
-    /// 不读取记录段、不解密名称，与模块锁定状态无关；旧 DLL 缺符号时
-    /// 返回 VERTHYS_SYMBOL_UNSUPPORTED，由宿主跳过收敛（保守保留去重键）。
+    /// 不读取记录段、不解密名称，与模块锁定状态无关。
     pub(crate) fn call_list_all_lids(
         &self,
         after_id: u64,
@@ -316,11 +262,7 @@ impl Worker {
             return 0xFFFFFFFF;
         }
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysListAllLidsFn> = match lib.get(b"Verthys_ListAllLids") {
-                Ok(f) => f,
-                Err(_) => return VERTHYS_SYMBOL_UNSUPPORTED,
-            };
+            let func: VerthysListAllLidsFn = self.api.Verthys_ListAllLids;
             ffi_call(|| {
                 func(
                     self.handle,

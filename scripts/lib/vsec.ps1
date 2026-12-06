@@ -113,6 +113,7 @@ function Get-VsecSnapshot {
     return [pscustomobject]@{
         Bytes        = $bytes
         VsecRawPtr   = $vsec.RawPtr
+        Sections     = $sections
         Blob         = $blob
         TextHash     = $textHash
         RdataHash    = $rdataHash

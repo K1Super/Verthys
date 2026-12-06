@@ -1,13 +1,13 @@
 /* main_loop.rs — Worker 主运行时入口（主循环）
  *
  * 职责：
- *   1. 加载 verthys.dll（Worker::new）
+ *   1. 初始化静态链接核心（Worker::new）
  *   2. 发送就绪信号（stdout JSON）
  *   3. 主循环：stdin 读取 → handle_request → stdout 输出
  *
  * 架构定位：controller 层派发入口
- *   - 由 main.rs（入口）调用，dll_path 由入口解析后传入
- *   - Worker::new 加载 DLL（service 层）
+ *   - 由 main.rs（入口）调用，sandbox 属性由入口应用后传入
+ *   - Worker::new 初始化核心（service 层）
  *   - handle_request 派发到具体操作处理器（controller 层）
  *   - 返回退出码给入口，由入口决定 std::process::exit
  *
@@ -104,17 +104,17 @@ fn read_line_bounded<R: BufRead>(
 /// Worker 主运行时入口
 ///
 /// 职责：
-///   1. 加载 verthys.dll（libloading 动态加载）
+///   1. 初始化静态链接核心（core_api 编译期符号表）
 ///   2. 发送就绪信号（stdout JSON）
 ///   3. 主循环：stdin 读取 → handle_request → stdout 输出
 ///
 /// 返回退出码：0 = 正常退出（stdin 关闭），1 = 初始化失败
-pub fn run(dll_path: &str) -> i32 {
-    let mut worker = match Worker::new(dll_path) {
+pub fn run(sandbox_attrs: u32) -> i32 {
+    let mut worker = match Worker::new(sandbox_attrs) {
         Ok(w) => w,
         Err(e) => {
             init_diag!("worker init failed: {}", e);
-            return 1;
+            return 0xE06;
         }
     };
 
@@ -133,7 +133,7 @@ pub fn run(dll_path: &str) -> i32 {
     // 线程安全：io::stdout() 内部 ReentrantMutex 保证多次 lock() 调用串行化，
     // 主线程与消费线程的 stdout 写入不会交错。
 
-    // 主动发送就绪信号：告诉父进程 DLL 已加载、Verthys_Init 成功、主循环即将开始
+    // 主动发送就绪信号：告诉父进程核心初始化成功、主循环即将开始
     // 父进程的 wait_for_ready_signal 会读取此信号（而非发送 ping），避免协议失步
     {
         let ready_payload = r#"{"ok":true,"op":"ready"}"#;
@@ -168,7 +168,7 @@ pub fn run(dll_path: &str) -> i32 {
     loop {
         // ★ panic 兜底第三层：任何线程/回调捕获到 panic 都会置位进程级标记，
         //   主循环每轮检查，置位后立即走安全退出（Drop 自动 Lock → Deinit →
-        //   清零 GMK），绝不带着已损坏的内部状态继续处理敏感数据。
+        //   进程级材料清理 → 清零 GMK），绝不带着已损坏的内部状态继续处理敏感数据。
         if crate::log::panic_flag_is_set() {
             init_diag!("[worker] 检测到 panic 标记已置位，主循环安全退出");
             break;
@@ -301,8 +301,8 @@ pub fn run(dll_path: &str) -> i32 {
         //
         // 父进程（worker/graceful.rs 的 perform_graceful_shutdown）发送
         // {"op":"shutdown"} 后等待子进程自行退出。在此 break，函数返回时
-        // 局部变量 worker 的 Drop 链（Lock → Deinit → 清零 GMK + 扫描游标/
-        // 共享内存释放）得以真实执行；否则父进程只会等满 1s 硬超时后
+        // 局部变量 worker 的 Drop 链（Lock → Deinit → 进程级材料清理 → 清零 GMK
+        // + 扫描游标/共享内存释放）得以真实执行；否则父进程只会等满 1s 硬超时后
         // TerminateProcess 强杀，Drop 不执行，安全清理落空。
         // 本请求无需回写响应：父进程仅等待进程退出，不读取 shutdown 的响应行。
         if req.op == "shutdown" {

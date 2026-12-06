@@ -225,7 +225,7 @@ const runUpdaterStartupHealth = async () => {
   }
   if (state.phase !== "health_check") return;
 
-  // 前端只负责启动 worker；自检结论由 Rust 复核真实会话与 DLL，前端无法伪造。
+  // 前端只负责启动 worker；自检结论由 Rust 复核真实 worker 会话，前端无法伪造。
   try {
     const { ensureWorkerReady } = await import("./lib/verthys");
     const ready = await withTimeout(ensureWorkerReady(), 20_000, "更新健康自检");

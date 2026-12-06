@@ -25,6 +25,19 @@ TEST(integrity_verify_unconfigured_passes)
     return 0;
 }
 
+#ifdef VERTHYS_TEST_HOOKS
+/* 回归：同一 FILE* 连续查找 .vsec/.text/.rdata/.rhat。
+ * 查找函数若不复位文件位置，第一次命中 .vsec 后其余节全部失败，
+ * 运行期验签会被静默跳过（历史缺陷）。 */
+TEST(integrity_find_sections_after_first_match)
+{
+    wchar_t self_path[MAX_PATH];
+    CHECK(GetModuleFileNameW(NULL, self_path, MAX_PATH) != 0);
+    CHECK_EQ(integrity_test_find_sections(self_path), 0);
+    return 0;
+}
+#endif
+
 /* 自身文件验签缓存（解锁热路径）：
  *   - 缓存回放：指纹不变时重复验签不触发重算（重算计数不动——
  *     以计数证据替代计时对比，避免 CI 计时抖动）；

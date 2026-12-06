@@ -1,9 +1,7 @@
-use libloading::Symbol;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::log::init_diag;
 use crate::runtime::ffi_types::*;
 use crate::runtime::protocol::{KernelStatusReport, SecurityStatusReport};
 
@@ -28,15 +26,10 @@ impl Worker {
     /// 运行时切换安全预设档位（0=BALANCED / 1=SECURE / 2=PERFORMANCE）
     ///
     /// 双缓冲原子发布，切换立即生效；重复切到当前档为幂等 no-op。
-    /// 失败回退：DLL 导出缺失（旧版核心）返回 0xFFFFFFFF，由上层可见报告。
+    /// 失败回退：核心调用错误码原样返回，由上层可见报告。
     pub(crate) fn call_switch_security_preset(&self, preset: u32) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysSwitchSecurityPresetFn> =
-                match lib.get(b"Verthys_SwitchSecurityPreset") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysSwitchSecurityPresetFn = self.api.Verthys_SwitchSecurityPreset;
             ffi_call(|| { func(self.handle, preset) }).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -47,12 +40,7 @@ impl Worker {
     /// 由上层据此做切档回读校验（不一致即判定切换未生效）。
     pub(crate) fn call_get_security_preset(&self) -> Result<u32, u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetSecurityPresetFn> =
-                match lib.get(b"Verthys_GetSecurityPreset") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysGetSecurityPresetFn = self.api.Verthys_GetSecurityPreset;
             let mut preset: u32 = 0;
             let rc = ffi_call(|| { func(self.handle, &mut preset as *mut u32) })
                 .unwrap_or(0xFFFFFFFF);
@@ -68,12 +56,7 @@ impl Worker {
     /// 返回 Ok(特性位)；失败返回 Err(错误码/0xFFFFFFFF)。
     pub(crate) fn call_get_preset_feature_bits(&self, preset: u32) -> Result<u32, u32> {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetPresetFeatureBitsFn> =
-                match lib.get(b"Verthys_GetPresetFeatureBits") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysGetPresetFeatureBitsFn = self.api.Verthys_GetPresetFeatureBits;
             let mut bits: u32 = 0;
             let rc = ffi_call(|| { func(self.handle, preset, &mut bits as *mut u32) })
                 .unwrap_or(0xFFFFFFFF);
@@ -97,12 +80,7 @@ impl Worker {
         /* C 契约：reserved 必须置零传递（zeroed 全量置零，满足契约） */
         let mut st: VerthysSecurityStatusC = unsafe { std::mem::zeroed() };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetSecurityStatusFn> =
-                match lib.get(b"Verthys_GetSecurityStatus") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysGetSecurityStatusFn = self.api.Verthys_GetSecurityStatus;
             let rc = ffi_call(|| { func(self.handle, &mut st as *mut VerthysSecurityStatusC) }).unwrap_or(0xFFFFFFFF);
             if rc != VERTHYS_OK {
                 return Err(rc);
@@ -123,16 +101,11 @@ impl Worker {
         })
     }
 
-    /// 查询内核加固状态。符号缺失（旧核心）返回 None，不使 security_status 失败。
+    /// 查询内核加固状态。调用失败返回 None，不使 security_status 失败。
     pub(crate) fn call_kernel_status(&self) -> Option<KernelStatusReport> {
         let mut st: VerthysKernelStatusC = unsafe { std::mem::zeroed() };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetKernelStatusFn> =
-                match lib.get(b"Verthys_GetKernelStatus") {
-                    Ok(f) => f,
-                    Err(_) => return None,
-                };
+            let func: VerthysGetKernelStatusFn = self.api.Verthys_GetKernelStatus;
             let rc = ffi_call(|| {
                 func(self.handle, &mut st as *mut VerthysKernelStatusC)
             })
@@ -174,12 +147,7 @@ impl Worker {
         let mut count: u32 = 0;
         let mut state: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysRollbackAnchorListFn> =
-                match lib.get(b"Verthys_RollbackAnchorList") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysRollbackAnchorListFn = self.api.Verthys_RollbackAnchorList;
             let rc = ffi_call(|| {
                 func(
                     self.handle,
@@ -245,12 +213,7 @@ impl Worker {
         ];
         let mut produced: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysRollbackAnchorReleaseBatchFn> =
-                match lib.get(b"Verthys_RollbackAnchorReleaseBatch") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysRollbackAnchorReleaseBatchFn = self.api.Verthys_RollbackAnchorReleaseBatch;
             let rc = ffi_call(|| {
                 func(
                     self.handle,
@@ -331,23 +294,11 @@ impl Worker {
         self.push_runtime_guards()
     }
 
-    /// 将当前完整掩码推送到 C 层；旧 DLL 缺少该导出时仅诊断一次。
+    /// 将当前完整掩码推送到核心。
     fn push_runtime_guards(&self) -> Result<(), u32> {
         let flags = self.runtime_guards.load(Ordering::Relaxed);
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysNotifyRuntimeGuardsFn> =
-                match lib.get(b"Verthys_NotifyRuntimeGuards") {
-                    Ok(f) => f,
-                    Err(_) => {
-                        if !self.guards_symbol_warned.swap(true, Ordering::Relaxed) {
-                            init_diag!(
-                                "[worker] DLL 缺少 Verthys_NotifyRuntimeGuards（旧版），守卫位仅本地记录"
-                            );
-                        }
-                        return Ok(());
-                    }
-                };
+            let func: VerthysNotifyRuntimeGuardsFn = self.api.Verthys_NotifyRuntimeGuards;
             let rc = ffi_call(|| { func(flags) }).unwrap_or(0xFFFFFFFF);
             if rc != VERTHYS_OK {
                 return Err(rc);

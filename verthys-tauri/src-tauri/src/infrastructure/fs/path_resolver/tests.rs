@@ -24,23 +24,6 @@ fn test_detect_pe_architecture_on_self() {
     );
 }
 
-/// Debug 构建必须豁免 dev DLL 的生产哈希基线（Release 仍严格校验）。
-#[cfg(debug_assertions)]
-#[test]
-fn dev_dll_path_skips_production_hash_baseline_in_debug() {
-    let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("build_dev")
-        .join("core")
-        .join("Debug")
-        .join("verthys.dll");
-    if !dll.exists() {
-        return;
-    }
-    assert!(verify_dll_integrity(&dll.display().to_string()).is_ok());
-}
-
 /// Debug 宿主同级文件必须优先于外部 target 路径。
 #[cfg(debug_assertions)]
 #[test]
@@ -137,23 +120,12 @@ fn test_find_dll_missing() {
     assert!(hit.is_none(), "虚构 DLL 不应在搜索路径中");
 }
 
-/// check_dll_dependencies 在 Windows 上应通过（测试机必装 VC++ 运行库）
-#[test]
-#[cfg(target_os = "windows")]
-fn test_check_dll_dependencies_passes() {
-    // 传入一个占位路径，函数实际只检查 System32
-    let r = check_dll_dependencies("dummy.dll");
-    assert!(r.is_ok(), "VC++ 运行库检查应通过: {:?}", r);
-}
-
 /// check_binary_dependencies 对当前 exe 应通过
 /// （当前测试二进制的所有导入依赖在测试环境中均可达）
 #[test]
 fn test_check_binary_dependencies_on_self() {
     let exe = std::env::current_exe().expect("current_exe");
     let exe_str = exe.display().to_string();
-    // 用自身同时作为 worker 与 dll（仅验证导入表解析 + 搜索路径逻辑，
-    // 不验证架构一致性，因为此处不关心 dll 架构）
-    let r = check_binary_dependencies(&exe_str, &exe_str);
+    let r = check_binary_dependencies(&exe_str);
     assert!(r.is_ok(), "当前二进制依赖检查应通过: {:?}", r);
 }

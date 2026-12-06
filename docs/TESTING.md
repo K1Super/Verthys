@@ -73,6 +73,7 @@ ctest --test-dir build -C Release -R verthys_tests
 | 容器格式/模块/分片 | `container_*`、`modules_*`、`chunks_*`、`fuzz_*` |
 | 仓库读写/扫描 | `repo_*`、`store_*`、`records_*` |
 | 完整性/防篡改 | `integrity_*`、`rhat_*`、`rollback_*`、`witness_*` |
+| 公共 API 扫描/导出性能 | `api_perf_scan_export`（caller 签名构建自动 SKIP） |
 | 七路径事实判定 | `dcl_facts_*` |
 | Hook 扫描状态机 | `hook_scan_*` |
 | 挂起看门狗 | `suspend_watchdog_terminates_suspended_worker`（A18S，需 `VERTHYS_A18=1`） |

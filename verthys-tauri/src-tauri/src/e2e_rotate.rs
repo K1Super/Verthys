@@ -2,7 +2,7 @@
  * e2e_rotate.rs — Tauri 宿主层全库 DEK 轮换集成用例（测试专用）
  *
  * 仅在启用 `e2e_rotate` 特性且设置 VERTHYS_E2E_ROTATE=1 时由入口派发。
- * 目的：用真实 AppHandle / AppState / worker 子进程 / DLL 验证以下链路，
+ * 目的：用真实 AppHandle / AppState / worker 子进程 / 静态核心验证以下链路，
  * 而不是只测 worker IPC 或 C 公共 API：
  *   worker_init → 创建容器（返回恢复码）→ 写记录 → 启用模块 →
  *   锁库 → 恢复码解锁 → 轮换 Begin/UnlockModule/Run/Abort →
@@ -109,7 +109,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
 
     expect_ok(
         "worker_init",
-        worker_init(app.clone(), state(app), String::new()).await,
+        worker_init(app.clone(), state(app)).await,
     )?;
     passed.push("worker_init".to_string());
 
@@ -171,7 +171,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     expect_ok("worker_destroy", worker_destroy(state(app)).await)?;
     expect_ok(
         "worker_init(2)",
-        worker_init(app.clone(), state(app), String::new()).await,
+        worker_init(app.clone(), state(app)).await,
     )?;
     passed.push("lock".to_string());
 
@@ -385,7 +385,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
 
     expect_ok(
         "worker_init(kf)",
-        worker_init(app.clone(), state(app), String::new()).await,
+        worker_init(app.clone(), state(app)).await,
     )?;
     let created_kf = expect_ok(
         "create_keyfile",
@@ -410,7 +410,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     expect_ok("worker_destroy(kf)", worker_destroy(state(app)).await)?;
     expect_ok(
         "worker_init(kf-2)",
-        worker_init(app.clone(), state(app), String::new()).await,
+        worker_init(app.clone(), state(app)).await,
     )?;
     expect_ok(
         "unlock_recovery(kf)",

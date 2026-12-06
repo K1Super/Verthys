@@ -77,9 +77,9 @@ $CoreBuildDir = Join-Path $ScriptRoot "build"
 $WorkerReleaseExe = Join-Path $WorkerDir "target\release\verthys-worker.exe"
 $WorkerDebugExe   = Join-Path $WorkerDir "target\debug\verthys-worker.exe"
 $WorkerBundledExe = Join-Path $BinariesDir "verthys-worker-x86_64-pc-windows-msvc.exe"
-# worker 与 DLL 的构建期绑定记录：worker 在编译期把 DLL 全文件摘要固化为常量，
-# 只凭当前文件哈希无法判断 release worker 是否为本次 DLL 编译。-SkipWorker
-# 复用既有产物时必须回读该记录，否则会把旧 worker 与新 DLL 打进同一个包。
+# worker 与静态核心库的构建期绑定记录：worker 静态链接三库后，只凭 worker
+# 文件哈希无法判断它是否由当前核心静态库构建。-SkipWorker 复用既有产物时
+# 必须回读该记录并与当前静态库、暂存副本三方比对。
 $WorkerStampPath = Join-Path $CoreBuildDir "core\worker.artifacts.json"
 $SrcTauriDir  = Join-Path $VerthysTauriDir "src-tauri"
 $NodeModulesDir = Join-Path $VerthysTauriDir "node_modules"
@@ -577,11 +577,10 @@ Write-OK "Cargo.lock 补丁已确认（本地 path 补丁生效）"
 # 产物标记为不可分发，禁止把未签名构建当成发布候选。
 $script:signing = Resolve-VerthysReleaseSigning -Required:($Profile -eq "production")
 $script:BuildSummary.publisher_sha256 = [string]$script:signing.PublisherSha256
+# 清除继承的 local-only 放行变量，避免外部环境把它带入本轮构建。
+Remove-Item Env:VERTHYS_ALLOW_UNSIGNED_RELEASE -ErrorAction SilentlyContinue
 if (-not $script:signing.Enabled) {
     Write-Host "[sign] local profile 未提供签名证书：本次产物不启用调用方认证、不含 Authenticode，禁止分发" -ForegroundColor Yellow
-}
-if ($script:signing.Enabled -and $SkipWorker) {
-    throw "启用发布签名的构建不允许 -SkipWorker：worker 的 Release 完整性基线必须绑定签名后的 DLL"
 }
 
 # ========== 阶段 1: 构建 C 核心 DLL ==========
@@ -714,13 +713,185 @@ if ($script:signing.Enabled) {
 }
 
 # ========== 阶段 2: 构建 verthys-worker ==========
+# 运行时哈希 X 清单：map 校验与 .rhat 计数共用，禁止在构建脚本维护第二份符号表。
+function Get-WorkerRhashSymbols {
+    $header = Join-Path $ScriptRoot "core\src\security\integrity\runtime_hash.h"
+    if (-not (Test-Path -LiteralPath $header)) { throw "运行时哈希清单缺失: $header" }
+    $symbols = New-Object System.Collections.Generic.List[string]
+    $inList = $false
+    foreach ($line in (Get-Content -LiteralPath $header)) {
+        if ($line -match '#define\s+VERTHYS_RUNTIME_HASH_FUNCS') { $inList = $true; continue }
+        if (-not $inList) { continue }
+        if ($line -match '^\s*X\(\s*([A-Za-z0-9_]+)\s*\)') {
+            $symbols.Add($matches[1])
+            continue
+        }
+        if ($line.Trim() -eq '' -or $line -match '^\s*(//|/\*|\*)') { continue }
+        break
+    }
+    if ($symbols.Count -eq 0) { throw "运行时哈希清单解析为空: $header" }
+    return $symbols
+}
+
+# 在核心构建目录定位唯一构建产物；多配置生成器优先 Release。
+# 排除脚本自身的暂存目录，避免把上一轮拷贝当成新构建产物。
+function Find-BuiltArtifact {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $hits = @(Get-ChildItem -LiteralPath $CoreBuildDir -Recurse -File -Filter $Name -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\worker-libs\\' })
+    if ($hits.Count -eq 0) { throw "未找到构建产物 $Name（$CoreBuildDir）" }
+    $release = @($hits | Where-Object { $_.FullName -match '\\Release\\' })
+    $picked = if ($release.Count -gt 0) { $release[0] } else { $hits[0] }
+    return $picked.FullName
+}
+
+# 解析当前 Release 静态库集合并校验同配置；worker 构建与 -SkipWorker 复用
+# 共用该函数，避免“记录的是旧库、链接的是新库”。
+function Get-CurrentWorkerCoreLibs {
+    # 路径段无法区分 Ninja 单配置 Debug；以产物契约的 config 为权威来源。
+    $contractPath = Join-Path $CoreBuildDir "core\verthys.artifacts.json"
+    if (-not (Test-Path -LiteralPath $contractPath -PathType Leaf)) {
+        throw "核心产物契约缺失: $contractPath（先构建核心）"
+    }
+    $contract = Get-Content -LiteralPath $contractPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([string]$contract.config -ne "Release") {
+        throw ("核心产物配置不是 Release（config={0}）：禁止用于 release worker" -f [string]$contract.config)
+    }
+    $core = Find-BuiltArtifact "verthys_core_static.lib"
+    $flatcc = Find-BuiltArtifact "flatccrt.lib"
+    $sodium = Find-BuiltArtifact "libsodium.lib"
+    $paths = @($core, $flatcc, $sodium)
+    $debugLibs = @($paths | Where-Object { $_ -match '\\Debug\\' })
+    if ($debugLibs.Count -gt 0) { throw ("release worker 不得链接 Debug 库: {0}" -f ($debugLibs -join '; ')) }
+    $releaseLibs = @($paths | Where-Object { $_ -match '\\Release\\' })
+    if ($releaseLibs.Count -ne 0 -and $releaseLibs.Count -ne $paths.Count) {
+        throw ("静态链接库配置不一致（Release/Debug 混合）: {0}" -f ($paths -join '; '))
+    }
+    return @(
+        [pscustomobject]@{
+            Name   = "verthys_core_static.lib"
+            Field  = "core_static_sha256"
+            Source = $core
+            Sha256 = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        [pscustomobject]@{
+            Name   = "flatccrt.lib"
+            Field  = "flatccrt_sha256"
+            Source = $flatcc
+            Sha256 = (Get-FileHash -LiteralPath $flatcc -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        [pscustomobject]@{
+            Name   = "libsodium.lib"
+            Field  = "libsodium_sha256"
+            Source = $sodium
+            Sha256 = (Get-FileHash -LiteralPath $sodium -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    )
+}
+
+# 绑定记录中的 SHA-256 字段必须是完整小写十六进制；短/空字段在拼接诊断
+# 信息时会越界，也会让“记录损坏”伪装成库变化。
+function Assert-VerthysStampSha256 {
+    param(
+        [Parameter(Mandatory = $true)]$Stamp,
+        [Parameter(Mandatory = $true)][string]$Field
+    )
+    $prop = $Stamp.PSObject.Properties[$Field]
+    if ($null -eq $prop -or [string]$prop.Value -cnotmatch '^[0-9a-f]{64}$') {
+        throw ("worker 绑定记录字段 {0} 缺失或损坏（需要 64 位小写十六进制）：去掉 -SkipWorker 重新构建 worker" -f $Field)
+    }
+    return [string]$prop.Value
+}
+
+# 校验 worker .rhat：节内边界、magic/version/count、条目字段与 x_index 唯一性。
+function Test-WorkerRhat {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][int]$ExpectedCount
+    )
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 0x40) { throw "PE 过短: $Path" }
+    $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($pe -lt 0 -or $pe + 24 -gt $bytes.Length) { throw "PE 头越界: $Path" }
+    $numSections = [BitConverter]::ToUInt16($bytes, $pe + 6)
+    $optSize = [BitConverter]::ToUInt16($bytes, $pe + 20)
+    $sectionStart = $pe + 24 + $optSize
+    $rhatRaw = $null
+    $rhatSize = 0
+    for ($i = 0; $i -lt $numSections; $i++) {
+        $offset = $sectionStart + $i * 40
+        if ($offset + 40 -gt $bytes.Length) { break }
+        $name = [Text.Encoding]::ASCII.GetString($bytes, $offset, 8).Trim([char]0)
+        if ($name -eq '.rhat') {
+            $rhatSize = [BitConverter]::ToUInt32($bytes, $offset + 16)
+            $rhatRaw = [BitConverter]::ToUInt32($bytes, $offset + 20)
+            break
+        }
+    }
+    if ($null -eq $rhatRaw) { return [pscustomobject]@{ Ok = $false; Detail = '.rhat 节缺失' } }
+    $base = [int]$rhatRaw
+    $limit = [Math]::Min($bytes.Length, $base + [int]$rhatSize)
+    if ($base + 16 -gt $limit) { return [pscustomobject]@{ Ok = $false; Detail = '.rhat 节过小' } }
+    $magic = [Text.Encoding]::ASCII.GetString($bytes, $base, 4)
+    $version = [BitConverter]::ToUInt16($bytes, $base + 4)
+    $count = [BitConverter]::ToUInt16($bytes, $base + 6)
+    if ($magic -ne 'VRHT' -or $version -ne 1 -or $count -ne $ExpectedCount) {
+        return [pscustomobject]@{ Ok = $false; Detail = "magic=$magic version=$version count=$count expected=$ExpectedCount" }
+    }
+    if ($base + 16 + 48 * $count -gt $limit) {
+        return [pscustomobject]@{ Ok = $false; Detail = '.rhat 条目越过节边界' }
+    }
+    $seen = New-Object 'System.Collections.Generic.HashSet[uint32]'
+    for ($i = 0; $i -lt $count; $i++) {
+        $entry = $base + 16 + 48 * $i
+        $rva = [BitConverter]::ToUInt64($bytes, $entry)
+        $size = [BitConverter]::ToUInt32($bytes, $entry + 8)
+        $xIndex = [BitConverter]::ToUInt32($bytes, $entry + 12)
+        if ($rva -eq 0 -or $size -eq 0 -or $size -gt 65536 -or $xIndex -ge $count -or -not $seen.Add($xIndex)) {
+            return [pscustomobject]@{ Ok = $false; Detail = "条目非法: i=$i rva=$rva size=$size x_index=$xIndex" }
+        }
+    }
+    return [pscustomobject]@{ Ok = $true; Detail = "VRHT v1 count=$count" }
+}
+
+$workerLibDir = Join-Path $CoreBuildDir "worker-libs"
 if (-not $SkipWorker) {
     Write-Stage "阶段 2/4: 构建 verthys-worker 子进程（Rust release）"
 
-    # worker 的 Release 完整性基线必须绑定最终签名字节；否则运行期
-    # 全文件 SHA-256 比对必然失败，表现为 worker 拒绝加载 DLL。
-    # 契约路径是唯一权威来源，禁止 worker 构建自行猜测生成器目录。
-    $env:VERTHYS_DLL_PATH = $script:actualCoreDll
+    # 静态链接契约：三个库统一暂存到 VERTHYS_CORE_LIB_DIR，build.rs 校验
+    # 目录完整性与 Release 一致性；缺失即构建失败，禁止猜测其它通道产物。
+    New-Item -ItemType Directory -Path $workerLibDir -Force | Out-Null
+    $coreLibs = @(Get-CurrentWorkerCoreLibs)
+    foreach ($lib in $coreLibs) {
+        $stagedLib = Join-Path $workerLibDir $lib.Name
+        Copy-Item -LiteralPath $lib.Source -Destination $stagedLib -Force
+        $stagedHash = (Get-FileHash -LiteralPath $stagedLib -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($stagedHash -ne $lib.Sha256) {
+            throw ("静态库暂存校验失败: {0}（源={1} 暂存={2}）" -f
+                $lib.Name, $lib.Sha256.Substring(0, 12), $stagedHash.Substring(0, 12))
+        }
+    }
+    $env:VERTHYS_CORE_LIB_DIR = $workerLibDir
+    # build.rs 的 VERTHYS_THIRD_PARTY_LIB_DIR 优先于暂存目录；必须清除，
+    # 否则 worker 可能链接到暂存副本之外的 flatccrt/libsodium，而绑定记录
+    # 仍记录暂存副本哈希。
+    Remove-Item Env:VERTHYS_THIRD_PARTY_LIB_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:VERTHYS_CORE_BUILD_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:VERTHYS_DLL_PATH -ErrorAction SilentlyContinue
+    Write-OK ("worker 静态链接库已暂存: {0}（{1} 个库）" -f $workerLibDir, $coreLibs.Count)
+
+    # P1-2：release worker 在编译期固化发布者证书 SHA-256，供父进程校验与
+    # 自身自签名使用；与核心 caller-auth 共用同一指纹来源。未启用签名的
+    # release 构建必须失败（build.rs 拒绝空 pin），不得产出无钉扎 worker。
+    if ($script:signing.Enabled) {
+        $env:VERTHYS_PUBLISHER_SHA256 = $script:signing.PublisherSha256
+        Remove-Item Env:VERTHYS_ALLOW_UNSIGNED_RELEASE -ErrorAction SilentlyContinue
+    } else {
+        Remove-Item Env:VERTHYS_PUBLISHER_SHA256 -ErrorAction SilentlyContinue
+        # local 未提供发布证书时显式允许未钉扎 release worker（产物禁止分发）；
+        # production 已在解析证书阶段 fail-fast，不会走到这里。
+        $env:VERTHYS_ALLOW_UNSIGNED_RELEASE = "1"
+    }
 
     # 纵深防御：禁用增量编译（defense-in-depth）
     # 根因：dev profile 增量编译与 raw-dylib 导入库生成存在竞态，导致
@@ -753,12 +924,72 @@ if (-not $SkipWorker) {
         }
     } finally {
         Pop-Location
+        Remove-Item Env:VERTHYS_ALLOW_UNSIGNED_RELEASE -ErrorAction SilentlyContinue
     }
 
     Assert-FileExists $WorkerReleaseExe "verthys-worker.exe (release)"
 
-    # 签名必须发生在 worker 完整性基线生成之后、复制打包之前：
-    # 基线绑定的是 DLL，签名改写的是 worker 自身字节，两者互不冲突。
+    # 链接完成后再次复核暂存库：防止复制校验之后、链接期间暂存副本被改写，
+    # 使绑定记录与实际链接输入不一致。
+    foreach ($lib in $coreLibs) {
+        $stagedPath = Join-Path $workerLibDir $lib.Name
+        $stagedHash = (Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($stagedHash -ne $lib.Sha256) {
+            throw ("构建期间静态库暂存副本被改写: {0}（预期={1} 实际={2}）" -f
+                $lib.Name, $lib.Sha256.Substring(0, 12), $stagedHash.Substring(0, 12))
+        }
+    }
+
+    # map 必须是本次 bin 链接产物：cargo test --release 会用测试 harness
+    # 覆盖同名 map，若直接复用会让 .rhat 指向错误映像。
+    $workerMap = [System.IO.Path]::ChangeExtension($WorkerReleaseExe, ".map")
+    Assert-FileExists $workerMap "verthys-worker.map"
+    $mapText = [System.IO.File]::ReadAllText($workerMap)
+    # map 必须来自本次 exe 链接：比较 map 头 Timestamp 与 PE TimeDateStamp，
+    # 防止 cargo test --release 覆盖 map 后未重链导致 RVA 错配。
+    if ($mapText -notmatch '(?m)^\s*Timestamp is ([0-9A-Fa-f]+)') {
+        throw "worker map 缺少链接时间戳: $workerMap"
+    }
+    $mapTimestamp = [Convert]::ToUInt32($matches[1], 16)
+    $exeBytes = [System.IO.File]::ReadAllBytes($WorkerReleaseExe)
+    $exePe = [BitConverter]::ToInt32($exeBytes, 0x3C)
+    if ($exePe -le 0 -or $exePe + 12 -gt $exeBytes.Length) { throw "worker PE 头越界" }
+    $exeTimestamp = [BitConverter]::ToUInt32($exeBytes, $exePe + 8)
+    if ($mapTimestamp -ne $exeTimestamp) {
+        throw ("worker map 与 exe 非同一链接产物（map=0x{0:X8} exe=0x{1:X8}）：删除 map 后重新链接" -f $mapTimestamp, $exeTimestamp)
+    }
+    if ($mapText -match 'libtest') {
+        throw "worker map 来自测试 harness（含 libtest 符号），拒绝用于 .rhat: $workerMap"
+    }
+    $rhashSymbols = @(Get-WorkerRhashSymbols)
+    $missingSymbols = @($rhashSymbols | Where-Object {
+        -not ($mapText -match ("(?m)^\s+[0-9A-Fa-f]{4}:[0-9A-Fa-f]+\s+" + [regex]::Escape($_) + "\s"))
+    })
+    if ($missingSymbols.Count -gt 0) {
+        throw ("worker map 缺少 X 清单符号: {0}" -f ($missingSymbols -join ', '))
+    }
+    Write-OK ("worker map 校验通过（{0} 个 X 符号，无 test harness）" -f $rhashSymbols.Count)
+
+    # .rhat 必须先于 .vsec：.vsec 第三槽覆盖 .rhat 最终字节。
+    $rhashGen = Find-BuiltArtifact "rhash_gen.exe"
+    Write-Step "rhash_gen --patch verthys-worker.exe --xlist core"
+    & $rhashGen --patch $WorkerReleaseExe --map $workerMap --xlist core
+    if ($LASTEXITCODE -ne 0) {
+        throw "rhash_gen 补丁失败 (exit=$LASTEXITCODE): $WorkerReleaseExe"
+    }
+    $rhatCheck = Test-WorkerRhat -Path $WorkerReleaseExe -ExpectedCount $rhashSymbols.Count
+    if (-not $rhatCheck.Ok) {
+        throw ("verthys-worker.exe .rhat 校验失败: {0}" -f $rhatCheck.Detail)
+    }
+    Write-OK ("verthys-worker.exe .rhat 补丁完成（{0}）" -f $rhatCheck.Detail)
+
+    # .vsec 注入必须在签名之前；签名只追加安全目录，不改写被哈希节。
+    Update-VsecBaseline -DllPath $WorkerReleaseExe
+    if (-not (Test-VsecBaseline -DllPath $WorkerReleaseExe)) {
+        throw "verthys-worker.exe .vsec 基准自校验失败"
+    }
+    Write-OK "verthys-worker.exe .vsec 基准注入并通过自校验"
+
     if ($script:signing.Enabled) {
         Invoke-VerthysAuthenticodeSign `
             -Path $WorkerReleaseExe `
@@ -767,18 +998,25 @@ if (-not $SkipWorker) {
         Assert-VerthysAuthenticodeSignature `
             -Path $WorkerReleaseExe `
             -ExpectedSha256 $script:signing.PublisherSha256 | Out-Null
-        Write-OK "verthys-worker.exe 已签名，发布者指纹=$($script:signing.PublisherSha256)"
+        if (-not (Test-VsecBaseline -DllPath $WorkerReleaseExe)) {
+            throw "verthys-worker.exe 签名后 .vsec 基准失效（签名改写了被哈希节）"
+        }
+        Write-OK "verthys-worker.exe 已签名，发布者指纹=$($script:signing.PublisherSha256)；.vsec 保持有效"
     }
 
-    # 记录 worker 与 DLL 的构建期绑定（签名后字节）。
-    # -SkipWorker 路径回读该记录：任何一侧字节变化都拒绝复用既有 worker。
-    $boundDllHash = (Get-FileHash -LiteralPath $script:actualCoreDll -Algorithm SHA256).Hash.ToLowerInvariant()
+    # 记录 worker 与三库的构建期绑定（补丁/注入/签名后字节）。
+    # -SkipWorker 路径回读该记录：任一静态库或 worker 字节变化都拒绝复用。
+    $libSha = @{}
+    foreach ($lib in $coreLibs) { $libSha[$lib.Field] = $lib.Sha256 }
     $boundWorkerHash = (Get-FileHash -LiteralPath $WorkerReleaseExe -Algorithm SHA256).Hash.ToLowerInvariant()
     $workerStamp = [ordered]@{
-        schema        = 1
-        dll_sha256    = $boundDllHash
-        worker_sha256 = $boundWorkerHash
-        built_at      = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        schema              = 2
+        core_static_sha256  = $libSha['core_static_sha256']
+        flatccrt_sha256     = $libSha['flatccrt_sha256']
+        libsodium_sha256    = $libSha['libsodium_sha256']
+        worker_sha256       = $boundWorkerHash
+        rhash_symbols       = $rhashSymbols.Count
+        built_at            = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     }
     $stampDir = Split-Path -Parent $WorkerStampPath
     if (-not (Test-Path -LiteralPath $stampDir)) {
@@ -790,8 +1028,11 @@ if (-not $SkipWorker) {
         (New-Object System.Text.UTF8Encoding($false)))
     Write-OK "worker 绑定记录已刷新: $WorkerStampPath"
 
-    # 同时构建 debug 版本（开发环境使用）
+    # 同时构建 debug 版本（开发环境使用）。debug 绑定 test 构建根：
+    # 生产构建根启用 caller 签名，会拒绝未签名 debug worker。
     Write-Step "cargo build (debug, 供开发环境)"
+    Remove-Item Env:VERTHYS_CORE_LIB_DIR -ErrorAction SilentlyContinue
+    $env:VERTHYS_CORE_BUILD_DIR = "build_test"
     Push-Location $WorkerDir
     try {
         $prevEAP = $ErrorActionPreference
@@ -805,47 +1046,83 @@ if (-not $SkipWorker) {
         }
     } finally {
         Pop-Location
+        Remove-Item Env:VERTHYS_CORE_BUILD_DIR -ErrorAction SilentlyContinue
     }
 } else {
     Write-Stage "阶段 2/4: 跳过 worker 构建（-SkipWorker）"
     Assert-FileExists $WorkerReleaseExe "verthys-worker.exe (已有)"
-    # 复用既有 worker 前必须证明它与当前 DLL 是同一轮构建：worker 在编译期
-    # 固化了 DLL 全文件摘要，旧 worker + 新 DLL 会在启动握手阶段直接失败。
+    # 复用既有 worker 前必须证明它与当前三库、暂存副本是同一轮构建，
+    # 且完整性基准与签名仍在（补丁后字节被记录在 stamp 中）。
     if (-not (Test-Path -LiteralPath $WorkerStampPath -PathType Leaf)) {
         throw "缺少 worker 绑定记录: $WorkerStampPath（去掉 -SkipWorker 重新构建 worker）"
     }
     $skipStamp = Get-Content -LiteralPath $WorkerStampPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    $skipDllHash = (Get-FileHash -LiteralPath $script:actualCoreDll -Algorithm SHA256).Hash.ToLowerInvariant()
+    $schemaProp = $skipStamp.PSObject.Properties['schema']
+    if ($null -eq $schemaProp -or [int]$schemaProp.Value -ne 2) {
+        throw ("worker 绑定记录 schema={0} 不支持（需要 2）：去掉 -SkipWorker 重新构建 worker" -f
+            $(if ($null -eq $schemaProp) { "missing" } else { [string]$schemaProp.Value }))
+    }
+    $currentLibs = @(Get-CurrentWorkerCoreLibs)
+    foreach ($lib in $currentLibs) {
+        $recorded = Assert-VerthysStampSha256 -Stamp $skipStamp -Field $lib.Field
+        if ($recorded -ne $lib.Sha256) {
+            throw ("worker 绑定的静态库已变化: {0}（绑定={1} 当前={2}）：去掉 -SkipWorker 重新构建 worker" -f
+                $lib.Name, $recorded.Substring(0, 12), $lib.Sha256.Substring(0, 12))
+        }
+        $stagedLib = Join-Path $workerLibDir $lib.Name
+        if (-not (Test-Path -LiteralPath $stagedLib -PathType Leaf)) {
+            throw ("静态库暂存副本缺失: {0}（去掉 -SkipWorker 重新构建 worker）" -f $stagedLib)
+        }
+        $stagedHash = (Get-FileHash -LiteralPath $stagedLib -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($stagedHash -ne $recorded) {
+            throw ("静态库暂存副本与绑定记录不一致: {0}（绑定={1} 暂存={2}）" -f
+                $lib.Name, $recorded.Substring(0, 12), $stagedHash.Substring(0, 12))
+        }
+    }
+    $skipRhashCount = @(Get-WorkerRhashSymbols).Count
+    $rhashProp = $skipStamp.PSObject.Properties['rhash_symbols']
+    if ($null -eq $rhashProp -or [int]$rhashProp.Value -ne $skipRhashCount) {
+        throw ("worker 绑定记录 rhash_symbols 缺失或与当前 X 清单不一致（需要 {0}）：去掉 -SkipWorker 重新构建 worker" -f $skipRhashCount)
+    }
+    $builtAtProp = $skipStamp.PSObject.Properties['built_at']
+    if ($null -eq $builtAtProp -or [string]::IsNullOrWhiteSpace([string]$builtAtProp.Value)) {
+        throw "worker 绑定记录缺少 built_at：去掉 -SkipWorker 重新构建 worker"
+    }
+    $recordedWorker = Assert-VerthysStampSha256 -Stamp $skipStamp -Field 'worker_sha256'
     $skipWorkerHash = (Get-FileHash -LiteralPath $WorkerReleaseExe -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ([string]$skipStamp.dll_sha256 -ne $skipDllHash) {
-        throw ("worker 绑定的 DLL 已变化（绑定={0} 当前={1}）：去掉 -SkipWorker 重新构建 worker" -f
-            ([string]$skipStamp.dll_sha256).Substring(0, 12), $skipDllHash.Substring(0, 12))
-    }
-    if ([string]$skipStamp.worker_sha256 -ne $skipWorkerHash) {
+    if ($recordedWorker -ne $skipWorkerHash) {
         throw ("worker 产物已被改动（绑定={0} 当前={1}）：去掉 -SkipWorker 重新构建 worker" -f
-            ([string]$skipStamp.worker_sha256).Substring(0, 12), $skipWorkerHash.Substring(0, 12))
+            $recordedWorker.Substring(0, 12), $skipWorkerHash.Substring(0, 12))
     }
-    Write-OK "worker 绑定记录校验通过"
+    if (-not (Test-VsecBaseline -DllPath $WorkerReleaseExe)) {
+        throw "既有 worker 的 .vsec 基准无效或缺失，禁止复用: $WorkerReleaseExe"
+    }
+    $skipRhat = Test-WorkerRhat -Path $WorkerReleaseExe -ExpectedCount $skipRhashCount
+    if (-not $skipRhat.Ok) {
+        throw ("既有 worker 的 .rhat 无效，禁止复用: {0}" -f $skipRhat.Detail)
+    }
+    if ($script:signing.Enabled) {
+        Assert-VerthysAuthenticodeSignature `
+            -Path $WorkerReleaseExe `
+            -ExpectedSha256 $script:signing.PublisherSha256 | Out-Null
+    }
+    Write-OK "worker 绑定记录与完整性基准校验通过"
 }
 
 # ========== 阶段 3: 部署打包素材（单一生产者） ==========
-# DLL、worker、Tauri target 同步与清单写入统一由
-# scripts/build/stage_bundle_assets.ps1 完成；build_production、build_dev 与
-# CI 共用同一实现，避免三条链路各自漂移。
-Write-Stage "阶段 3/4: 部署打包素材（binaries/ + src-tauri/ + Tauri target）"
+# P1-7 起发布包不再交付 verthys.dll：只部署 worker 与 Tauri target。
+# 同步与清单写入统一由 scripts/build/stage_bundle_assets.ps1 完成；
+# build_production、build_dev 与 CI 共用同一实现。
+Write-Stage "阶段 3/4: 部署打包素材（binaries/ + Tauri target）"
 $debugWorkerSource = if (Test-Path -LiteralPath $WorkerDebugExe -PathType Leaf) { $WorkerDebugExe } else { "" }
 $stageResult = & (Join-Path $ScriptsDir "build\stage_bundle_assets.ps1") `
     -Channel production `
-    -DllSource $script:actualCoreDll `
     -WorkerSource $WorkerReleaseExe `
-    -ContractPath (Join-Path $CoreBuildDir "core\verthys.artifacts.json") `
     -Producer "build_production.ps1" `
     -SyncTargets production `
     -WorkerDebugSource $debugWorkerSource `
     -RepoRoot $ScriptRoot
-$DllTarget = $stageResult.DllPath
-Write-OK ("打包素材已部署: dll={0} worker={1}" -f $stageResult.DllSha256.Substring(0, 12), $stageResult.WorkerSha256.Substring(0, 12))
-$script:BuildSummary.dll = [ordered]@{ path = $stageResult.DllPath; sha256 = $stageResult.DllSha256 }
+Write-OK ("打包素材已部署: worker={0}" -f $stageResult.WorkerSha256.Substring(0, 12))
 $script:BuildSummary.worker = [ordered]@{ path = $stageResult.WorkerPath; sha256 = $stageResult.WorkerSha256 }
 
 # 供后续阶段复核使用
@@ -989,7 +1266,8 @@ if (-not $SkipService) {
     $serviceRecordedHash = [string]$serviceArtifacts.service.sha256
     if ($payloadHash -ne $serviceRecordedHash) {
         throw ("服务载荷与产物记录不一致（载荷={0} 记录={1}）：去掉 -SkipService 重新构建" -f
-            $payloadHash.Substring(0, 12), $serviceRecordedHash.Substring(0, 12))
+            $payloadHash.Substring(0, 12),
+            $serviceRecordedHash.Substring(0, [Math]::Min(12, $serviceRecordedHash.Length)))
     }
     if ($script:signing.Enabled) {
         $payloadCa = Join-Path $payloadDir "VerthysRootCA.cer"
@@ -1270,7 +1548,13 @@ if (-not $SkipTauri) {
 # Tauri 生成的 .sig 覆盖打包时的安装包字节；Authenticode 签名会改写安装包，
 # 必须先签名，再用同一更新私钥重新生成 .sig，顺序不可交换。
 if (-not $SkipTauri -and $script:signing.Enabled) {
-    $productVersion = ([System.IO.File]::ReadAllText((Join-Path $ScriptRoot "VERSION"))).Trim()
+    # 使用构建启动时的版本快照；构建期间 VERSION 被改写会导致 Tauri
+    # 产物名与收尾签名目标不一致，必须在签名前显式失败。
+    $liveVersion = ([System.IO.File]::ReadAllText((Join-Path $ScriptRoot "VERSION"))).Trim()
+    if ($liveVersion -ne $buildVersion) {
+        throw ("VERSION 在构建期间由 {0} 变为 {1}：请重新运行构建" -f $buildVersion, $liveVersion)
+    }
+    $productVersion = $buildVersion
     $installerName = "Verthys_${productVersion}_x64-setup.exe"
     $installerPath = Join-Path $VerthysTauriDir "src-tauri\target\release\bundle\nsis\$installerName"
     if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
@@ -1348,10 +1632,10 @@ Write-Stage "构建完成 — 产物校验"
 
 $allOk = $true
 
-# C 核心 DLL
+# C 核心 DLL 构建产物（仅用于调用方认证门禁与核心测试，不随发布包交付）
 if (Test-Path $script:actualCoreDll) {
     $info = Get-Item $script:actualCoreDll
-    Write-OK ("verthys.dll: {0} ({1} KB)" -f $info.LastWriteTime, [math]::Round($info.Length / 1KB, 1))
+    Write-OK ("verthys.dll（不随包交付）: {0} ({1} KB)" -f $info.LastWriteTime, [math]::Round($info.Length / 1KB, 1))
     if (Test-VsecBaseline -DllPath $script:actualCoreDll) {
         Write-OK "verthys.dll .vsec 完整性基准校验通过（text+rdata+rhat）"
     } else {
@@ -1360,38 +1644,6 @@ if (Test-Path $script:actualCoreDll) {
     }
 } else {
     Write-Fail "verthys.dll 缺失"
-    $allOk = $false
-}
-
-# DLL 打包副本（Tauri resources 实际消费的文件）
-if (Test-Path $DllTarget) {
-    if (Test-VsecBaseline -DllPath $DllTarget) {
-        Write-OK "src-tauri/verthys.dll .vsec 完整性基准校验通过"
-    } else {
-        Write-Fail "src-tauri/verthys.dll .vsec 完整性基准缺失或失配"
-        $allOk = $false
-    }
-    # 打包副本必须与契约记录的交付字节完全一致：签名后契约按最终字节重算，
-    # 任何复制期改写都会让运行期 DLL 哈希校验与签名同时失效。
-    $sourceDllHash = (Get-FileHash -LiteralPath $script:actualCoreDll -Algorithm SHA256).Hash.ToLowerInvariant()
-    $stagedDllHash = (Get-FileHash -LiteralPath $DllTarget -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($sourceDllHash -ne $stagedDllHash) {
-        Write-Fail "DLL 打包副本哈希漂移: source=$($sourceDllHash.Substring(0,12)) staged=$($stagedDllHash.Substring(0,12))"
-        $allOk = $false
-    }
-    if ($script:signing.Enabled) {
-        try {
-            Assert-VerthysAuthenticodeSignature `
-                -Path $DllTarget `
-                -ExpectedSha256 $script:signing.PublisherSha256 | Out-Null
-            Write-OK "src-tauri/verthys.dll Authenticode 签名复核通过"
-        } catch {
-            Write-Fail "src-tauri/verthys.dll 签名复核失败: $($_.Exception.Message)"
-            $allOk = $false
-        }
-    }
-} else {
-    Write-Fail "DLL 打包副本缺失: $DllTarget"
     $allOk = $false
 }
 
@@ -1410,59 +1662,53 @@ if (Test-Path $WorkerBundledExe) {
             $allOk = $false
         }
     }
+    # 最终交付字节的 .vsec 必须仍与 .text/.rdata/.rhat 匹配（签名不得改写被哈希节）。
+    try {
+        if (-not (Test-VsecBaseline -DllPath $WorkerBundledExe)) {
+            throw ".vsec 基准与当前字节不匹配"
+        }
+        Write-OK "verthys-worker.exe .vsec 完整性基准校验通过（text+rdata+rhat）"
+    } catch {
+        Write-Fail "verthys-worker.exe .vsec 基准校验失败: $($_.Exception.Message)"
+        $allOk = $false
+    }
 } else {
     Write-Fail "verthys-worker 二进制缺失"
     $allOk = $false
 }
 
-# 打包素材清单：证明打包路径上的字节属于生产通道，且 worker 与 DLL 配对。
+# 打包素材清单：证明打包路径上的 worker 字节属于生产通道。
 # build.rs 在编译期重复同一组校验；此处覆盖 -SkipTauri 场景并留下可见结论。
 $bundleManifestPath = Join-Path $SrcTauriDir "bundle-assets.json"
 if (Test-Path -LiteralPath $bundleManifestPath -PathType Leaf) {
     $bundleManifest = Get-Content -LiteralPath $bundleManifestPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    # 契约文件由核心构建/签名链在 Tauri 阶段重新生成（时间戳与签名基准会
-    # 刷新），清单中的契约哈希必须在最终校验前同步；DLL 与 worker 的
-    # 字节配对仍按原清单严格比对。
-    $contractPath = Join-Path $CoreBuildDir "core\verthys.artifacts.json"
-    if (Test-Path -LiteralPath $contractPath -PathType Leaf) {
-        $bundleManifest.contract.sha256 = Get-FileSha256 $contractPath
-        # Windows PowerShell 5.1 的 UTF8 编码会写入 BOM，build.rs 的
-        # serde_json 会拒绝带 BOM 的清单。显式用无 BOM UTF-8 写回。
-        $manifestJson = $bundleManifest | ConvertTo-Json -Depth 8
-        [System.IO.File]::WriteAllText(
-            $bundleManifestPath,
-            $manifestJson,
-            (New-Object System.Text.UTF8Encoding($false)))
-    }
-    $manifestDllHash = Get-FileSha256 $DllTarget
     $manifestWorkerHash = Get-FileSha256 $WorkerBundledExe
-    $manifestContractHash = Get-FileSha256 (Join-Path $CoreBuildDir "core\verthys.artifacts.json")
     $manifestProblems = @()
+    if ([int]$bundleManifest.schema -ne 2) {
+        $manifestProblems += ("schema={0}" -f $bundleManifest.schema)
+    }
     if ([string]$bundleManifest.channel -ne "production") {
         $manifestProblems += ("channel={0} producer={1}" -f $bundleManifest.channel, $bundleManifest.producer)
-    }
-    if ([string]$bundleManifest.dll.sha256 -ne $manifestDllHash) {
-        $manifestProblems += ("dll 清单={0} 实际={1}" -f $bundleManifest.dll.sha256, $manifestDllHash)
     }
     if ([string]$bundleManifest.worker.sha256 -ne $manifestWorkerHash) {
         $manifestProblems += ("worker 清单={0} 实际={1}" -f $bundleManifest.worker.sha256, $manifestWorkerHash)
     }
-    if ([string]$bundleManifest.worker.dll_sha256 -ne $manifestDllHash) {
-        $manifestProblems += ("worker 绑定 DLL={0} 实际={1}" -f $bundleManifest.worker.dll_sha256, $manifestDllHash)
-    }
-    if ([string]$bundleManifest.contract.sha256 -ne $manifestContractHash) {
-        $manifestProblems += ("契约清单={0} 实际={1}" -f $bundleManifest.contract.sha256, $manifestContractHash)
+    $versionFile = Join-Path $ScriptRoot "VERSION"
+    if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+        $versionText = ([System.IO.File]::ReadAllText($versionFile)).Trim()
+        if ([string]$bundleManifest.version -ne $versionText) {
+            $manifestProblems += ("version 清单={0} VERSION={1}" -f $bundleManifest.version, $versionText)
+        }
     }
     if ($manifestProblems.Count -gt 0) {
         Write-Fail ("打包素材清单与产物不一致: {0}" -f ($manifestProblems -join "; "))
-        Write-Step ("清单写入者={0}；清单时间={1}；DLL 时间={2}；worker 时间={3}" -f
+        Write-Step ("清单写入者={0}；清单时间={1}；worker 时间={2}" -f
             $bundleManifest.producer,
             (Get-Item -LiteralPath $bundleManifestPath).LastWriteTime,
-            (Get-Item -LiteralPath $DllTarget).LastWriteTime,
             (Get-Item -LiteralPath $WorkerBundledExe).LastWriteTime)
         $allOk = $false
     } else {
-        Write-OK "打包素材清单校验通过（channel=production，worker 与 DLL 配对）"
+        Write-OK "打包素材清单校验通过（channel=production，worker-only schema 2）"
     }
 } else {
     Write-Fail "打包素材清单缺失: $bundleManifestPath"
@@ -1470,7 +1716,7 @@ if (Test-Path -LiteralPath $bundleManifestPath -PathType Leaf) {
 }
 
 # 安装器输入核验：Tauri 生成的 NSIS 脚本按绝对路径嵌入打包素材。
-# 构建结束后确认脚本引用的正是清单校验过的两个路径，证明安装包编译期
+# 构建结束后确认脚本引用的正是清单校验过的 worker 路径，证明安装包编译期
 # 读取的是受门禁保护的字节，而不是其他残留副本。
 if ($TauriBuilt) {
     $nsisScripts = @(Get-ChildItem -Path (Join-Path $SrcTauriDir "target\release\nsis") `
@@ -1480,11 +1726,9 @@ if ($TauriBuilt) {
         $allOk = $false
     } else {
         $nsisText = Get-Content -LiteralPath $nsisScripts[0].FullName -Raw -ErrorAction Stop
-        $expectedDllPath = [System.IO.Path]::GetFullPath($DllTarget)
         $expectedWorkerPath = [System.IO.Path]::GetFullPath($WorkerBundledExe)
-        if ($nsisText.IndexOf($expectedDllPath, [System.StringComparison]::OrdinalIgnoreCase) -lt 0 -or
-            $nsisText.IndexOf($expectedWorkerPath, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
-            Write-Fail "NSIS 脚本未引用打包素材清单对应的文件（安装器可能嵌入其他副本）"
+        if ($nsisText.IndexOf($expectedWorkerPath, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            Write-Fail "NSIS 脚本未引用打包素材清单对应的 worker（安装器可能嵌入其他副本）"
             $allOk = $false
         } else {
             Write-OK "NSIS 脚本引用路径与打包素材清单一致"
@@ -1586,9 +1830,13 @@ if (-not $SkipService) {
     }
 }
 
-# NSIS 安装包：只认根 VERSION 对应的精确文件名，历史残留不参与本次发布
+# NSIS 安装包：只认构建启动时的版本快照，历史残留不参与本次发布
 $nsisDir = Join-Path $VerthysTauriDir "src-tauri\target\release\bundle\nsis"
-$productVersion = ([System.IO.File]::ReadAllText((Join-Path $ScriptRoot "VERSION"))).Trim()
+$liveVersion = ([System.IO.File]::ReadAllText((Join-Path $ScriptRoot "VERSION"))).Trim()
+if ($liveVersion -ne $buildVersion) {
+    throw ("VERSION 在构建期间由 {0} 变为 {1}：请重新运行构建" -f $buildVersion, $liveVersion)
+}
+$productVersion = $buildVersion
 $installerName = "Verthys_${productVersion}_x64-setup.exe"
 $expectedInstaller = Join-Path $nsisDir $installerName
 if ($TauriBuilt) {

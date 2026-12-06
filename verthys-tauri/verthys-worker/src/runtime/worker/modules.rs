@@ -1,4 +1,3 @@
-use libloading::Symbol;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -24,12 +23,7 @@ impl Worker {
         recovery_code: Option<&str>,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleEnableFn> =
-                match lib.get(b"Verthys_V4ModuleEnable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleEnableFn = self.api.Verthys_V4ModuleEnable;
             let pw = password.as_bytes();
             /* C 层按 NUL 结尾读取恢复码（strlen）；Rust &str 不带 NUL，
              * 直接把 as_ptr 交给 C 会越过字符串末尾读取，导致随机拒绝。 */
@@ -56,12 +50,7 @@ impl Worker {
 
     pub(crate) fn call_module_unlock(&self, module_id: u32, password: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleUnlockFn> =
-                match lib.get(b"Verthys_V4ModuleUnlock") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleUnlockFn = self.api.Verthys_V4ModuleUnlock;
             let pw = password.as_bytes();
             ffi_call(|| {
                 func(
@@ -77,12 +66,7 @@ impl Worker {
 
     pub(crate) fn call_module_lock(&self, module_id: u32) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleLockFn> =
-                match lib.get(b"Verthys_V4ModuleLock") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleLockFn = self.api.Verthys_V4ModuleLock;
             ffi_call(|| func(self.handle, module_id)).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -94,12 +78,7 @@ impl Worker {
         new_password: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleRotatePasswordFn> =
-                match lib.get(b"Verthys_V4ModuleRotatePassword") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleRotatePasswordFn = self.api.Verthys_V4ModuleRotatePassword;
             let old = old_password.as_bytes();
             let new = new_password.as_bytes();
             ffi_call(|| {
@@ -118,12 +97,7 @@ impl Worker {
 
     pub(crate) fn call_module_disable(&self, module_id: u32, password: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleDisableFn> =
-                match lib.get(b"Verthys_V4ModuleDisable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleDisableFn = self.api.Verthys_V4ModuleDisable;
             let pw = password.as_bytes();
             ffi_call(|| {
                 func(
@@ -144,12 +118,7 @@ impl Worker {
         confirm: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleDeleteFn> =
-                match lib.get(b"Verthys_V4ModuleDelete") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleDeleteFn = self.api.Verthys_V4ModuleDelete;
             let pw = password.map(|s| s.as_bytes());
             let pw_ptr = pw.map(|b| b.as_ptr() as *const c_char);
             let pw_len = pw.map(|b| b.len()).unwrap_or(0);
@@ -178,12 +147,7 @@ impl Worker {
         recovery_code: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleBindRecoveryFn> =
-                match lib.get(b"Verthys_V4ModuleBindRecovery") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleBindRecoveryFn = self.api.Verthys_V4ModuleBindRecovery;
             let pw = password.as_bytes();
             /* C 层按 NUL 结尾读取恢复码；Rust &str 不含 NUL。 */
             let rec = match std::ffi::CString::new(recovery_code) {
@@ -205,12 +169,7 @@ impl Worker {
 
     pub(crate) fn call_module_reseal_device(&self, module_id: u32, password: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleResealDeviceFn> =
-                match lib.get(b"Verthys_V4ModuleResealDevice") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ModuleResealDeviceFn = self.api.Verthys_V4ModuleResealDevice;
             let pw = password.as_bytes();
             ffi_call(|| {
                 func(
@@ -230,12 +189,7 @@ impl Worker {
     ) -> Result<VerthysModuleStatusC, u32> {
         let mut st: VerthysModuleStatusC = unsafe { std::mem::zeroed() };
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleStatusFn> =
-                match lib.get(b"Verthys_V4ModuleStatus") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4ModuleStatusFn = self.api.Verthys_V4ModuleStatus;
             let rc = ffi_call(|| func(self.handle, module_id, &mut st)).unwrap_or(0xFFFFFFFF);
             if rc == VERTHYS_OK { Ok(st) } else { Err(rc) }
         }
@@ -245,10 +199,7 @@ impl Worker {
     pub(crate) fn call_module_lockout_remaining(&self, module_id: u32) -> Option<u64> {
         let mut secs: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ModuleLockoutRemainingFn> = lib
-                .get(b"Verthys_V4ModuleLockoutRemaining")
-                .ok()?;
+            let func: VerthysV4ModuleLockoutRemainingFn = self.api.Verthys_V4ModuleLockoutRemaining;
             let rc = ffi_call(|| func(self.handle, module_id, &mut secs)).unwrap_or(0xFFFFFFFF);
             if rc == VERTHYS_OK { Some(secs as u64) } else { None }
         }
@@ -258,10 +209,7 @@ impl Worker {
     pub(crate) fn call_get_lib_lockout_remaining(&self) -> Option<u64> {
         let mut secs: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysGetLibLockoutRemainingFn> = lib
-                .get(b"Verthys_GetLibLockoutRemaining")
-                .ok()?;
+            let func: VerthysGetLibLockoutRemainingFn = self.api.Verthys_GetLibLockoutRemaining;
             let rc = ffi_call(|| func(&mut secs)).unwrap_or(0xFFFFFFFF);
             if rc == VERTHYS_OK { Some(secs as u64) } else { None }
         }
@@ -274,12 +222,7 @@ impl Worker {
     ) -> Result<String, u32> {
         let mut out = [0u8; 80];
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RecoveryRotateFn> =
-                match lib.get(b"Verthys_V4RecoveryRotate") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4RecoveryRotateFn = self.api.Verthys_V4RecoveryRotate;
             let pw = password.as_bytes();
             /* C 层按 NUL 结尾读取旧恢复码（strlen）；Rust &str 不含 NUL。 */
             let old = match std::ffi::CString::new(old_recovery) {

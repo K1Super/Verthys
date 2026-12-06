@@ -30,8 +30,7 @@ export function deserializeAccount(b64: string): AccountFields {
  * Tauri 指令封装（最小白名单）                                        *
  * ------------------------------------------------------------------ */
 
-/** 初始化 worker 子进程（加载 DLL，创建上下文）
- *  dllPath 参数不生效：后端强制自动解析 DLL 绝对路径，前端传空即可
+/** 初始化 worker 子进程（静态链接核心，创建上下文）
  *
  *  注意：调用方应优先使用 ensureWorkerReady() / preloadWorker() 以复用预启动会话，
  *  避免重复 spawn 子进程。直接调用本函数会绕过 memoization 缓存。
@@ -44,8 +43,8 @@ export function getWorkerInitFailure(): { code?: string; message: string } | nul
   return workerInitFailure;
 }
 
-export async function workerInit(dllPath: string = ""): Promise<boolean> {
-  const r = await ipc<VerthysResponse>("worker_init", { dllPath });
+export async function workerInit(): Promise<boolean> {
+  const r = await ipc<VerthysResponse>("worker_init");
   if (r.ok) {
     workerInitFailure = null;
     return true;
@@ -73,8 +72,8 @@ export async function workerDestroy(): Promise<boolean> {
 /* ------------------------------------------------------------------ *
  * Worker 预启动（memoized）                                           *
  *                                                                    *
- * worker_init 的全部工作（路径探测、运行库检查、DLL 完整性校验、       *
- * 沙箱子进程创建、6 层动态防护）不依赖具体 .verthys 文件内容，            *
+ * worker_init 的全部工作（路径探测、运行库检查、静态核心初始化、      *
+ * 沙箱子进程创建、6 层动态防护）不依赖具体 .verthys 文件内容，          *
  * 仅与安全环境准备有关。因此可在用户选定文件后立即后台预启动，          *
  * 与用户浏览路径、点击「确认」按钮的时间完全重叠。                      *
  *                                                                    *
@@ -94,7 +93,7 @@ let workerReadyPromise: Promise<boolean> | null = null;
 export function preloadWorker(): Promise<boolean> {
   if (!workerReadyPromise) {
     // 启动 worker_init 并 memoize；失败时清除缓存以允许重试
-    workerReadyPromise = workerInit("").catch((e) => {
+    workerReadyPromise = workerInit().catch((e) => {
       workerReadyPromise = null;
       throw e;
     });

@@ -311,7 +311,7 @@ pub(crate) fn is_system_protected_dir(canonical: &Path) -> bool {
                 .trim_end_matches('\\')
                 .to_string()
         };
-        let path_norm = strip_extended(&path_str);
+        let path_norm = strip_extended(path_str);
 
         /* 系统目录以环境变量为准：Windows / Program Files 可能安装在
          * 非 C: 盘，固定写死 c:\windows 会漏掉这些安装。 */

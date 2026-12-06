@@ -1,14 +1,18 @@
 # 04 — 进程加固
 
-> 本文件对应 ADR-05。目标：所有安全进程在启动早期应用分层 mitigation，关键策略失败即拒绝启动，且不破坏 WebView2
+> 本文件对应 ADR-05 与 ADR-16。目标：所有安全进程在启动早期应用分层 mitigation；worker/service 关键策略失败即拒绝启动，host 失败进入受限模式并拒绝敏感操作，且不破坏 WebView2
+> Last updated: 2026-12-06 · 维护人：K1Super
 
 ---
 
 ## 1. 分层原则
 
-- Tier-1：安全关键且与进程能力兼容的策略；任一失败导致进程退出
+- Tier-1：安全关键且与进程能力兼容的策略
+  - worker/service：任一失败导致进程退出
+  - host：任一失败进入 `Restricted`，不退出；敏感命令一律拒绝
 - Tier-2：有兼容风险或依赖构建期配合的策略；失败记录并上报，不阻断启动
-- 不允许把 Tier-1 静默降级为 Tier-2；需要降级必须修订 ADR-05 并记录原因
+- 不允许把 Tier-1 静默降级为 Tier-2；需要降级必须修订 ADR-05/16 并记录原因
+- `Restricted` 不是降级运行：它是“保留可用界面、拒绝敏感能力”的失败姿态
 
 ## 2. 策略矩阵
 
@@ -62,10 +66,22 @@ DEP(Permanent)
 
 ### 4.2 失败动作
 
-| 策略 | 失败动作 |
-| --- | --- |
-| Tier-1 | `TaskDialogIndirect` 显示“安全策略初始化失败（代码 X）”，退出码 `0xE10` |
-| Tier-2 | 写审计 `HardeningDegraded`，继续启动 |
+| 进程 | 策略 | 失败动作 |
+| --- | --- | --- |
+| host | Tier-1 | `TaskDialogIndirect` 显示“部分安全策略不可用，已进入受限模式（代码 X）”；写审计 `HardeningDegraded`；`HardeningState=Restricted`；不退出 |
+| host | Tier-2 | 写审计 `HardeningDegraded`，继续启动 |
+| worker | Tier-1 | 退出 `0xE05` |
+| service | Tier-1 | 停止服务并写事件日志 |
+
+### 4.2.1 host 受限模式
+
+`Restricted` 下：
+
+- 允许：主窗口、诊断、状态查询、退出、必要的元数据命令
+- 拒绝：unlock、create、export、import、keyfile、reseal、rotate、PCR、模块操作、文件面写入、更新安装
+- 拒绝统一返回 `E_GATEWAY_RESTRICTED`；原生提示只说明“受限模式”，不暴露内部策略细节
+- 不允许静默恢复为 `Full`；必须重启并重新应用全部 Tier-1
+- 受限模式不降低 worker/service 的 fail-closed；worker 仍按 Tier-1 退出
 
 ### 4.3 结构体与标志
 
@@ -137,8 +153,8 @@ rustflags = ["-C", "control-flow-guard"]
 
 | 场景 | 行为 |
 | --- | --- |
-| 旧系统不支持某策略 | Tier-1 失败 → 退出；兼容性由支持矩阵定义 |
-| 安全软件注入 AppInit | ExtensionPointDisable 阻断；失败则退出 |
+| 旧系统不支持某策略 | worker/service Tier-1 失败 → 退出；host 失败 → Restricted；兼容性由支持矩阵定义 |
+| 安全软件注入 AppInit | worker/service ExtensionPointDisable 阻断，失败则退出；host 失败进入 Restricted |
 | WebView2 从非标准路径加载 | ImageLoad 允许 Program Files 路径；runtime 校验另行处理 |
 | 输入法依赖全局钩子 | ExtensionPointDisable 可能影响；验收覆盖中文输入法 |
 | CFG 未编译 | 运行时策略设置成功但不生效；构建门禁保证编译开关 |
@@ -155,20 +171,26 @@ rustflags = ["-C", "control-flow-guard"]
 
 | 编号 | 用例 | 期望 |
 | --- | --- | --- |
-| H-01 | host 启动后读回 Tier-1 全部位 | 全为 1 |
+| H-01 | host 在 Full 模式下读回 Tier-1 全部位 | 全为 1 |
 | H-02 | worker 启动后读回 Tier-1 全部位 | 全为 1 |
 | H-03 | service 启动后读回 Tier-1 全部位 | 全为 1 |
-| H-04 | 人为使 ExtensionPointDisable 失败 | host 显示错误并退出 0xE10 |
-| H-05 | 中文输入法输入 | 正常 |
-| H-06 | WebView2 正常加载页面 | 正常 |
+| H-04 | 人为使 host ExtensionPointDisable 失败 | 进入 `Restricted`，显示原生提示，不退出 |
+| H-05 | 中文输入法输入 | Full 模式正常；Restricted 模式仍可输入 |
+| H-06 | WebView2 正常加载页面 | Full 模式正常；Restricted 模式可显示受限提示 |
 | H-07 | `dumpbin /headers` 检查 CFG | Guard CF 存在 |
 | H-08 | 审计日志检查 Tier-2 降级 | 有 `HardeningDegraded` 记录 |
+| H-09 | Restricted 模式调用 unlock/export/import | `E_GATEWAY_RESTRICTED` + 审计 |
+| H-10 | Restricted 模式退出应用 | 正常退出，无残留 |
+| H-11 | Restricted 模式重启且策略恢复 | 只有重新应用全部 Tier-1 后才回到 Full |
+| H-12 | worker Tier-1 失败 | 退出 0xE05，不进入受限模式 |
 
 ## 11. 风险
 
 | 风险 | 缓解 |
 | --- | --- |
-| ExtensionPointDisable 影响输入法 | 验收覆盖；必要时修订 ADR 并降级 |
+| ExtensionPointDisable 影响输入法 | 验收覆盖；必要时修订 ADR 并降级；host 失败进入 Restricted，不把应用变砖 |
 | RedirectionTrust 影响 WebView2 缓存重定向 | 验收覆盖首次启动与更新场景 |
-| Tier-1 失败导致无法启动 | 提供错误码与支持文档；不提供静默绕过 |
+| host Tier-1 失败 | 进入 Restricted，敏感操作拒绝；不提供静默绕过 |
+| Restricted 模式被误解为“可用” | 原生提示 + 网关拒绝 + 安全面板显示；验收 H-09 |
+| worker/service Tier-1 失败 | 仍直接退出；不得用 Restricted 掩盖 worker 防护缺失 |
 | CFG 与第三方库冲突 | 只对自有目标开启；系统库不受影响 |

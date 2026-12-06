@@ -17,7 +17,7 @@ pub(crate) fn layer_for_module(module: &str) -> Option<&'static str> {
         "state" => Some("state"),
         "security" => Some("security"),
         "controller" | "security_commands" | "updater" => Some("controller"),
-        "dll_hash" | "resource_hashes" => Some("generated"),
+        "resource_hashes" => Some("generated"),
         _ => None,
     }
 }

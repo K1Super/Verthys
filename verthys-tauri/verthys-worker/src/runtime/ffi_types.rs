@@ -34,19 +34,41 @@ pub(crate) type VerthysInitFn = unsafe extern "C" fn(*mut VerthysHandle) -> u32;
 pub(crate) type VerthysNotifySandboxAttrsFn = unsafe extern "C" fn(u32) -> u32;
 /// 通知 DLL 运行时守卫完整掩码（bit0=心跳运行 bit1=挂起守卫接线）
 pub(crate) type VerthysNotifyRuntimeGuardsFn = unsafe extern "C" fn(u32) -> u32;
-/// 容器版本探测结构：仅映射 C 端 VerthysContainerInfo 的前 8 字节
-/// （api_version u32 + fmt_version u16 + preset u16）。前导字段布局为
-/// ABI 固定契约，加载方据此在布局敏感调用之前校准版本兼容性；
-/// 后续字段一概不触碰。
+/// 容器整体诊断信息（与 verthys.h 的 `VerthysContainerInfo` 逐字段对齐）。
+///
+/// 注意：C 端 `Verthys_GetContainerInfo` 在写入前执行
+/// `memset(out_info, 0, sizeof(*out_info))`，调用方必须提供完整尺寸的
+/// 缓冲；只映射前 8 字节会让该清零越界写栈。worker 只读取前三个字段，
+/// 但结构体必须按完整 ABI 定义。
 #[repr(C)]
-pub(crate) struct VerthysContainerInfoProbeC {
+pub(crate) struct VerthysContainerInfoC {
     pub(crate) api_version: u32,
     pub(crate) fmt_version: u16,
     pub(crate) preset: u16,
+    pub(crate) record_count: u64,
+    pub(crate) txid: u64,
+    pub(crate) index_region_size: u64,
+    pub(crate) data_region_size: u64,
+    pub(crate) data_used_bytes: u64,
+    pub(crate) cumulative_write_bytes: u64,
+    pub(crate) mount_count: u32,
+    pub(crate) last_modified_time: u64,
+    pub(crate) last_fullscan_time: u64,
+    pub(crate) container_id: [u8; 16],
+    pub(crate) warm_cache_enabled: u8,
+    pub(crate) merkle_pending: u8,
+    pub(crate) has_keyfile: u8,
+    pub(crate) reserved: [u8; 6],
 }
 pub(crate) type VerthysGetContainerInfoFn =
-    unsafe extern "C" fn(VerthysHandle, *mut VerthysContainerInfoProbeC) -> u32;
+    unsafe extern "C" fn(VerthysHandle, *mut VerthysContainerInfoC) -> u32;
+/* x64 ABI 尺寸守卫：C 端结构体增删字段时必须同步本映射，
+ * 否则探测缓冲会再次小于 memset 范围。 */
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(std::mem::size_of::<VerthysContainerInfoC>() == 112);
 pub(crate) type VerthysDeinitFn = unsafe extern "C" fn(VerthysHandle) -> u32;
+/// 进程级安全材料清理（内部符号，非 DLL 导出）：TLS 收尾 + 胡椒清零。
+pub(crate) type VerthysProcessShutdownFn = unsafe extern "C" fn();
 /// 专用解锁：只接受 VRTY 容器，内部强制 magic 校验（无 flags 参数）。
 pub(crate) type VerthysV4UnlockFn =
     unsafe extern "C" fn(VerthysHandle, *const c_char, *const c_char, usize) -> u32;
@@ -234,10 +256,7 @@ pub(crate) struct VerthysStorageStatsC {
 pub(crate) type VerthysGetStorageStatsFn =
     unsafe extern "C" fn(VerthysHandle, *mut VerthysStorageStatsC) -> u32;
 
-/// 存储压实（可选符号；旧核心缺失时调用方按不可用降级）
-pub(crate) type VerthysCompactFn = unsafe extern "C" fn(VerthysHandle) -> u32;
-
-/// 存储压实（带进度，可选符号）。签名与轮换 Run 一致：
+/// 存储压实（带进度）。签名与轮换 Run 一致：
 /// 回调在压实内同步调用，返回非 0 取消并清理临时库。
 pub(crate) type VerthysCompactExFn = unsafe extern "C" fn(
     VerthysHandle,

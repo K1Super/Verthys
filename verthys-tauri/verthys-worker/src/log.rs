@@ -21,7 +21,7 @@ macro_rules! diag {
 pub(crate) use diag;
 
 /// 初始化诊断宏：在所有构建（含 release）中输出到 stderr。
-/// 仅用于 Worker::new 初始化阶段（DLL 加载、Verthys_Init、就绪信号），
+/// 仅用于 Worker::new 初始化阶段（核心初始化、Verthys_Init、就绪信号），
 /// 不含敏感信息（路径/密码等在主循环中，仍用 diag! 保持 release 零输出）。
 /// 当 worker 在初始化阶段卡住或崩溃时，父进程可通过 stderr 定位卡点。
 macro_rules! init_diag {

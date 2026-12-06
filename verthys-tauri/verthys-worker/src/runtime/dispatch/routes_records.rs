@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn compact_errors_are_actionable_and_keep_raw_code() {
         let locked = compact_error(0x0000_001D);
-        assert_eq!(locked.ok, false);
+        assert!(!locked.ok);
         assert!(locked.error.as_deref().unwrap().contains("解锁"));
         assert_eq!(locked.error_code.as_deref(), Some("ERR_0000001D"));
 

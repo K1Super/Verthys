@@ -48,10 +48,10 @@ use ts_rs::TS;
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[ts(export, export_to = "bindings/")]
 pub enum ErrorCode {
-    // ===== Worker / DLL 相关 =====
-    /// DLL 文件未找到
+    // ===== Worker / 核心相关 =====
+    /// 安全核心 worker 可执行文件未找到（错误码名保留）
     DllNotFound,
-    /// DLL 完整性校验失败（哈希不匹配）
+    /// 完整性校验失败
     IntegrityFailed,
     /// 系统依赖缺失（如 VC++ 运行库）
     DependencyMissing,
@@ -63,7 +63,7 @@ pub enum ErrorCode {
     StillInitializing,
     /// 共享内存数据损坏（magic 不匹配 / 越界 / 字段异常）
     ShmCorrupted,
-    /// 安全核心二进制架构不匹配（如 32-bit worker 与 64-bit DLL）
+    /// 安全核心二进制架构不匹配（如 32-bit worker 与 64-bit 主进程）
     BinaryArchMismatch,
     /// 安全核心二进制加载失败（加载器级失败：缺失依赖 / 二进制损坏 / SxS 解析失败）
     BinaryLoadFailed,

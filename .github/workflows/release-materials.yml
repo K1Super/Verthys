@@ -53,62 +53,45 @@ jobs:
         with:
           arch: x64
 
-      - name: Build and stage core DLL
+      - name: Build core static libraries
         shell: pwsh
         run: |
           cmake -S . -B build_ci -G Ninja -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build build_ci
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
-          $dll = Get-ChildItem -Path build_ci -Recurse -Filter verthys.dll | Select-Object -First 1
-          if (-not $dll) { throw "verthys.dll not found" }
-
-          # .vsec 完整性基准注入 + 契约刷新：与生产链路共用 scripts/lib 实现。
-          # 全零 .vsec 会被运行时视为开发构建而跳过启动验签；CI 物料必须与
-          # 发布口径一致，否则“源码复现”产出的安装包缺少完整性防线。
-          $workspace = $env:GITHUB_WORKSPACE
-          . (Join-Path $workspace "scripts\lib\vsec.ps1")
-          . (Join-Path $workspace "scripts\lib\artifacts.ps1")
-          Update-VsecBaseline -DllPath $dll.FullName
-          if (-not (Test-VsecBaseline -DllPath $dll.FullName)) {
-            throw ".vsec baseline verification failed after injection"
-          }
-          $contractPath = Join-Path (Split-Path $dll.FullName -Parent) "verthys.artifacts.json"
-          Write-VerthysArtifactContract `
-            -DllPath $dll.FullName `
-            -CmakeExe (Get-Command cmake.exe).Source `
-            -Generator "Ninja" `
-            -Config "Release" `
-            -SourceDir $workspace `
-            -OutPath $contractPath
-
-          Copy-Item $dll.FullName "verthys-tauri/src-tauri/verthys.dll" -Force
-
-          # 生产通道契约固定在 build/core/verthys.artifacts.json（build.rs 的
-          # 通道校验只接受该规范路径）。契约内容仍指向本次 CI 的 build_ci 产物，
-          # 因此源 DLL 与契约哈希保持可验证。
-          New-Item -ItemType Directory -Force -Path "build/core" | Out-Null
-          Copy-Item $contractPath "build/core/verthys.artifacts.json" -Force
 
       - name: Build and stage worker
         shell: pwsh
         run: |
-          # worker 编译期固化 DLL 全文件摘要：必须以已就位的 DLL 为输入构建，
-          # 否则 worker 与 DLL 的配对不变量为假，打包素材清单会拒绝生成。
-          $env:VERTHYS_DLL_PATH = (Resolve-Path "verthys-tauri/src-tauri/verthys.dll").Path
-          cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
-
-          # 打包素材的唯一生产者：拷贝、哈希复核与清单写入都在脚本内完成。
-          $contract = Get-Content "build/core/verthys.artifacts.json" -Raw | ConvertFrom-Json
-          $dllSource = Join-Path $env:GITHUB_WORKSPACE ($contract.dll -replace '/', '\')
-          $null = & (Join-Path $env:GITHUB_WORKSPACE "scripts\build\stage_bundle_assets.ps1") `
-            -Channel production `
-            -DllSource $dllSource `
-            -WorkerSource (Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe") `
-            -ContractPath (Join-Path $env:GITHUB_WORKSPACE "build\core\verthys.artifacts.json") `
-            -Producer "ci/release-materials.yml" `
-            -SyncTargets none
+          # P1-7：发布包不再交付 verthys.dll；worker 静态链接核心。
+          # CI 无生产证书时生成临时自签名证书，按同一发布者 pin 链路签名。
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\release_signing.ps1")
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\ci_signing.ps1")
+          $ciSigning = $null
+          try {
+            $ciSigning = Initialize-VerthysCiSigning
+            Stage-VerthysCiWorkerLibs -SearchRoot "build_ci" | Out-Null
+            cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            $workerExe = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
+            Complete-VerthysCiWorker -WorkerPath $workerExe -SearchRoot "build_ci"
+            Invoke-VerthysAuthenticodeSign `
+              -Path $workerExe `
+              -Certificate $ciSigning.Signing.Certificate `
+              -TimestampServer $ciSigning.Signing.TimestampServer
+            Assert-VerthysAuthenticodeSignature `
+              -Path $workerExe `
+              -ExpectedSha256 $ciSigning.Signing.PublisherSha256 | Out-Null
+            Assert-VerthysCiWorkerVsec -WorkerPath $workerExe
+            $null = & (Join-Path $env:GITHUB_WORKSPACE "scripts\build\stage_bundle_assets.ps1") `
+              -Channel production `
+              -WorkerSource $workerExe `
+              -Producer "ci/release-materials.yml" `
+              -SyncTargets none
+          } finally {
+            Remove-VerthysCiSigning -CiSigning $ciSigning
+          }
 
       - name: Install frontend dependencies
         shell: pwsh
@@ -167,8 +150,9 @@ jobs:
           if (@($names | Where-Object { $_ -like "*.sig" }).Count -ne 1) { throw "signature copy missing" }
           # 打包副本必须带 .vsec 完整性基准（与生产发布口径一致）
           . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\vsec.ps1")
-          if (-not (Test-VsecBaseline -DllPath "verthys-tauri/src-tauri/verthys.dll")) {
-            throw "staged verthys.dll has no valid .vsec baseline"
+          $stagedWorker = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\src-tauri\binaries\verthys-worker-x86_64-pc-windows-msvc.exe"
+          if (-not (Test-VsecBaseline -DllPath $stagedWorker)) {
+            throw "staged verthys-worker.exe has no valid .vsec baseline"
           }
 
           $manifest = Get-Content (Join-Path $release.FullName "latest.json") -Raw | ConvertFrom-Json

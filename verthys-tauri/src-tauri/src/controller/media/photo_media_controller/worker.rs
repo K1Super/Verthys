@@ -467,6 +467,7 @@ pub(super) fn discard_stale_import_session(app: &tauri::AppHandle) -> bool {
  * 进度推送                                                            *
  * ------------------------------------------------------------------ */
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_progress(
     channel: &Channel<PhotoImportProgress>,
     totals: &ImportTotals,
@@ -504,39 +505,6 @@ pub(super) fn emit_progress(
         bytes_total,
         media_kind: media_kind.to_string(),
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::map_skipped_reason;
-
-    #[test]
-    fn video_skip_reasons_map_to_stable_codes() {
-        assert_eq!(
-            map_skipped_reason("文件超过单个视频上限（10 > 5 字节）"),
-            ("file-too-large", false)
-        );
-        assert_eq!(
-            map_skipped_reason("AVI 容器暂不支持，请先转封装为 MP4"),
-            ("unsupported-codec", false)
-        );
-        assert_eq!(
-            map_skipped_reason("视频编码不受支持（仅 H.264 / HEVC）"),
-            ("unsupported-codec", false)
-        );
-        assert_eq!(
-            map_skipped_reason("音频轨不可解码，已拒绝导入"),
-            ("unsupported-codec", false)
-        );
-        assert_eq!(
-            map_skipped_reason("无法解码视频帧，已拒绝导入"),
-            ("probe-failed", false)
-        );
-        assert_eq!(
-            map_skipped_reason("读取视频块失败: 句柄无效"),
-            ("read-failed", false)
-        );
-    }
 }
 
 /* ------------------------------------------------------------------ *
@@ -600,5 +568,38 @@ pub(super) async fn authorize_batch_for(
         Err(reply
             .error
             .unwrap_or_else(|| "备份还原路径授权失败".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_skipped_reason;
+
+    #[test]
+    fn video_skip_reasons_map_to_stable_codes() {
+        assert_eq!(
+            map_skipped_reason("文件超过单个视频上限（10 > 5 字节）"),
+            ("file-too-large", false)
+        );
+        assert_eq!(
+            map_skipped_reason("AVI 容器暂不支持，请先转封装为 MP4"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("视频编码不受支持（仅 H.264 / HEVC）"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("音频轨不可解码，已拒绝导入"),
+            ("unsupported-codec", false)
+        );
+        assert_eq!(
+            map_skipped_reason("无法解码视频帧，已拒绝导入"),
+            ("probe-failed", false)
+        );
+        assert_eq!(
+            map_skipped_reason("读取视频块失败: 句柄无效"),
+            ("read-failed", false)
+        );
     }
 }

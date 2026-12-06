@@ -87,7 +87,7 @@ pub mod timeout {
     #[derive(Debug, Clone, Copy)]
     #[allow(dead_code)]
     pub struct TimeoutConfig {
-        /// Worker 初始化总超时（包含 spawn、就绪、DLL 加载）
+        /// Worker 初始化总超时（包含 spawn、核心初始化、就绪握手）
         pub init: Duration,
         /// 单次 IPC 请求-响应往返超时
         pub ipc: Duration,

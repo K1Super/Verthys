@@ -2,7 +2,7 @@
  * verthys.ts — 前端唯一与后端通信的接口层（最小指令白名单）
  *
  * 设计原则（codebase-design 深模块）：
- *   - 前端仅能调用预定义的受限 Tauri 指令，无法自定义调用 DLL 底层接口
+ *   - 前端仅能调用预定义的受限 Tauri 指令，无法自定义调用核心底层接口
  *   - 文件二进制数据经 Tauri v2 raw IPC（ArrayBuffer 请求体 +
  *     tauri::ipc::Response 响应）直传，零 base64 编解码；账号序列化等
  *     小体量数据仍走 base64 in JSON 协议

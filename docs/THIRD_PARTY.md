@@ -51,7 +51,6 @@
 | image | 0.25.10 | MIT OR Apache-2.0 | 缩略图/预览解码与 JPEG 编码（jpeg/png/gif/webp） | `runtime/media/decoder.rs` |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 | VENC 令牌 KDF（PBKDF2-SHA256）与文件块 v2 | `runtime/media/venc.rs`、`runtime/content_crypto.rs` |
 | rand | 0.8.6 | MIT OR Apache-2.0 | 令牌/盐/内容密钥随机源封装 | `runtime/content_crypto.rs` |
-| libloading | 0.8.9 | ISC | 运行时解析 `verthys.dll` 导出符号 | `runtime/worker.rs` |
 | windows-sys | 0.59.0 | MIT OR Apache-2.0 | Windows 句柄/共享内存/进程 API | `runtime/scan_shm.rs` 等 |
 
 审计结论：
@@ -122,8 +121,8 @@
 ## 7. 供应链安全关联
 - 启动期前端资源完整性：`resource_guard::verify_resource_hashes()`（release 阻断、dev 警告），哈希清单由
   build.rs 生成（`src/infrastructure/resource_guard.rs`）。
-- DLL/worker 完整性：DLL SHA-256 由 build.rs 生成（`dll_hash`），`worker_init` 与启动期校验
-  （`BINARY_ARCH_MISMATCH` / `BINARY_LOAD_FAILED` / `INTEGRITY_FAILED`）。
+- worker 完整性：静态链接核心后发布包不再交付 DLL；worker 在构建期注入 `.rhat` 与 `.vsec`
+  并在运行期自校验（`integrity_verify_startup` / `runtime_hash_scan`），宿主以发布者 pin 校验 worker 自签名。
 - 运行时哈希/恶意篡改校验：`core/src/security/integrity/`（runtime_hash.c / integrity.c）与防御闭环
   7 路径（`Verthys_GetSecurityStatus`），详见 `SECURITY_DESIGN.md`。
 - 依赖审查红线：工程刚性约束条款（见 `docs/REQUIREMENTS.md`）要求第三方依赖安全审查、禁引已知高危组件，

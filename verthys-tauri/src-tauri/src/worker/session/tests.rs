@@ -47,7 +47,7 @@ fn prearm_accepts_only_whitelisted_sibling_worker() {
 #[test]
 fn test_spawn_requires_runtime() {
     // 不在 tokio 运行时上下文中
-    let result = WorkerSession::spawn("nonexistent.exe", "nonexistent.dll");
+    let result = WorkerSession::spawn("nonexistent.exe");
     // 用 match 避免 unwrap_err() 要求 WorkerSession: Debug
     let err = match result {
         Err(e) => e,
@@ -120,16 +120,11 @@ async fn suspend_watchdog_terminates_suspended_worker() {
         .unwrap_or_else(|| {
             repo.join("verthys-tauri/verthys-worker/target/release/verthys-worker.exe")
         });
-    let dll = std::env::var("VERTHYS_A18_DLL")
-        .ok()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("build/core/Release/verthys.dll"));
     assert!(
         worker.is_file(),
         "A18S 缺少 worker 产物: {}",
         worker.display()
     );
-    assert!(dll.is_file(), "A18S 缺少 DLL 产物: {}", dll.display());
 
     /// 挂起目标进程的全部线程并保持挂起，返回成功挂起的线程数。
     fn suspend_all_threads(pid: u32) -> usize {
@@ -173,11 +168,8 @@ async fn suspend_watchdog_terminates_suspended_worker() {
         suspended
     }
 
-    let session = WorkerSession::spawn(
-        &worker.to_string_lossy(),
-        &dll.to_string_lossy(),
-    )
-    .expect("spawn worker 失败");
+    let session = WorkerSession::spawn(&worker.to_string_lossy())
+        .expect("spawn worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     session.arm_heartbeat().expect("启用心跳失败");
 

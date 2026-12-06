@@ -32,7 +32,7 @@ static void test_module_and_pipe_negative(void)
     wchar_t pin[65];
     size_t i;
 
-    printf("[ AUTH ] unsigned process has no trusted verthys.dll\n");
+    printf("[ AUTH ] unsigned process has no trusted core image\n");
     for (i = 0; i < 64u; i++) pin[i] = L'0';
     pin[64] = L'\0';
     CHECK(vty_auth_check_module(GetCurrentProcess(), pin) != 0);

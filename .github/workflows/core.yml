@@ -41,26 +41,38 @@ jobs:
         with:
           arch: x64
 
-      - name: Build core DLL (Release, Ninja)
+      - name: Build static core and stage worker
         shell: pwsh
         run: |
           cmake -S . -B build_ci_ast -G Ninja -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build build_ci_ast --target verthys_core
+          cmake --build build_ci_ast
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 
-      - name: Stage packaging assets (verthys.dll + verthys-worker.exe)
-        shell: pwsh
-        run: |
-          $dll = Get-ChildItem -Path build_ci_ast -Recurse -Filter verthys.dll |
-                 Select-Object -First 1
-          if (-not $dll) { throw "verthys.dll not found under build_ci_ast" }
-          Copy-Item $dll.FullName "verthys-tauri/src-tauri/verthys.dll" -Force
-          cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
-          New-Item -ItemType Directory -Force -Path "verthys-tauri/src-tauri/binaries" | Out-Null
-          Copy-Item "verthys-tauri/verthys-worker/target/release/verthys-worker.exe" `
-            "verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe" -Force
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\release_signing.ps1")
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\ci_signing.ps1")
+          $ciSigning = $null
+          try {
+            $ciSigning = Initialize-VerthysCiSigning
+            Stage-VerthysCiWorkerLibs -SearchRoot "build_ci_ast" | Out-Null
+            cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            $workerExe = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
+            Complete-VerthysCiWorker -WorkerPath $workerExe -SearchRoot "build_ci_ast"
+            Invoke-VerthysAuthenticodeSign `
+              -Path $workerExe `
+              -Certificate $ciSigning.Signing.Certificate `
+              -TimestampServer $ciSigning.Signing.TimestampServer
+            Assert-VerthysAuthenticodeSignature `
+              -Path $workerExe `
+              -ExpectedSha256 $ciSigning.Signing.PublisherSha256 | Out-Null
+            Assert-VerthysCiWorkerVsec -WorkerPath $workerExe
+            New-Item -ItemType Directory -Force -Path "verthys-tauri/src-tauri/binaries" | Out-Null
+            Copy-Item $workerExe `
+              "verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe" -Force
+          } finally {
+            Remove-VerthysCiSigning -CiSigning $ciSigning
+          }
 
           # tauri-build 还会校验 service-payload 资源；CI 只做静态检查，
           # 服务不签名，根 CA 使用临时自签名证书满足资源校验。

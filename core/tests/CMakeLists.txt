@@ -38,6 +38,7 @@ add_executable(verthys_tests
     security/test_emergency.c
     security/test_integrity_verify.c
     perf/test_perf.c
+    perf/test_api_perf.c
     schema/test_flatcc_demo.c
     security/test_secure_allocator.c
     api/test_api.c
@@ -72,6 +73,7 @@ add_executable(verthys_tests
     security/test_runtime_hash.c
     security/test_syscall_direct.c
     security/test_security_preset.c
+    security/test_pepper_lifecycle.c
     security/test_defense_closure.c
     security/test_hibernation_state.c
     security/test_hook_scan.c
@@ -285,3 +287,18 @@ if(MSVC)
     target_compile_options(vty_signed_host PRIVATE /utf-8)
 endif()
 add_dependencies(verthys_tests vty_signed_host)
+
+# 直接链接对象库、且会调用 Verthys_Init 的宿主必须携带 DLL 形态的 TLS 目录：
+# 这些 EXE 自身不使用编译器 TLS，缺少目录时加载器不会调用 .CRT$XLB 回调，
+# tls_loader_init 会按完整性信号 KILL。verthys_core_static 不在此列表。
+foreach(_verthys_tls_host
+        verthys_tests
+        vty_g0a_crash
+        vty_g0a2_crash
+        verthys_scd_acg_test
+        vty_probe
+        vty_mem_host)
+    if(TARGET ${_verthys_tls_host})
+        target_link_libraries(${_verthys_tls_host} PRIVATE verthys_tls_directory_obj)
+    endif()
+endforeach()

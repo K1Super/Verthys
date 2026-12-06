@@ -10,7 +10,7 @@
  * PE 架构校验（前置门禁）                                       *
  *                                                                    *
  * 背景：                                                             *
- *   verthys-worker.exe 若为 32-bit（x86）而 verthys.dll 为 64-bit，   *
+ *   verthys-worker.exe 若架构与宿主不一致（32-bit/ARM64），          *
  *   Windows 加载器会在 main() 执行前终止子进程（exit code 0、零输出、*
  *   "file not found"）。此类失败无法通过就绪超时准确诊断：           *
  *     - stderr 为空（main 从未运行，panic hook 未触发）              *
@@ -19,8 +19,8 @@
  *                                                                    *
  * 做法：                                                             *
  *   在 spawn 子进程之前，通过解析 PE 头的 Machine 字段主动校验       *
- *   worker exe 与 DLL 架构一致且为 x86_64（与主进程一致），          *
- *   不匹配时立即返回明确错误，避免进入静默加载器失败路径。           *
+ *   worker exe 为 x86_64（与主进程一致），不匹配时立即返回明确错误， *
+ *   避免进入静默加载器失败路径。                                     *
  *                                                                    *
  * 实现：                                                             *
  *   - 纯 Rust 解析 PE 头（无外部依赖）                               *
@@ -101,43 +101,27 @@ pub fn detect_pe_architecture(path: &str) -> Result<PeArch, String> {
     })
 }
 
-/// 校验 worker exe 与 verthys.dll 架构一致且为 x86_64
+/// 校验 worker exe 为 x86_64 架构
 ///
-/// 安全前置门禁：在 spawn 子进程之前，确认 worker 二进制与
-/// verthys.dll 架构匹配（均为 x86_64），避免 32-bit worker 加载
-/// 64-bit DLL 导致的静默加载器失败。
+/// 安全前置门禁：在 spawn 子进程之前确认 worker 架构与宿主一致，
+/// 避免 32-bit worker 导致的静默加载器失败。
 ///
 /// 此类失败无法通过就绪超时准确诊断（stderr 为空、退出码为 0），
 /// 必须在 spawn 前通过 PE 头解析主动检测。
 ///
 /// # 参数
 /// - `worker_exe`：verthys-worker.exe 绝对路径
-/// - `dll_path`：verthys.dll 绝对路径
 ///
 /// # 返回
-/// - `Ok(())`：两者均为 x86_64 且一致
-/// - `Err(String)`：架构不匹配或不符合 x86_64 要求（错误信息已脱敏，仅含架构名）
-pub fn verify_binary_architecture(worker_exe: &str, dll_path: &str) -> Result<(), String> {
+/// - `Ok(())`：worker 为 x86_64
+/// - `Err(String)`：架构不符合要求（错误信息已脱敏，仅含架构名）
+pub fn verify_binary_architecture(worker_exe: &str) -> Result<(), String> {
     let worker_arch = detect_pe_architecture(worker_exe)
         .map_err(|e| format!("worker exe 架构解析失败: {}", e))?;
-    let dll_arch =
-        detect_pe_architecture(dll_path).map_err(|e| format!("dll 架构解析失败: {}", e))?;
 
-    log::info!(
-        "[arch_check] worker={} dll={}",
-        worker_arch.as_str(),
-        dll_arch.as_str()
-    );
+    log::info!("[arch_check] worker={}", worker_arch.as_str());
 
-    if worker_arch != dll_arch {
-        return Err(format!(
-            "架构不匹配: worker={} dll={}",
-            worker_arch.as_str(),
-            dll_arch.as_str()
-        ));
-    }
-
-    // 强制要求 x86_64：主进程为 64-bit，worker 与 DLL 必须同架构
+    // 强制要求 x86_64：主进程为 64-bit，worker 必须同架构
     if worker_arch != PeArch::X64 {
         return Err(format!(
             "架构不符合要求（需 x86_64）: worker={}",
@@ -152,8 +136,8 @@ pub fn verify_binary_architecture(worker_exe: &str, dll_path: &str) -> Result<()
  * PE 导入表解析（依赖预检）                                     *
  *                                                                    *
  * 背景：                                                             *
- *   check_dll_dependencies 仅校验 VC++ 运行库是否存在于 System32，   *
- *   无法发现 worker exe / verthys.dll 的其它导入依赖缺失。          *
+ *   worker 依赖预检(Deps)仅校验 VC++ 运行库是否存在于 System32，     *
+ *   无法发现 worker exe 的其它导入依赖缺失。                          *
  *   加载器级失败（exit code 0 + 零 stderr）的根因往往是某个导入      *
  *   DLL 在搜索路径中不可达（如应用级 DLL 未随包发布、系统级 DLL     *
  *   在精简版 Windows 中缺失）。                                      *
@@ -161,7 +145,7 @@ pub fn verify_binary_architecture(worker_exe: &str, dll_path: &str) -> Result<()
  * 做法：                                                             *
  *   解析 PE Import Directory Table，提取所有被导入的 DLL 名称，      *
  *   按 Windows 加载器搜索顺序逐一确认可访问：                        *
- *     1. exe 同级目录（应用级 DLL，如 verthys.dll）                 *
+ *     1. exe 同级目录（应用随包依赖）                              *
  *     2. System32（64-bit 进程的系统 DLL 目录）                      *
  *     3. Windows 目录                                                *
  *     4. PATH 环境变量                                               *

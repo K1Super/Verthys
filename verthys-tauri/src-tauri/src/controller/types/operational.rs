@@ -34,9 +34,9 @@ pub struct PreflightResult {
     pub dir_created: bool,
 }
 
-// ===== DiagInfo（仅存在性/哈希标识，不含路径）=====
+// ===== DiagInfo（仅存在性/运行状态，不含路径）=====
 
-/// 诊断信息（仅存在性与哈希标识，不含 worker/dll 路径与工作目录）
+/// 诊断信息（仅存在性与运行状态，不含 worker 路径与工作目录）
 ///
 /// 不返回路径字段，避免通过诊断接口泄露本地目录结构。
 #[derive(serde::Serialize, TS)]
@@ -44,15 +44,8 @@ pub struct PreflightResult {
 pub struct DiagInfo {
     /// worker 可执行文件是否存在
     pub worker_exists: bool,
-    /// DLL 文件是否存在
-    pub dll_exists: bool,
     /// worker 是否运行中
     pub worker_running: bool,
-    /// DLL SHA-256 哈希前 16 字符（完整性诊断用）
-    ///
-    /// 从 build.rs 生成的 dll_hash.rs 读取，用于诊断 DLL 完整性。
-    /// 空字符串表示 DLL 未找到或哈希未生成（开发模式）。
-    pub dll_hash: String,
     /// worker 进程 PID（运行中时有值）
     pub worker_pid: Option<u32>,
 }

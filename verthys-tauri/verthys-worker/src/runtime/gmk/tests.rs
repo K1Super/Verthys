@@ -161,8 +161,10 @@ fn make_change_request(
 }
 
 /// 内存记录仓库：模拟 type 索引分页、读写与可控故障
+type FakeRecords = RefCell<BTreeMap<u64, (u32, String, Vec<u8>)>>;
+
 struct FakeIo {
-    records: RefCell<BTreeMap<u64, (u32, String, Vec<u8>)>>,
+    records: FakeRecords,
     next_id: RefCell<u64>,
     fail_add: bool,
     fail_delete: RefCell<HashSet<u64>>,

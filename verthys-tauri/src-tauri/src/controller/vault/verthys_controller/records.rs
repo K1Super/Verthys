@@ -474,7 +474,7 @@ fn owner_proof_missing(
 
 /// 规范化删除输入：拒绝台账占位值，去掉 0 并排序去重。
 fn sanitize_delete_input_ids(ids: Vec<u64>) -> Result<Vec<u64>, &'static str> {
-    if ids.iter().any(|id| *id == UNVERIFIABLE_OWNER) {
+    if ids.contains(&UNVERIFIABLE_OWNER) {
         return Err("记录 ID 非法");
     }
     let mut input_ids: Vec<u64> = ids.into_iter().filter(|id| *id != 0).collect();

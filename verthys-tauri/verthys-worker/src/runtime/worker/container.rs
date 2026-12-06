@@ -1,4 +1,3 @@
-use libloading::Symbol;
 use std::ffi::CStr;
 use std::io::Read;
 use std::os::raw::c_char;
@@ -41,12 +40,7 @@ impl Worker {
             return rc;
         }
         unsafe {
-            let lib = &self._lib;
-
-            let func: Symbol<VerthysV4UnlockFn> = match lib.get(b"Verthys_V4Unlock") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysV4UnlockFn = self.api.Verthys_V4Unlock;
             let path_c = match std::ffi::CString::new(path) {
                 Ok(c) => c,
                 Err(_) => return 0xFFFFFFFF,
@@ -66,11 +60,7 @@ impl Worker {
 
     pub(crate) fn call_lock(&self) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysLockFn> = match lib.get(b"Verthys_Lock") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysLockFn = self.api.Verthys_Lock;
             ffi_call(|| { func(self.handle) }).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -85,22 +75,14 @@ impl Worker {
     /// 安全性：不改变 worker 状态（始终保持 UNLOCKED），不清零密钥，不重新加载索引
     pub(crate) fn call_flush(&self) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysFlushFn> = match lib.get(b"Verthys_Flush") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysFlushFn = self.api.Verthys_Flush;
             ffi_call(|| { func(self.handle) }).unwrap_or(0xFFFFFFFF)
         }
     }
 
     pub(crate) fn call_deinit(&self) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysDeinitFn> = match lib.get(b"Verthys_Deinit") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysDeinitFn = self.api.Verthys_Deinit;
             ffi_call(|| { func(self.handle) }).unwrap_or(0xFFFFFFFF)
         }
     }
@@ -108,11 +90,7 @@ impl Worker {
 
     pub(crate) fn call_change_password(&self, old_pw: &str, new_pw: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysChangePasswordFn> = match lib.get(b"Verthys_ChangePassword") {
-                Ok(f) => f,
-                Err(_) => return 0xFFFFFFFF,
-            };
+            let func: VerthysChangePasswordFn = self.api.Verthys_ChangePassword;
             let old_bytes = old_pw.as_bytes();
             let new_bytes = new_pw.as_bytes();
             ffi_call(|| {
@@ -142,12 +120,7 @@ impl Worker {
     ) -> Result<String, u32> {
         let mut rec = [0u8; 80];
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4CreateFn> =
-                match lib.get(b"Verthys_V4Create") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4CreateFn = self.api.Verthys_V4Create;
             let path_c = match std::ffi::CString::new(path) {
                 Ok(c) => c,
                 Err(_) => {
@@ -181,12 +154,7 @@ impl Worker {
 
     pub(crate) fn call_unlock_recovery(&self, path: &str, recovery_code: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4UnlockRecoveryFn> =
-                match lib.get(b"Verthys_V4UnlockRecovery") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4UnlockRecoveryFn = self.api.Verthys_V4UnlockRecovery;
             let path_c = match std::ffi::CString::new(path) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -204,12 +172,7 @@ impl Worker {
         let mut enabled: u32 = 0;
         let mut select: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4PcrStatusFn> =
-                match lib.get(b"Verthys_V4PcrStatus") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4PcrStatusFn = self.api.Verthys_V4PcrStatus;
             let rc = ffi_call(|| func(self.handle, &mut enabled, &mut select))
                 .unwrap_or(0xFFFFFFFF);
             if rc == VERTHYS_OK { Ok((enabled, select)) } else { Err(rc) }
@@ -218,12 +181,7 @@ impl Worker {
 
     pub(crate) fn call_pcr_enable(&self, pcr_select: u32, recovery_code: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4PcrEnableFn> =
-                match lib.get(b"Verthys_V4PcrEnable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4PcrEnableFn = self.api.Verthys_V4PcrEnable;
             let rec = match std::ffi::CString::new(recovery_code) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -234,12 +192,7 @@ impl Worker {
 
     pub(crate) fn call_pcr_disable(&self, recovery_code: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4PcrDisableFn> =
-                match lib.get(b"Verthys_V4PcrDisable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4PcrDisableFn = self.api.Verthys_V4PcrDisable;
             let rec = match std::ffi::CString::new(recovery_code) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -250,12 +203,7 @@ impl Worker {
 
     pub(crate) fn call_pcr_reseal(&self, recovery_code: &str) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4PcrResealFn> =
-                match lib.get(b"Verthys_V4PcrReseal") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4PcrResealFn = self.api.Verthys_V4PcrReseal;
             let rec = match std::ffi::CString::new(recovery_code) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,

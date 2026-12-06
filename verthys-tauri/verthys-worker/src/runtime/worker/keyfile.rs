@@ -1,4 +1,3 @@
-use libloading::Symbol;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -24,12 +23,7 @@ impl Worker {
     ) -> Result<String, u32> {
         let mut rec = [0u8; 80];
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4CreateKeyfileFn> =
-                match lib.get(b"Verthys_V4CreateKeyfile") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4CreateKeyfileFn = self.api.Verthys_V4CreateKeyfile;
             let path_c = match std::ffi::CString::new(path) {
                 Ok(c) => c,
                 Err(_) => return Err(0x00000001u32),
@@ -70,12 +64,7 @@ impl Worker {
         keyfile_path: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4UnlockKeyfileFn> =
-                match lib.get(b"Verthys_V4UnlockKeyfile") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4UnlockKeyfileFn = self.api.Verthys_V4UnlockKeyfile;
             let path_c = match std::ffi::CString::new(path) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -104,12 +93,7 @@ impl Worker {
         new_keyfile_path: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4KeyfileEnableFn> =
-                match lib.get(b"Verthys_V4KeyfileEnable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4KeyfileEnableFn = self.api.Verthys_V4KeyfileEnable;
             let kf_c = match std::ffi::CString::new(new_keyfile_path) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -133,12 +117,7 @@ impl Worker {
         keyfile_path: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4KeyfileDisableFn> =
-                match lib.get(b"Verthys_V4KeyfileDisable") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4KeyfileDisableFn = self.api.Verthys_V4KeyfileDisable;
             let kf_c = match std::ffi::CString::new(keyfile_path) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -160,12 +139,7 @@ impl Worker {
         let mut enabled: u32 = 0;
         let mut recovery_mode: u32 = 0;
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4KeyfileStatusFn> =
-                match lib.get(b"Verthys_V4KeyfileStatus") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4KeyfileStatusFn = self.api.Verthys_V4KeyfileStatus;
             let rc = ffi_call(|| func(self.handle, &mut enabled, &mut recovery_mode))
                 .unwrap_or(0xFFFFFFFF);
             if rc == VERTHYS_OK {
@@ -184,12 +158,7 @@ impl Worker {
         keyfile_path: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ResealDeviceFn> =
-                match lib.get(b"Verthys_V4ResealDevice") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4ResealDeviceFn = self.api.Verthys_V4ResealDevice;
             let pw = zeroize::Zeroizing::new(password.as_bytes().to_vec());
             let kf_c = match std::ffi::CString::new(keyfile_path) {
                 Ok(c) => c,
@@ -226,12 +195,7 @@ impl Worker {
         let mut out = vec![0u8; cap];
         let mut out_len: usize = 0;
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ChunkSealFn> =
-                match lib.get(b"Verthys_V4ChunkSeal") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4ChunkSealFn = self.api.Verthys_V4ChunkSeal;
             ffi_call(|| {
                 func(
                     self.handle,
@@ -267,12 +231,7 @@ impl Worker {
         let mut out = vec![0u8; cipher.len()];
         let mut out_len: usize = 0;
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4ChunkOpenFn> =
-                match lib.get(b"Verthys_V4ChunkOpen") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4ChunkOpenFn = self.api.Verthys_V4ChunkOpen;
             ffi_call(|| {
                 func(
                     self.handle,

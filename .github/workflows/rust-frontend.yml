@@ -121,44 +121,36 @@ jobs:
           cmake --build build_ci
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 
-      - name: Stage packaging assets (verthys.dll + verthys-worker.exe)
+      - name: Stage packaging assets (verthys-worker.exe)
         shell: pwsh
         run: |
-          # 就位 tauri 编译期硬依赖：resources(verthys.dll) + externalBin(worker)
-          $dll = Get-ChildItem -Path build_ci -Recurse -Filter verthys.dll |
-                 Select-Object -First 1
-          if (-not $dll) { throw "verthys.dll not found under build_ci" }
-          Copy-Item $dll.FullName "verthys-tauri/src-tauri/verthys.dll" -Force
-          Write-Host "staged verthys.dll <- $($dll.FullName)"
-
-          # 生产通道契约固定在 build/core/verthys.artifacts.json（build.rs 的
-          # 通道校验只接受该规范路径）。按最终字节重生成契约，避免依赖 CMake
-          # POST_BUILD 的产物目录布局猜测。
-          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\artifacts.ps1")
-          New-Item -ItemType Directory -Force -Path "build/core" | Out-Null
-          $null = Write-VerthysArtifactContract `
-            -DllPath $dll.FullName `
-            -CmakeExe (Get-Command cmake.exe).Source `
-            -Generator "Ninja" `
-            -Config "Release" `
-            -SourceDir $env:GITHUB_WORKSPACE `
-            -OutPath (Join-Path $env:GITHUB_WORKSPACE "build/core/verthys.artifacts.json")
-
-          # worker 编译期固化 DLL 全文件摘要：必须以已就位的 DLL 为输入构建，
-          # 否则 worker 与 DLL 的配对不变量为假，打包素材清单会拒绝生成。
-          $env:VERTHYS_DLL_PATH = (Resolve-Path "verthys-tauri/src-tauri/verthys.dll").Path
-          cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
-
-          # 打包素材的唯一生产者：拷贝、哈希复核与清单写入都在脚本内完成。
-          # CI 后续的 cargo test / clippy 因此不再输出"清单缺失"警告。
-          $null = & (Join-Path $env:GITHUB_WORKSPACE "scripts\build\stage_bundle_assets.ps1") `
-            -Channel production `
-            -DllSource $dll.FullName `
-            -WorkerSource (Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe") `
-            -ContractPath (Join-Path $env:GITHUB_WORKSPACE "build\core\verthys.artifacts.json") `
-            -Producer "ci/rust-frontend.yml" `
-            -SyncTargets none
+          # P1-7：发布包不再交付 verthys.dll；worker 静态链接核心。
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\release_signing.ps1")
+          . (Join-Path $env:GITHUB_WORKSPACE "scripts\lib\ci_signing.ps1")
+          $ciSigning = $null
+          try {
+            $ciSigning = Initialize-VerthysCiSigning
+            Stage-VerthysCiWorkerLibs -SearchRoot "build_ci" | Out-Null
+            cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            $workerExe = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
+            Complete-VerthysCiWorker -WorkerPath $workerExe -SearchRoot "build_ci"
+            Invoke-VerthysAuthenticodeSign `
+              -Path $workerExe `
+              -Certificate $ciSigning.Signing.Certificate `
+              -TimestampServer $ciSigning.Signing.TimestampServer
+            Assert-VerthysAuthenticodeSignature `
+              -Path $workerExe `
+              -ExpectedSha256 $ciSigning.Signing.PublisherSha256 | Out-Null
+            Assert-VerthysCiWorkerVsec -WorkerPath $workerExe
+            $null = & (Join-Path $env:GITHUB_WORKSPACE "scripts\build\stage_bundle_assets.ps1") `
+              -Channel production `
+              -WorkerSource $workerExe `
+              -Producer "ci/rust-frontend.yml" `
+              -SyncTargets none
+          } finally {
+            Remove-VerthysCiSigning -CiSigning $ciSigning
+          }
 
           # tauri-build 还会校验 service-payload 资源；CI 只做编译/测试，
           # 服务不签名，根 CA 使用临时自签名证书满足资源校验。

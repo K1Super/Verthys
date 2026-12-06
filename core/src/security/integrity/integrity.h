@@ -19,6 +19,15 @@
 long integrity_verify_recompute_count(void);
 void integrity_verify_cache_reset(void);
 
+#ifdef VERTHYS_TEST_HOOKS
+/*
+ * 测试白盒：在同一 FILE* 上依次查找 .vsec/.text/.rdata/.rhat。
+ * 每次查找都必须从文件起点重新解析；文件位置残留会让后续节查找失败，
+ * 使 integrity_verify_startup 静默走“基础设施异常”跳过分支。
+ */
+int integrity_test_find_sections(const wchar_t *path);
+#endif
+
 /* ===================================================================== *
  * 构建期签名 + 一次性验签（.vsec 机制）
  * ===================================================================== */

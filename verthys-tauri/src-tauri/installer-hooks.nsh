@@ -45,6 +45,14 @@ Var VerthysFreshInstall
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; 新包不再交付 verthys.dll；覆盖升级不会删除旧版本残留，必须显式清理。
+  ; /REBOOTOK 处理被占用/只读文件；仍存在时仅记录警告，不阻断升级。
+  Delete /REBOOTOK "$INSTDIR\verthys.dll"
+  Delete /REBOOTOK "$INSTDIR\binaries\verthys.dll"
+  IfFileExists "$INSTDIR\verthys.dll" 0 verthys_legacy_dll_gone
+    DetailPrint "警告：旧版 verthys.dll 被占用，将在重启后删除"
+  verthys_legacy_dll_gone:
+
   nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSecuritySvc.exe" /install /quiet'
   Pop $0
   Pop $1

@@ -514,6 +514,8 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
          * 可能因 VM_READ 被剥离而失败；宿主进程也不加载 verthys.dll。
          * 这三个命令仍要求调用方通过映像发布者认证，并在服务侧校验
          * worker 身份或 ARM owner 身份。
+         * 其余命令在静态 worker 无 verthys.dll 时由 vty_auth_check_module
+         * 回退校验主镜像发布者签名，兼容旧动态客户端。
          */
         int module_auth_required =
             request.command != (uint16_t)VTY_SVC_CMD_KERNEL_ARM &&

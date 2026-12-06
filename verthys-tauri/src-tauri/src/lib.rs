@@ -79,11 +79,6 @@ mod resource_hashes {
     include!(concat!(env!("OUT_DIR"), "/resource_hashes.rs"));
 }
 
-// DLL 完整性校验：由 build.rs 生成 verthys.dll SHA-256 哈希
-mod dll_hash {
-    include!(concat!(env!("OUT_DIR"), "/dll_hash.rs"));
-}
-
 use state::AppState;
 use tauri::{Emitter, Manager};
 
@@ -543,7 +538,7 @@ fn run_main_ui(
                 }
 
                 /* 宿主层轮换集成用例：特性 + 环境变量双重门禁。
-                 * 用例直接调用控制器与服务层入口，走真实 AppState/worker/DLL，
+                 * 用例直接调用控制器与服务层入口，走真实 AppState/worker/静态核心，
                  * 结果写文件后退出进程；正式构建不含本分支。 */
                 #[cfg(feature = "e2e_rotate")]
                 if std::env::var("VERTHYS_E2E_ROTATE").as_deref() == Ok("1") {

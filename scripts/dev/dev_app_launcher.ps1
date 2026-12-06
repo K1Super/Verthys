@@ -30,11 +30,8 @@ if (-not (Test-Path -LiteralPath $builtHost -PathType Leaf)) {
 $targetDebug = Join-Path $repoRoot "verthys-tauri\src-tauri\target\debug"
 $stagedHost = Join-Path $targetDebug "Verthys.exe"
 $stagedWorker = Join-Path $targetDebug "verthys-worker.exe"
-$stagedDll = Join-Path $targetDebug "verthys.dll"
-foreach ($file in @($stagedWorker, $stagedDll)) {
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        throw ("Dev runtime staging is incomplete: {0}. Run build_dev.ps1 first." -f $file)
-    }
+if (-not (Test-Path -LiteralPath $stagedWorker -PathType Leaf)) {
+    throw ("Dev runtime staging is incomplete: {0}. Run build_dev.ps1 first." -f $stagedWorker)
 }
 
 $signing = Resolve-VerthysReleaseSigning -Required
@@ -42,7 +39,6 @@ if (-not $signing.Enabled) {
     throw "A code-signing certificate is required to start the dev host."
 }
 Assert-VerthysAuthenticodeSignature -Path $stagedWorker -ExpectedSha256 $signing.PublisherSha256 | Out-Null
-Assert-VerthysAuthenticodeSignature -Path $stagedDll -ExpectedSha256 $signing.PublisherSha256 | Out-Null
 
 # Stop only the dev instance that runs from the staged path; never touch the
 # installed production Verthys.exe.

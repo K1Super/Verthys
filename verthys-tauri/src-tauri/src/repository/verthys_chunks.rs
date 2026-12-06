@@ -237,8 +237,10 @@ fn parse_ledger_file(path: &Path) -> Result<(ChunkLedger, u32), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("块台账读取失败: {}", e))?;
     let file: ChunkLedgerFile =
         serde_json::from_str(&text).map_err(|e| format!("块台账解析失败: {}", e))?;
-    let mut ledger = ChunkLedger::default();
-    ledger.partial = file.partial;
+    let mut ledger = ChunkLedger {
+        partial: file.partial,
+        ..ChunkLedger::default()
+    };
     for (chunk_id, owner_id) in file.entries {
         ledger.entries.insert(chunk_id, owner_id);
     }
@@ -392,7 +394,7 @@ pub fn reconcile_chunk_ledger(
         .retain(|chunk_id, _| live.contains(chunk_id));
     let removed = before.saturating_sub(ledger.entries.len());
     let mut orphaned = 0usize;
-    for (_, owner) in ledger.entries.iter_mut() {
+    for owner in ledger.entries.values_mut() {
         if *owner != 0 && *owner != UNVERIFIABLE_OWNER && !live.contains(owner) {
             *owner = 0;
             orphaned += 1;

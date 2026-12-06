@@ -97,6 +97,7 @@ fn rollback_single(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn photo_export_start(
     app: tauri::AppHandle,

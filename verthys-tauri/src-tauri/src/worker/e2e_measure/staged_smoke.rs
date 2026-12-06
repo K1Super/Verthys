@@ -1,4 +1,4 @@
-//! 小样本暂存链路冒烟：真实 worker + DLL，验证「密文不出 worker、
+//! 小样本暂存链路冒烟：真实 worker（静态链接核心），验证「密文不出 worker、
 //! 引用提交、跨块分组」全链路。
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -18,10 +18,7 @@ fn worker_native_staged_smoke_e2e()
     let _state_guard = E2eStateGuard::new();
     let worker = std::env::var("VERTHYS_WORKER_E2E_WORKER")
         .expect("缺少 VERTHYS_WORKER_E2E_WORKER");
-    let dll = std::env::var("VERTHYS_WORKER_E2E_DLL")
-        .expect("缺少 VERTHYS_WORKER_E2E_DLL");
     assert!(std::path::Path::new(&worker).is_file(), "worker 不存在: {worker}");
-    assert!(std::path::Path::new(&dll).is_file(), "DLL 不存在: {dll}");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -48,7 +45,7 @@ fn worker_native_staged_smoke_e2e()
         .to_string_lossy()
         .to_string();
     let password = "staged-smoke-pass";
-    let session = WorkerSession::spawn(&worker, &dll).expect("启动 worker 失败");
+    let session = WorkerSession::spawn(&worker).expect("启动 worker 失败");
     session.wait_for_ready_signal().expect("worker 就绪失败");
     session
         .authorize_path("v4_create", "write", &vault)

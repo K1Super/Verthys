@@ -205,8 +205,9 @@ fn is_reserved_device_name(path: &str) -> bool {
     // 提取路径最后一段的文件名（两种分隔符都参与分割，兼容 `\\?\` 前缀路径）
     let normalized = normalize_path(path);
     let filename = normalized.rsplit(['/', '\\']).next().unwrap_or("");
-    // 去除扩展名
+    // 去除扩展名；Win32 会把尾随空格/点归一化掉，比对前必须先剥离
     let stem = filename.split('.').next().unwrap_or("");
+    let stem = stem.trim_end_matches([' ', '.']);
     let stem_upper = stem.to_uppercase();
 
     // 检查简单保留名
@@ -378,6 +379,14 @@ mod tests {
         );
         assert_eq!(
             validate_path_input("C:\\data\\PRN"),
+            Err(PathValidationError::ReservedDeviceName)
+        );
+        assert_eq!(
+            validate_path_input("C:\\data\\con .txt"),
+            Err(PathValidationError::ReservedDeviceName)
+        );
+        assert_eq!(
+            validate_path_input("C:\\data\\com1 .x"),
             Err(PathValidationError::ReservedDeviceName)
         );
     }

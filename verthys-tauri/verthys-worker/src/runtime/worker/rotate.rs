@@ -1,4 +1,3 @@
-use libloading::Symbol;
 use std::os::raw::c_char;
 
 #[cfg(windows)]
@@ -55,12 +54,7 @@ impl Worker {
     ) -> Result<VerthysRotateInfoC, u32> {
         let mut info: VerthysRotateInfoC = unsafe { std::mem::zeroed() };
         let rc = unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RotateBeginFn> =
-                match lib.get(b"Verthys_V4RotateBegin") {
-                    Ok(f) => f,
-                    Err(_) => return Err(0xFFFFFFFF),
-                };
+            let func: VerthysV4RotateBeginFn = self.api.Verthys_V4RotateBegin;
             let path_c = match std::ffi::CString::new(new_path) {
                 Ok(c) => c,
                 Err(_) => return Err(0x00000001u32),
@@ -87,12 +81,7 @@ impl Worker {
         password: &str,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RotateAttachKeyfileFn> =
-                match lib.get(b"Verthys_V4RotateAttachKeyfile") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4RotateAttachKeyfileFn = self.api.Verthys_V4RotateAttachKeyfile;
             let path_c = match std::ffi::CString::new(keyfile_path) {
                 Ok(c) => c,
                 Err(_) => return 0x00000001u32,
@@ -117,12 +106,7 @@ impl Worker {
         recovery_code: Option<&str>,
     ) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RotateUnlockModuleFn> =
-                match lib.get(b"Verthys_V4RotateUnlockModule") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4RotateUnlockModuleFn = self.api.Verthys_V4RotateUnlockModule;
             let pw = password.as_bytes();
             /* 恢复码可选：C 层按 NULL/空串跳过二次校验。 */
             let rec = match recovery_code {
@@ -174,20 +158,15 @@ impl Worker {
         let _ = cancel_event;
 
         let rc = unsafe {
-            let lib = &self._lib;
-            /* 符号查找失败也必须走统一清理出口：否则取消句柄泄漏到全局，
-             * 下一次无取消事件的 Run 可能读到残留的置位状态。 */
-            match lib.get::<VerthysV4RotateRunFn>(b"Verthys_V4RotateRun") {
-                Ok(func) => ffi_call(|| {
-                    func(
-                        self.handle,
-                        Some(vty_rotate_progress_cb),
-                        std::ptr::null_mut(),
-                    )
-                })
-                .unwrap_or(0xFFFFFFFF),
-                Err(_) => 0xFFFFFFFF,
-            }
+            let func: VerthysV4RotateRunFn = self.api.Verthys_V4RotateRun;
+            ffi_call(|| {
+                func(
+                    self.handle,
+                    Some(vty_rotate_progress_cb),
+                    std::ptr::null_mut(),
+                )
+            })
+            .unwrap_or(0xFFFFFFFF)
         };
 
         #[cfg(windows)]
@@ -202,24 +181,14 @@ impl Worker {
 
     pub(crate) fn call_rotate_commit(&self, keep_old: bool) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RotateCommitFn> =
-                match lib.get(b"Verthys_V4RotateCommit") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4RotateCommitFn = self.api.Verthys_V4RotateCommit;
             ffi_call(|| func(self.handle, u32::from(keep_old))).unwrap_or(0xFFFFFFFF)
         }
     }
 
     pub(crate) fn call_rotate_abort(&self) -> u32 {
         unsafe {
-            let lib = &self._lib;
-            let func: Symbol<VerthysV4RotateAbortFn> =
-                match lib.get(b"Verthys_V4RotateAbort") {
-                    Ok(f) => f,
-                    Err(_) => return 0xFFFFFFFF,
-                };
+            let func: VerthysV4RotateAbortFn = self.api.Verthys_V4RotateAbort;
             ffi_call(|| func(self.handle)).unwrap_or(0xFFFFFFFF)
         }
     }

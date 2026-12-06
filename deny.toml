@@ -15,8 +15,11 @@ yanked = "warn"
 ignore = [
     # AsyncFd 只在 tokio 的 unix 模块编译，本项目仅构建 Windows 目标。
     { id = "RUSTSEC-2026-0386", reason = "AsyncFd 仅存在于 tokio 的 unix 模块，本项目只构建 Windows 目标" },
-    # ts-rs 依赖 chrono 的 chrono-impl；无安全升级版本，替换需迁移时间类型。
-    { id = "RUSTSEC-2026-0543", reason = "ts-rs 依赖 chrono 的 chrono-impl；无安全升级版本，替换需迁移时间类型" },
+    # chrono 为直接依赖且已用于 updater/log/audit；advisory 为 unmaintained
+    # 且无 patched 版本，迁移 time/jiff 前保留。
+    { id = "RUSTSEC-2026-0543", reason = "chrono 为直接依赖且已用于 updater/log/audit；unmaintained 且无 patched 版本，迁移 time/jiff 前保留" },
+    # cookie 私有 nonce 复用只在 Unix fork 后成立；本项目仅构建 Windows 目标。
+    { id = "RUSTSEC-2026-0594", reason = "cookie 0.18.1 私有 cookie nonce 复用仅影响 Unix fork；本项目只构建 Windows 目标" },
 ]
 
 [licenses]

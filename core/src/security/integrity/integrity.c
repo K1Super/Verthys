@@ -67,6 +67,10 @@ static int vsec_find_section(FILE *f, const char *name,
                              long *out_raw_ptr, DWORD *out_raw_size)
 {
     uint8_t dos[64], nt[24], opt20[20];
+    /* 同一 FILE* 上会连续查找 .vsec/.text/.rdata/.rhat；每次查找必须
+     * 从文件起点重新解析，否则文件位置停留在上一次返回处，后续节
+     * 查找全部失败并让验签静默走“基础设施异常”跳过分支。 */
+    if (fseek(f, 0, SEEK_SET) != 0) return -1;
     if (fread(dos, 1, sizeof(dos), f) != sizeof(dos)) return -1;
     if (dos[0] != 'M' || dos[1] != 'Z') return -1;
 
@@ -293,6 +297,28 @@ static int iv_verify_file(HANDLE hfile)
     }
     return 0;
 }
+
+#ifdef VERTHYS_TEST_HOOKS
+int integrity_test_find_sections(const wchar_t *path)
+{
+    FILE *f = _wfopen(path, L"rb");
+    if (f == NULL) return -1;
+
+    static const char *const names[] = { ".vsec", ".text", ".rdata", ".rhat" };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        long raw_ptr = 0;
+        DWORD raw_size = 0;
+        if (vsec_find_section(f, names[i], &raw_ptr, &raw_size) != 0 ||
+            raw_ptr <= 0 || raw_size == 0) {
+            rc = -1;
+            break;
+        }
+    }
+    fclose(f);
+    return rc;
+}
+#endif
 
 int integrity_verify_startup(void)
 {

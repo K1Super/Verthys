@@ -75,6 +75,17 @@
 | [SECURITY_DESIGN.md](SECURITY_DESIGN.md) | 信任模型、密钥链路、威胁建模 | 现行 |
 | [ROLLBACK_ANCHOR_LIFECYCLE.md](ROLLBACK_ANCHOR_LIFECYCLE.md) | 回退锚点生命周期、淘汰策略、容量错误与运维规程 | 现行（已实施） |
 | [P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md) | P2 机器级安全服务设计与实施状态 | 现行（干净 VM E2E 待执行） |
+| [vault-boundary/README.md](vault-boundary/README.md) | 保险库边界收敛方案总览、R4 裁决与批次门禁 | 现行（Batch 1 实施中） |
+| [vault-boundary/00-decisions.md](vault-boundary/00-decisions.md) | ADR-01 至 ADR-19、批次裁决与接口冻结 | 现行 |
+| [vault-boundary/01-threat-model.md](vault-boundary/01-threat-model.md) | 资产、A1/A2 攻击者分级、信任边界与残余风险 | 现行 |
+| [vault-boundary/02-worker-identity-and-core.md](vault-boundary/02-worker-identity-and-core.md) | worker 父进程校验、静态核心与 `.vsec/.rhat` 连续性 | 现行 |
+| [vault-boundary/03-command-gateway.md](vault-boundary/03-command-gateway.md) | 命令网关、参数级 grant、策略表与配额语义 | 现行 |
+| [vault-boundary/04-process-hardening.md](vault-boundary/04-process-hardening.md) | 三进程 mitigation 分层与 host 受限模式 | 现行 |
+| [vault-boundary/05-service-boundary.md](vault-boundary/05-service-boundary.md) | 常驻服务能力收敛与 Setup 拆分 | Batch 2 条件实施 |
+| [vault-boundary/06-key-lifecycle-audit-quota.md](vault-boundary/06-key-lifecycle-audit-quota.md) | 密钥生命周期、服务请求日志与配额范围 | Batch 2 条件实施 |
+| [vault-boundary/07-build-gates.md](vault-boundary/07-build-gates.md) | GATE-01 至 GATE-12 门禁规则与实现 | 现行 |
+| [vault-boundary/08-implementation-acceptance.md](vault-boundary/08-implementation-acceptance.md) | 批次任务、阶段门禁、验收矩阵与完成定义 | 现行 |
+| [vault-boundary/09-review-record.md](vault-boundary/09-review-record.md) | R1–R5 与 P0 实施复审记录 | 现行 |
 | [kernel-guard/README.md](kernel-guard/README.md) | 内核加固总览、范围、冻结决策与审核门禁 | 评审中 |
 | [kernel-guard/01-threat-model.md](kernel-guard/01-threat-model.md) | 内核加固威胁模型、攻击路径与残余风险 | 评审中 |
 | [kernel-guard/02-architecture.md](kernel-guard/02-architecture.md) | 内核加固组件、信任边界、生命周期与失败语义 | 评审中 |

@@ -49,7 +49,6 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "verthys.dll",
       "service-payload/VerthysSecuritySvc.exe",
       "service-payload/VerthysRootCA.cer",
       "service-payload/driver/*"
