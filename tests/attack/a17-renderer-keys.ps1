@@ -35,8 +35,10 @@ if (-not $DistDir) {
     $DistDir = Join-Path $RepoRoot 'verthys-tauri/dist'
 }
 
-# 导出容器实现：用户令牌 + PBKDF2 + XChaCha20 的独立信封，不是库内容密钥
+# 导出容器实现：用户令牌 + PBKDF2 + XChaCha20 的独立信封，不是库内容密钥。
+# 实现拆分为 crypto.ts 与 crypto/ 目录，二者同属该信封边界。
 $cryptoAllowlist = @('verthys-tauri/src/lib/crypto.ts')
+$cryptoAllowlistPrefix = 'verthys-tauri/src/lib/crypto/'
 
 $sourceForbidden = @(
     @{ Id = 'MDEK'; Pattern = '\bMDEK\b' },
@@ -92,7 +94,8 @@ foreach ($file in $sourceFiles) {
         }
     }
 
-    $isCryptoAllowlisted = $cryptoAllowlist -contains $normalized
+    $isCryptoAllowlisted = ($cryptoAllowlist -contains $normalized) -or
+        $normalized.StartsWith($cryptoAllowlistPrefix, [System.StringComparison]::Ordinal)
     if (-not $isCryptoAllowlisted) {
         if ($text -match '\bderiveBits\b|\bderiveKey\b') {
             $findings.Add("webcrypto-kdf@src/$relative")

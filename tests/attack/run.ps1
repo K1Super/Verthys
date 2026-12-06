@@ -539,8 +539,8 @@ try {
     # 导入身份键去内容化：生产代码无内容哈希身份键，
     # 且同内容不同路径/同条目键重试的回归用例在场（行为由 vitest/宿主单测执行）。
     $typeFile = Join-Path $repoRoot 'verthys-tauri/src/types/verthys.ts'
-    $fvSpec = Join-Path $repoRoot 'verthys-tauri/verthys-worker/src/runtime/file_import.rs'
-    $hostWriter = Join-Path $repoRoot 'verthys-tauri/src-tauri/src/state/import_writer.rs'
+    $fvSpec = Join-Path $repoRoot 'verthys-tauri/verthys-worker/src/runtime/file_import/tests.rs'
+    $hostWriter = Join-Path $repoRoot 'verthys-tauri/src-tauri/src/state/import_writer/tests.rs'
     $idKeyForbidden = @()
     foreach ($rel in @(
             'verthys-tauri/src-tauri/src/controller/types.rs',
