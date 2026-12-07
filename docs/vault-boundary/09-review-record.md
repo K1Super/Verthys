@@ -2046,4 +2046,80 @@ request.log scope（已在上文定义为 host 侧关联，若需服务侧关联
 待决：无（QUOTA_TAKE 记录语义已定义）；在安装协议 v2 服务的环境补跑
 真实 E2E 归 P5-6/P6。
 
+### 12.35 P5-6 声明校验与 P5 阶段门禁（2026-12-07）
+
+范围：K-17 声明校验、08 §7.1 验收声明、P5 阶段门禁全量回归与独立
+复审；不改变 P5-1 至 P5-5 的实现与协议。
+
+声明校验：
+
+- 全仓检索 `零口令`：21 处命中全部位于 00/01/06/08/09，均为 Batch 3
+  延期、边界声明或“不得宣称”约束，无“已实现 host 零口令”表述；
+  00 ADR-07 的“host 内存不出现口令字符串”是 Batch 3 目标，其前置
+  条件明确“若 host 仍有代码路径读取或持有容器口令，本决策不成立”。
+- 08 新增 §7.1 P5 验收声明：K-01/K-02/K-03/K-04 标注未通过/不适用；
+  K-06/K-07/K-15 通过；K-08/K-09/K-16 组合通过；K-10 组合通过；
+  K-11 沿用 P2b-7；K-12 组合通过；K-13 代码审查通过；K-14 未验证、
+  不宣称；K-17 通过。声明同时明确服务请求日志只证明请求/响应，不是
+  权威动作日志；真实 unlock/export E2E 未执行。
+- 08 P5-6 行与阶段门禁行同步写明未执行项与“有条件通过”，不再出现
+  “全部通过”覆盖未执行 E2E 的表述。
+
+P5 阶段门禁全量回归（均实际执行）：
+
+- host：`cargo test --lib` 775 passed / 0 failed / 2 ignored；
+  `cargo test --all-targets` 通过；`cargo clippy --all-targets
+  -- -D warnings` 通过（含 `e2e_gateway` 特性）；`cargo build
+  --release` 通过。
+- worker：`cargo test` 223 passed / 0 failed / 1 ignored；`cargo
+  clippy --all-targets -- -D warnings` 通过。
+- 前端：`pnpm test` 106 文件 / 1075 tests passed；`pnpm build` 通过，
+  devtools-exclusion PASS。
+- 服务：Debug/Release 构建通过；ctest 两配置各 1/1 通过；
+  `tests/service/integration.ps1` 140 passed / 0 failed。
+- 门禁：`ci/gates/run_gates.ps1 -Enforce`，GATE-01–13 全 PASS
+  （GATE-06 使用本机发布证书 SHA-256 `cbb8aac9…849`，与
+  `build/security-service/security-service.artifacts.json` 记录一致）。
+- 桌面 E2E：`compat-host.ps1` PASS（WebView2 首次/重启缓存、IME、
+  Restricted 提示与 `E_GATEWAY_RESTRICTED`、`HardeningDegraded`、
+  恢复 Full）。`gateway-host.ps1` 失败：驱动返回“安全服务不可用，
+  操作已拒绝”（`security/quota.rs` 的 `QuotaDenied::Unavailable`）。
+  原因为本机安装服务为协议 v1、host 为协议 v2，`QUOTA_TAKE` 被服务
+  拒绝，属于设计上的失败关闭与 host/service 同版本发布约束，不是本
+  阶段代码缺陷；该失败同时验证了 v1 服务下敏感操作拒绝路径。
+
+K 项终态（P5 范围 K-06 至 K-17）：
+
+- K-06、K-07、K-08、K-09、K-11、K-12、K-15、K-16、K-17：通过（含
+  组合验证）。
+- K-10：组合验证通过（网关单测 + 失败路径审查）；真实磁盘故障注入
+  未执行。
+- K-13：代码审查通过（复用 `E_GATEWAY_QUOTA` 既有错误提示，无新增
+  弹窗组件）。
+- K-14：未验证、不宣称；ACL 用例在本机非管理员令牌下 skipped，需在
+  管理员安装环境补跑。
+
+独立复审（2026-12-07，只读，审查者未参与 P5 实现）：
+
+- 裁决：有条件通过。未发现可复现的代码缺陷或虚假“通过”声明；确认
+  K-14 与协议 v2 真实 E2E 必须作为残余项转 P6，不能视为全量完成。
+- 严重发现 2 条均指向“P5 阶段门禁全部通过”与未执行 E2E 的表述冲突；
+  已把 08 阶段门禁行改为“有条件通过”并列出未执行项，发现处置完毕。
+- 其余为核验描述（Batch 3 边界、K-17 依据、GATE 记录），无需改动。
+- 复审未复跑构建/测试/E2E，执行记录以本节为准。
+
+残余验证项（转 P6，发布前必须闭合）：
+
+1. 在提权环境安装协议 v2 服务后，运行真实 unlock/export 端到端，
+   覆盖 K-12/K-16 与 gateway 桌面 E2E。
+2. 在管理员/服务以 SYSTEM 运行的环境补跑 K-14 ACL 实测（密钥文件仅
+   `SYSTEM:F`，同用户不可读）。
+3. 以真实磁盘/权限故障注入验证 K-10 的桌面行为（当前为单测 + 路径
+   审查）。
+
+未覆盖：协议 v2 服务的真实安装与 E2E（本机服务 v1、当前令牌非管理
+员）；K-14 管理员 ACL；远端 CI 未触发（未推送）。
+
+待决：无新增；上述残余项归 P6 收口与发布前复核。
+
 

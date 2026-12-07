@@ -191,13 +191,36 @@ P4 阶段门禁：S-01 至 S-12、B-03、独立复审与当前环境可执行的
 | P5-3 unlock/export 会签 | host 网关 + 服务协议 | K-12 组合验证通过。已完成：`security_service_client.rs` 新增 `audit_append`（96B 请求 / 192B 响应，ECDSA P-256 验签覆盖前 128B，非 OK 状态在验签后拒绝）；`security/audit_sign.rs` 生成 request_id、`SHA-256(session_id)` 前 16B 会话标识与资源 SHA-256；口令与恢复码解锁在 worker 成功后、USB 绑定与 key_lifecycle 副作用前会签，失败则清理会话并销毁 worker；`verthys_export` 与 `photo_export_start` 在动作结束后会签，成功结果在会签失败时降级为失败；本地链以同一 session_id/request_id 记录。host 769 tests / 0 failed / 2 ignored + clippy `-D warnings`、Release 构建、服务 ctest 1/1、集成 102/102（I16 断言 request.log 含 request_id、session_id、object_hash 与 seq）。真实 unlock/export 端到端未执行：本机安装服务为协议 v1 且当前令牌非管理员；组合证据与限制见 §12.32 |
 | P5-4 export/unlock 持久配额 | `QUOTA_TAKE`、服务持久配额状态 | K-08、K-09、K-16 组合验证通过。已完成：协议 `QUOTA_TAKE=10`（64B 请求 / 标准 128B 签名响应，请求含 request_id 前缀与完整标识、kind、amount、timestamp）；独立 `quota_state.bin`（HMAC-SHA256，16 槽 × (kind, SID) × 256 时间戳，export 3/小时、unlock 5/分钟，amount=0 只读查询，损坏与槽位耗尽失败关闭，重启保留，时钟回拨不恢复额度）；服务首启初始化缺口修复；host `quota_take` + `security/quota.rs`，`AuditTicket` 统一 request_id 并在 unlock/export 会签复用；解锁（口令与恢复码）预检与口令失败计数、整库导出与照片导出动作前扣减，配额拒绝写本地链。服务 ctest 1/1（879 checks / 0 failed）、集成 140/140（I19）、host 773 tests / 0 failed / 2 ignored + clippy `-D warnings` + Release 通过。真实应用 E2E 未执行（本机安装服务协议 v1 且非管理员）。证据、复审与未覆盖见 §12.33 |
 | P5-5 审计失败姿态 | 网关 + worker/service | K-10 组合验证通过。已完成：网关放行审计统一经 `enforce_allowed_audit`，写入失败映射 `E_GATEWAY_DENIED`（新增 2 个单测：失败拒绝映射、不可写目标错误上抛）；unlock/恢复码解锁/整库导出/照片导出的成功本地链记录改用 `try_write_verthys_audit_signed`，失败按敏感操作失败处理（解锁销毁 worker 会话、`key_lifecycle` 复位并 `on_lock`；导出结果降级为“未确认”）；worker 通信/响应解析失败路径补服务失败会签与本地链失败记录，并销毁未知状态的 worker（同一 request_id，会签失败不改变原失败结果）；服务 `AUDIT_APPEND`/`QUOTA_TAKE` 失败关闭沿用 P5-3/P5-4 实测（I16–I19）。host 775 tests / 0 failed / 2 ignored、clippy `-D warnings`（含 `e2e_gateway` 特性）、Release 通过；服务侧无代码变更，ctest 1/1 与集成 140/140 复跑通过。`QUOTA_TAKE` 的记录语义已在 06 §2.3 明确。真实应用 E2E 未执行（本机安装服务为协议 v1 且当前令牌非管理员）。证据、复审与未覆盖见 §12.34 |
-| P5-6 声明校验 | 验收报告 | K-17 通过；不得出现“host 零口令” |
+| P5-6 声明校验 | 验收报告 | K-17 通过。已完成：新增 §7.1 P5 验收声明；全仓 `零口令` 命中 21 处，均为 Batch 3 延期、边界声明或“不得宣称”约束，无实现完成表述；K-01/K-02/K-03/K-04 标注不通过/不适用，K-14 标注未验证。P5 阶段门禁回归：host 775 tests、worker 223、前端 1075、服务 Debug/Release ctest 1/1、集成 140/140、GATE-01–13 全 PASS、compat 桌面 E2E PASS；gateway 桌面 E2E 因本机安装服务协议 v1（host v2）按失败关闭拒绝，未通过；协议 v2 真实 unlock/export E2E 与 K-14 ACL 未执行，转 P6 复核。证据见 §12.35 |
 
 明确不做：宿主零口令（P5-4 原任务）、全量服务持久配额、全量事件服务会签。
 
 回滚：服务请求日志与服务配额可独立关闭；关闭时 unlock/export 必须失败，不允许“无审计继续”
 
-P5 阶段门禁：K-06 至 K-17、全量回归、独立复审全部通过。
+P5 阶段门禁：K-06 至 K-17、全量回归、独立复审。当前环境可执行的全量回归与 GATE-01–13 全部通过；K-14 管理员 ACL 用例与协议 v2 真实 unlock/export E2E 未执行，不以通过记录，转 P6 复核并在发布前闭合。阶段裁决为“有条件通过”，证据与残余项见 `09-review-record.md` §12.35。
+
+### 7.1 P5 验收声明（Batch 2 缩减）
+
+本声明只覆盖 06 §5 的 K-06 至 K-17 与本节任务；Batch 3 项不在本阶段验收范围。
+
+| 项 | 状态 | 依据 |
+| --- | --- | --- |
+| K-01 宿主零口令 | 未通过、不宣称 | Batch 3 延期；host 在 create/unlock 路径仍短暂持有容器口令（06 §1） |
+| K-02/K-03/K-04 | 不适用 | Batch 3 |
+| K-06/K-07/K-15 | 通过 | 服务单测 + 集成 I16/I17（§12.31） |
+| K-08/K-09/K-16 | 通过（组合） | 服务 Q1–Q9 + 集成 I19（§12.33） |
+| K-10 | 通过（组合） | 网关单测 + 失败路径审查（§12.34）；真实磁盘故障注入未执行 |
+| K-11 | 通过（沿用 P2b-7） | §12.30 |
+| K-12 | 通过（组合） | 集成 I16 + host 会签接线（§12.32） |
+| K-13 | 通过（代码审查） | `E_GATEWAY_QUOTA` 复用既有错误提示，无新增弹窗组件 |
+| K-14 | 未验证、不宣称 | 非提权环境 ACL 用例 skipped；需管理员环境补跑 |
+| K-17 | 通过 | 本声明与 00/01/06/08/09 均把宿主零口令标注为 Batch 3 |
+
+声明边界：
+
+- 服务请求日志只证明 host 提交过请求并收到响应，不证明动作真实发生；不得写成“权威动作日志”。
+- 真实 unlock/export 端到端未执行：本机安装服务为协议 v1，host 为协议 v2，应用按失败关闭拒绝敏感操作；需在安装协议 v2 服务的环境补跑。
+- P5 阶段门禁：当前环境可执行的全量回归通过；K-14 与协议 v2 桌面 E2E 转 P6 复核，发布前必须闭合。
 
 ## 8. P6 收口
 
