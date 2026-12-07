@@ -49,8 +49,11 @@ compile_commands.json
 *.idx_cache
 *.verthys.d/
 
-# 安装器资源由生产构建脚本生成
-verthys-tauri/src-tauri/service-payload/
+# 安装器资源由生产构建脚本生成；driver 目录仅保留资源 glob 占位
+verthys-tauri/src-tauri/service-payload/*
+!verthys-tauri/src-tauri/service-payload/driver/
+verthys-tauri/src-tauri/service-payload/driver/*
+!verthys-tauri/src-tauri/service-payload/driver/.keep
 
 # 打包素材清单由 build_dev.ps1 / build_production.ps1 生成
 /verthys-tauri/src-tauri/bundle-assets.json
