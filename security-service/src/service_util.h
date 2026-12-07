@@ -28,13 +28,17 @@ extern "C" {
  *   INSTALL_DIR    %ProgramFiles%\Verthys\SecurityService：SYSTEM/Administrators 完全控制，Users 读+执行
  *   STATE_FILE     状态/密钥文件：SYSTEM 完全控制，Administrators 只读
  *   REGISTRY       HKLM 服务键：SYSTEM/Administrators 完全控制，Users 只读
+ *   AUDIT_DIR      服务请求日志目录：SYSTEM/Administrators 完全控制，Users 只读
+ *   AUDIT_KEY      服务请求日志 HMAC 密钥：仅 SYSTEM 完全控制
  */
 typedef enum VtyAclProfile {
     VTY_ACL_PROFILE_PARENT = 0,
     VTY_ACL_PROFILE_SECURITY_DIR = 1,
     VTY_ACL_PROFILE_INSTALL_DIR = 2,
     VTY_ACL_PROFILE_STATE_FILE = 3,
-    VTY_ACL_PROFILE_REGISTRY = 4
+    VTY_ACL_PROFILE_REGISTRY = 4,
+    VTY_ACL_PROFILE_AUDIT_DIR = 5,
+    VTY_ACL_PROFILE_AUDIT_KEY = 6
 } VtyAclProfile;
 
 int vty_wide_copy(wchar_t *dst, size_t cap, const wchar_t *src);
@@ -60,6 +64,17 @@ int vty_write_file_atomic(const wchar_t *dir, const wchar_t *name,
 int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
                                 const wchar_t *temp_name,
                                 const uint8_t *data, DWORD len);
+
+/*
+ * 创建临时文件时即应用指定 ACL 轮廓，避免敏感内容在重命名前的窗口
+ * 继承目录 ACL 而被管理员读取。临时文件仍需由调用方指定固定名称。
+ */
+int vty_write_file_atomic_acl(const wchar_t *dir, const wchar_t *final_name,
+                              const wchar_t *temp_name, const uint8_t *data,
+                              DWORD len, VtyAclProfile profile);
+
+/* 句柄级重命名/替换；服务导入表不得引入 MoveFileExW。 */
+int vty_path_rename_replace(const wchar_t *source, const wchar_t *target);
 
 uint64_t vty_utc_now_100ns(void);
 uint64_t vty_unix_seconds_now(void);

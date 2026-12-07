@@ -11,6 +11,7 @@ int test_protocol_run(void);
 int test_kernel_guard_run(void);
 int test_signing_run(void);
 int test_machine_state_run(void);
+int test_audit_chain_run(void);
 int test_state_store_run(void);
 int test_service_state_run(void);
 int test_client_auth_run(void);
@@ -24,6 +25,7 @@ int main(void)
     test_kernel_guard_run();
     test_signing_run();
     test_machine_state_run();
+    test_audit_chain_run();
     test_state_store_run();
     test_service_state_run();
     test_client_auth_run();

@@ -25,7 +25,17 @@ extern "C" {
 /* 响应魔法：字节序列 'V','T','S','R'。 */
 #define VTY_SVC_RESPONSE_MAGIC 0x52535456u
 
-#define VTY_SVC_PROTOCOL_VERSION 1u
+/*
+ * 协议 v2 新增 AUDIT_APPEND：独立长度前缀消息，不复用 64B 固定请求。
+ * 请求魔法 'V','T','S','A'，响应魔法 'V','T','S','r'。
+ */
+#define VTY_SVC_AUDIT_REQUEST_MAGIC 0x41535456u
+#define VTY_SVC_AUDIT_RESPONSE_MAGIC 0x72535456u
+#define VTY_SVC_AUDIT_REQUEST_BYTES 96u
+#define VTY_SVC_AUDIT_RESPONSE_BYTES 192u
+#define VTY_SVC_AUDIT_RESPONSE_SIGNED_BYTES 128u
+
+#define VTY_SVC_PROTOCOL_VERSION 2u
 #define VTY_SVC_REQUEST_BYTES 64u
 #define VTY_SVC_RESPONSE_BYTES 128u
 #define VTY_SVC_RESPONSE_HEADER_BYTES 64u
@@ -45,6 +55,8 @@ extern "C" {
 #define VTY_SVC_REG_STATE_CREATED L"StateCreatedUtc"
 #define VTY_SVC_REG_SERVER_PUBKEY L"ServerPubKey"
 #define VTY_SVC_REG_PROTOCOL_VERSION L"ProtocolVersion"
+/* 服务请求日志启动校验异常：0/1，供安全面板读取。 */
+#define VTY_SVC_REG_AUDIT_ANOMALY L"AuditAnomaly"
 
 #define VTY_SVC_CLIENT_CONNECT_TIMEOUT_MS 250u
 #define VTY_SVC_CLIENT_REPLY_TIMEOUT_MS 1000u
@@ -67,8 +79,17 @@ typedef enum VtySvcCommand {
      */
     VTY_SVC_CMD_KERNEL_ARM = 6,
     VTY_SVC_CMD_KERNEL_REGISTER = 7,
-    VTY_SVC_CMD_KERNEL_DISARM = 8
+    VTY_SVC_CMD_KERNEL_DISARM = 8,
+    /*
+     * 服务请求日志追加。仅接受 96B 长度前缀消息，不进入 64B 解码路径；
+     * 该命令只记录 host 提交过请求与收到响应，不证明动作已发生。
+     */
+    VTY_SVC_CMD_AUDIT_APPEND = 9
 } VtySvcCommand;
+
+/* AUDIT_APPEND 事件类型；数值是协议契约。 */
+#define VTY_SVC_AUDIT_KIND_UNLOCK 1u
+#define VTY_SVC_AUDIT_KIND_EXPORT 2u
 
 /* 响应状态。客户端只对 OK 放行，其余一律 fail-closed。 */
 typedef enum VtySvcStatus {
@@ -198,6 +219,253 @@ typedef struct VtySvcKernelPayload {
     uint32_t target_pid;
     uint64_t target_creation;
 } VtySvcKernelPayload;
+
+/* AUDIT_APPEND 请求字段（主机序）。 */
+typedef struct VtySvcAuditAppend {
+    uint8_t request_id[16];
+    uint16_t kind;
+    uint16_t result;
+    uint8_t object_hash[32];
+    uint32_t object_count;
+    uint8_t session_id[16];
+    uint64_t timestamp;
+} VtySvcAuditAppend;
+
+/* AUDIT_APPEND 响应字段（主机序，不含签名）。 */
+typedef struct VtySvcAuditResponseFields {
+    uint16_t status;
+    uint8_t request_id[16];
+    uint64_t sequence;
+    uint64_t server_time_sec;
+    uint8_t prev_hash[32];
+    uint8_t hmac[32];
+} VtySvcAuditResponseFields;
+
+/*
+ * AUDIT_APPEND 请求布局：
+ *   0..3   length=96
+ *   4..7   magic 'VTSA'
+ *   8..9   version
+ *   10..11 command
+ *   12..27 request_id
+ *   28..29 kind
+ *   30..31 result
+ *   32..63 object_hash
+ *   64..67 object_count
+ *   68..83 session_id
+ *   84..91 timestamp
+ *   92..95 reserved 全 0
+ */
+#define VTY_SVC_AUDIT_REQ_LENGTH_OFF 0u
+#define VTY_SVC_AUDIT_REQ_MAGIC_OFF 4u
+#define VTY_SVC_AUDIT_REQ_VERSION_OFF 8u
+#define VTY_SVC_AUDIT_REQ_COMMAND_OFF 10u
+#define VTY_SVC_AUDIT_REQ_REQUEST_ID_OFF 12u
+#define VTY_SVC_AUDIT_REQ_KIND_OFF 28u
+#define VTY_SVC_AUDIT_REQ_RESULT_OFF 30u
+#define VTY_SVC_AUDIT_REQ_OBJECT_HASH_OFF 32u
+#define VTY_SVC_AUDIT_REQ_OBJECT_COUNT_OFF 64u
+#define VTY_SVC_AUDIT_REQ_SESSION_ID_OFF 68u
+#define VTY_SVC_AUDIT_REQ_TIMESTAMP_OFF 84u
+#define VTY_SVC_AUDIT_REQ_RESERVED_OFF 92u
+
+/*
+ * AUDIT_APPEND 响应布局（192B）：
+ *   0..3   length=192
+ *   4..7   magic 'VTSr'
+ *   8..9   version
+ *   10..11 status
+ *   12..27 request_id
+ *   28..35 sequence
+ *   36..43 server_time
+ *   44..63 reserved 全 0
+ *   64..95 prev_hash
+ *   96..127 hmac
+ *   128..191 ECDSA over SHA-256(0..127)
+ */
+#define VTY_SVC_AUDIT_RESP_LENGTH_OFF 0u
+#define VTY_SVC_AUDIT_RESP_MAGIC_OFF 4u
+#define VTY_SVC_AUDIT_RESP_VERSION_OFF 8u
+#define VTY_SVC_AUDIT_RESP_STATUS_OFF 10u
+#define VTY_SVC_AUDIT_RESP_REQUEST_ID_OFF 12u
+#define VTY_SVC_AUDIT_RESP_SEQUENCE_OFF 28u
+#define VTY_SVC_AUDIT_RESP_SERVER_TIME_OFF 36u
+#define VTY_SVC_AUDIT_RESP_RESERVED_OFF 44u
+#define VTY_SVC_AUDIT_RESP_PREV_HASH_OFF 64u
+#define VTY_SVC_AUDIT_RESP_HMAC_OFF 96u
+#define VTY_SVC_AUDIT_RESP_SIGNATURE_OFF 128u
+
+/* 下方审计编解码复用通用校验器；定义位于本文件后部。 */
+static inline int vty_svc_status_valid(uint16_t status);
+static inline int vty_svc_reserved_zero(const uint8_t *p, size_t len);
+
+/* 判断长度前缀是否符合 AUDIT_APPEND；调用方需先保证 len >= 8。 */
+static inline int vty_svc_audit_message_candidate(const uint8_t *raw,
+                                                  size_t len)
+{
+    if (raw == NULL || len < 8u) return 0;
+    if (vty_svc_get_u32le(raw + VTY_SVC_AUDIT_REQ_LENGTH_OFF) !=
+        (uint32_t)len) {
+        return 0;
+    }
+    return vty_svc_get_u32le(raw + VTY_SVC_AUDIT_REQ_MAGIC_OFF) ==
+           VTY_SVC_AUDIT_REQUEST_MAGIC;
+}
+
+/* 构造 96 字节 AUDIT_APPEND 请求。 */
+static inline void vty_svc_audit_request_encode(
+    uint8_t raw[VTY_SVC_AUDIT_REQUEST_BYTES],
+    const VtySvcAuditAppend *request)
+{
+    memset(raw, 0, VTY_SVC_AUDIT_REQUEST_BYTES);
+    vty_svc_put_u32le(raw + VTY_SVC_AUDIT_REQ_LENGTH_OFF,
+                      VTY_SVC_AUDIT_REQUEST_BYTES);
+    vty_svc_put_u32le(raw + VTY_SVC_AUDIT_REQ_MAGIC_OFF,
+                      VTY_SVC_AUDIT_REQUEST_MAGIC);
+    vty_svc_put_u16le(raw + VTY_SVC_AUDIT_REQ_VERSION_OFF,
+                      (uint16_t)VTY_SVC_PROTOCOL_VERSION);
+    vty_svc_put_u16le(raw + VTY_SVC_AUDIT_REQ_COMMAND_OFF,
+                      (uint16_t)VTY_SVC_CMD_AUDIT_APPEND);
+    if (request != NULL) {
+        memcpy(raw + VTY_SVC_AUDIT_REQ_REQUEST_ID_OFF, request->request_id,
+               16u);
+        vty_svc_put_u16le(raw + VTY_SVC_AUDIT_REQ_KIND_OFF, request->kind);
+        vty_svc_put_u16le(raw + VTY_SVC_AUDIT_REQ_RESULT_OFF, request->result);
+        memcpy(raw + VTY_SVC_AUDIT_REQ_OBJECT_HASH_OFF, request->object_hash,
+               32u);
+        vty_svc_put_u32le(raw + VTY_SVC_AUDIT_REQ_OBJECT_COUNT_OFF,
+                          request->object_count);
+        memcpy(raw + VTY_SVC_AUDIT_REQ_SESSION_ID_OFF, request->session_id,
+               16u);
+        vty_svc_put_u64le(raw + VTY_SVC_AUDIT_REQ_TIMESTAMP_OFF,
+                          request->timestamp);
+    }
+}
+
+/*
+ * 解析并校验 96 字节 AUDIT_APPEND 请求。
+ * 返回 OK 表示合法；否则 BAD_REQUEST。
+ */
+static inline uint16_t vty_svc_audit_request_decode(
+    const uint8_t *raw, size_t len, VtySvcAuditAppend *out)
+{
+    uint16_t kind;
+
+    if (raw == NULL || out == NULL || len != VTY_SVC_AUDIT_REQUEST_BYTES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw + VTY_SVC_AUDIT_REQ_LENGTH_OFF) !=
+        (uint32_t)VTY_SVC_AUDIT_REQUEST_BYTES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw + VTY_SVC_AUDIT_REQ_MAGIC_OFF) !=
+        VTY_SVC_AUDIT_REQUEST_MAGIC) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u16le(raw + VTY_SVC_AUDIT_REQ_VERSION_OFF) !=
+        (uint16_t)VTY_SVC_PROTOCOL_VERSION) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u16le(raw + VTY_SVC_AUDIT_REQ_COMMAND_OFF) !=
+        (uint16_t)VTY_SVC_CMD_AUDIT_APPEND) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (!vty_svc_reserved_zero(raw + VTY_SVC_AUDIT_REQ_RESERVED_OFF, 4u)) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    kind = vty_svc_get_u16le(raw + VTY_SVC_AUDIT_REQ_KIND_OFF);
+    if (kind != VTY_SVC_AUDIT_KIND_UNLOCK &&
+        kind != VTY_SVC_AUDIT_KIND_EXPORT) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+
+    memset(out, 0, sizeof(*out));
+    memcpy(out->request_id, raw + VTY_SVC_AUDIT_REQ_REQUEST_ID_OFF, 16u);
+    out->kind = kind;
+    out->result = vty_svc_get_u16le(raw + VTY_SVC_AUDIT_REQ_RESULT_OFF);
+    memcpy(out->object_hash, raw + VTY_SVC_AUDIT_REQ_OBJECT_HASH_OFF, 32u);
+    out->object_count =
+        vty_svc_get_u32le(raw + VTY_SVC_AUDIT_REQ_OBJECT_COUNT_OFF);
+    memcpy(out->session_id, raw + VTY_SVC_AUDIT_REQ_SESSION_ID_OFF, 16u);
+    out->timestamp = vty_svc_get_u64le(raw + VTY_SVC_AUDIT_REQ_TIMESTAMP_OFF);
+    return (uint16_t)VTY_SVC_STATUS_OK;
+}
+
+/* 构造 192 字节 AUDIT_APPEND 响应；签名区由 protocol.c 填入。 */
+static inline void vty_svc_audit_response_encode(
+    uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES],
+    uint16_t status,
+    const uint8_t request_id[16],
+    uint64_t sequence,
+    uint64_t server_time_sec,
+    const uint8_t prev_hash[32],
+    const uint8_t hmac[32])
+{
+    memset(raw, 0, VTY_SVC_AUDIT_RESPONSE_BYTES);
+    vty_svc_put_u32le(raw + VTY_SVC_AUDIT_RESP_LENGTH_OFF,
+                      VTY_SVC_AUDIT_RESPONSE_BYTES);
+    vty_svc_put_u32le(raw + VTY_SVC_AUDIT_RESP_MAGIC_OFF,
+                      VTY_SVC_AUDIT_RESPONSE_MAGIC);
+    vty_svc_put_u16le(raw + VTY_SVC_AUDIT_RESP_VERSION_OFF,
+                      (uint16_t)VTY_SVC_PROTOCOL_VERSION);
+    vty_svc_put_u16le(raw + VTY_SVC_AUDIT_RESP_STATUS_OFF, status);
+    if (request_id != NULL) {
+        memcpy(raw + VTY_SVC_AUDIT_RESP_REQUEST_ID_OFF, request_id, 16u);
+    }
+    vty_svc_put_u64le(raw + VTY_SVC_AUDIT_RESP_SEQUENCE_OFF, sequence);
+    vty_svc_put_u64le(raw + VTY_SVC_AUDIT_RESP_SERVER_TIME_OFF,
+                      server_time_sec);
+    if (prev_hash != NULL) {
+        memcpy(raw + VTY_SVC_AUDIT_RESP_PREV_HASH_OFF, prev_hash, 32u);
+    }
+    if (hmac != NULL) {
+        memcpy(raw + VTY_SVC_AUDIT_RESP_HMAC_OFF, hmac, 32u);
+    }
+}
+
+/* 校验 AUDIT_APPEND 响应头（不含签名），并回填字段。 */
+static inline uint16_t vty_svc_audit_response_decode(
+    const uint8_t *raw, size_t len, const uint8_t expected_request_id[16],
+    VtySvcAuditResponseFields *out)
+{
+    if (raw == NULL || out == NULL || expected_request_id == NULL ||
+        len != VTY_SVC_AUDIT_RESPONSE_BYTES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw + VTY_SVC_AUDIT_RESP_LENGTH_OFF) !=
+        (uint32_t)VTY_SVC_AUDIT_RESPONSE_BYTES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw + VTY_SVC_AUDIT_RESP_MAGIC_OFF) !=
+        VTY_SVC_AUDIT_RESPONSE_MAGIC) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u16le(raw + VTY_SVC_AUDIT_RESP_VERSION_OFF) !=
+        (uint16_t)VTY_SVC_PROTOCOL_VERSION) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (!vty_svc_status_valid(
+            vty_svc_get_u16le(raw + VTY_SVC_AUDIT_RESP_STATUS_OFF))) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (memcmp(raw + VTY_SVC_AUDIT_RESP_REQUEST_ID_OFF, expected_request_id,
+               16u) != 0) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (!vty_svc_reserved_zero(raw + VTY_SVC_AUDIT_RESP_RESERVED_OFF, 20u)) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->status = vty_svc_get_u16le(raw + VTY_SVC_AUDIT_RESP_STATUS_OFF);
+    memcpy(out->request_id, raw + VTY_SVC_AUDIT_RESP_REQUEST_ID_OFF, 16u);
+    out->sequence = vty_svc_get_u64le(raw + VTY_SVC_AUDIT_RESP_SEQUENCE_OFF);
+    out->server_time_sec =
+        vty_svc_get_u64le(raw + VTY_SVC_AUDIT_RESP_SERVER_TIME_OFF);
+    memcpy(out->prev_hash, raw + VTY_SVC_AUDIT_RESP_PREV_HASH_OFF, 32u);
+    memcpy(out->hmac, raw + VTY_SVC_AUDIT_RESP_HMAC_OFF, 32u);
+    return (uint16_t)VTY_SVC_STATUS_OK;
+}
 
 /* 校验命令是否在白名单内。 */
 static inline int vty_svc_command_valid(uint16_t command)

@@ -2,6 +2,7 @@
  * test_signing.c — SHA-256 / HMAC / ECDSA P-256 响应签名
  */
 #include "test_common.h"
+#include "protocol.h"
 #include "state_crypto.h"
 #include "service_util.h"
 
@@ -109,6 +110,61 @@ static void test_ecdsa(void)
     vty_secure_zero(wrong_priv, sizeof(wrong_priv));
 }
 
+static void test_audit_response_signature(void)
+{
+    uint8_t priv[VTY_ECC_BLOB_MAX];
+    uint8_t pub[VTY_ECC_BLOB_MAX];
+    DWORD priv_len = 0;
+    DWORD pub_len = 0;
+    uint8_t response[VTY_SVC_AUDIT_RESPONSE_BYTES];
+    uint8_t prev_hash[32];
+    uint8_t hmac[32];
+    VtySvcAuditAppend request;
+    VtySvcAuditResponseFields fields;
+    BCRYPT_KEY_HANDLE sign_key = NULL;
+    BCRYPT_KEY_HANDLE verify_key = NULL;
+    size_t i;
+
+    memset(&request, 0, sizeof(request));
+    for (i = 0; i < 16u; i++) request.request_id[i] = (uint8_t)(0x11u + i);
+    for (i = 0; i < 32u; i++) {
+        prev_hash[i] = (uint8_t)(0x22u + i);
+        hmac[i] = (uint8_t)(0x33u + i);
+    }
+    request.kind = (uint16_t)VTY_SVC_AUDIT_KIND_UNLOCK;
+    request.timestamp = 1700000789ULL;
+
+    CHECK_EQ_INT(vty_ecc_generate_keypair(priv, &priv_len, sizeof(priv), pub,
+                                          &pub_len, sizeof(pub)),
+                 0);
+    CHECK_EQ_INT(vty_ecc_load_private(priv, priv_len, &sign_key), 0);
+    CHECK_EQ_INT(vty_ecc_load_public(pub, pub_len, &verify_key), 0);
+
+    CHECK_EQ_INT(vty_svc_build_signed_audit_response(
+                     sign_key, &request, (uint16_t)VTY_SVC_STATUS_OK, 12u,
+                     1700000790ULL, prev_hash, hmac, response),
+                 0);
+    CHECK_EQ_INT(vty_svc_verify_audit_response_signature(verify_key,
+                                                         response),
+                 0);
+    CHECK_EQ_INT(vty_svc_audit_response_decode(response, sizeof(response),
+                                               request.request_id, &fields),
+                 VTY_SVC_STATUS_OK);
+    CHECK_EQ_U64(fields.sequence, 12u);
+    CHECK(memcmp(fields.hmac, hmac, 32u) == 0);
+
+    response[VTY_SVC_AUDIT_RESP_HMAC_OFF] ^= 0x01u;
+    CHECK(vty_svc_verify_audit_response_signature(verify_key, response) != 0);
+    response[VTY_SVC_AUDIT_RESP_HMAC_OFF] ^= 0x01u;
+
+    response[VTY_SVC_AUDIT_RESP_SIGNATURE_OFF] ^= 0x01u;
+    CHECK(vty_svc_verify_audit_response_signature(verify_key, response) != 0);
+
+    vty_ecc_free_key(&sign_key);
+    vty_ecc_free_key(&verify_key);
+    vty_secure_zero(priv, sizeof(priv));
+}
+
 static void test_const_time(void)
 {
     uint8_t a[32];
@@ -131,6 +187,7 @@ int test_signing_run(void)
     test_hmac();
     test_random();
     test_ecdsa();
+    test_audit_response_signature();
     test_const_time();
     return g_test_failures;
 }

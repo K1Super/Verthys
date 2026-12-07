@@ -98,9 +98,13 @@ int do_install(const SetupOptions *options)
                      anchors.state_initialized == 1u;
         if (!had_anchor && (vty_path_exists(paths.state_file) ||
                             vty_path_exists(paths.state_key_file) ||
-                            vty_path_exists(paths.signing_key_file))) {
+                            vty_path_exists(paths.signing_key_file) ||
+                            vty_path_exists(paths.audit_key_file) ||
+                            vty_path_exists(paths.audit_state_file) ||
+                            vty_path_exists(paths.audit_log_file))) {
             if (archive_security_dir(paths.security_dir,
-                                     L"Security.orphan") != 0) {
+                                     L"Security.orphan") != 0 ||
+                archive_security_dir(paths.audit_dir, L"Audit.orphan") != 0) {
                 setup_print(L"[setup] failed to archive unanchored state\n");
                 RegCloseKey(key);
                 return fail_with_ca(&ca_ctx, ca_new, SETUP_EXIT_INSTALL);
@@ -150,6 +154,24 @@ int do_install(const SetupOptions *options)
         CloseServiceHandle(scm);
         RegCloseKey(key);
         return SETUP_EXIT_INSTALL;
+    }
+    /*
+     * 协议 v2 只新增 AUDIT_APPEND 消息，machine_state 持久 schema 未变，
+     * 因此 v1 状态可直接升级锚点；否则升级后在就绪检查阶段被 fail-closed
+     * 拒绝。仅迁移明确的 1 -> 2，缺失或未知协议锚点仍交给服务拒绝。
+     */
+    if (VTY_SVC_PROTOCOL_VERSION == 2u && had_anchor &&
+        anchors.protocol_present && anchors.protocol == 1u) {
+        if (vty_registry_write_dword(key, VTY_SVC_REG_PROTOCOL_VERSION,
+                                     VTY_SVC_PROTOCOL_VERSION) != 0) {
+            rollback_service(scm, service, created, paths.service_exe, backup,
+                             had_exe, key, &registry_backup,
+                             paths.security_dir, had_anchor, &ca_ctx, ca_new);
+            CloseServiceHandle(service);
+            CloseServiceHandle(scm);
+            RegCloseKey(key);
+            return SETUP_EXIT_INSTALL;
+        }
     }
     (void)register_event_source(paths.service_exe);
 
@@ -375,6 +397,12 @@ int do_reset_state(void)
     }
     if (archive_security_dir(paths.security_dir, L"Security.corrupt") != 0 &&
         vty_path_exists(paths.security_dir)) {
+        if (service != NULL) CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        return SETUP_EXIT_INSTALL;
+    }
+    if (archive_security_dir(paths.audit_dir, L"Audit.corrupt") != 0 &&
+        vty_path_exists(paths.audit_dir)) {
         if (service != NULL) CloseServiceHandle(service);
         CloseServiceHandle(scm);
         return SETUP_EXIT_INSTALL;

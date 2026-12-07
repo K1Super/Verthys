@@ -271,11 +271,34 @@ void rollback_service(SC_HANDLE scm, SC_HANDLE service, int created,
         (void)MoveFileExW(backup_path, exe_path,
                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     }
+    /*
+     * 先恢复注册表再启动旧服务：协议锚点等值决定旧服务是否 fail-closed，
+     * 必须在新值写入后、start_service 前还原。
+     */
+    if (key != NULL) {
+        if (ca_new) {
+            (void)vty_registry_delete_value(key, SETUP_REG_ROOT_CA_SHA256);
+        }
+        restore_registry_backup(key, registry_backup);
+    }
     if (created && service != NULL) {
         (void)DeleteService(service);
         (void)unregister_event_source();
         if (!had_anchor && security_dir != NULL) {
-            /* 首次安装失败：不留下本次新建的机器状态与锚点。 */
+            /* 首次安装失败：不留下本次新建的机器状态、请求日志与锚点。 */
+            wchar_t parent[VTY_PATH_MAX];
+            wchar_t audit_dir[VTY_PATH_MAX];
+            const wchar_t *slash = wcsrchr(security_dir, L'\\');
+            if (slash != NULL &&
+                (size_t)(slash - security_dir) < VTY_PATH_MAX) {
+                size_t parent_len = (size_t)(slash - security_dir);
+                memcpy(parent, security_dir, parent_len * sizeof(wchar_t));
+                parent[parent_len] = L'\0';
+                if (vty_path_join(audit_dir, VTY_PATH_MAX, parent,
+                                  L"Audit") == 0) {
+                    delete_tree(audit_dir);
+                }
+            }
             delete_tree(security_dir);
             remove_parent_if_empty(security_dir);
             if (key != NULL) {
@@ -291,12 +314,6 @@ void rollback_service(SC_HANDLE scm, SC_HANDLE service, int created,
                                    SERVICE_NO_CHANGE, exe_path, NULL, NULL,
                                    NULL, NULL, NULL, NULL);
         (void)start_service(service);
-    }
-    if (key != NULL) {
-        if (ca_new) {
-            (void)vty_registry_delete_value(key, SETUP_REG_ROOT_CA_SHA256);
-        }
-        restore_registry_backup(key, registry_backup);
     }
     (void)fail_with_ca(ca_ctx, ca_new, 0);
 }

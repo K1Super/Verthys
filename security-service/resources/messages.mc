@@ -72,3 +72,9 @@ SymbolicName=VTY_SVC_MITIGATION_FAILURE
 Language=English
 Process mitigation failure: %1
 .
+
+MessageId=3010
+SymbolicName=VTY_SVC_AUDIT_INTEGRITY
+Language=English
+Service request log integrity check failed: %1
+.

@@ -173,6 +173,7 @@ function Invoke-Probe {
         [Parameter(Mandatory=$true)]$Scenario,
         [Parameter(Mandatory=$true)][string]$Command,
         [int]$ExpectStatus = -1,
+        [int]$ExpectSequence = -1,
         [int]$Repeat = 1,
         [int]$DelayMs = 0,
         [string]$PipeOverride = "",
@@ -188,6 +189,9 @@ function Invoke-Probe {
     }
     if ($SkipVerify) { $arguments += "--skip-verify" }
     if ($ExpectStatus -ge 0) { $arguments += @("--expect-status", "$ExpectStatus") }
+    if ($ExpectSequence -ge 0) {
+        $arguments += @("--expect-sequence", "$ExpectSequence")
+    }
     if ($Repeat -gt 1) { $arguments += @("--repeat", "$Repeat") }
     if ($DelayMs -gt 0) { $arguments += @("--delay-ms", "$DelayMs") }
 
@@ -197,18 +201,23 @@ function Invoke-Probe {
     $status = -1
     $retry = -1
     $remaining = -1
-    $matches = [regex]::Matches($text, "status=(\d+) retry=(\d+) remaining=(\d+)")
+    $sequence = -1
+    $matches = [regex]::Matches($text, "status=(\d+) retry=(\d+) remaining=(\d+)(?: sequence=(\d+))?")
     if ($matches.Count -gt 0) {
         $last = $matches[$matches.Count - 1]
         $status = [int]$last.Groups[1].Value
         $retry = [int]$last.Groups[2].Value
         $remaining = [int]$last.Groups[3].Value
+        if ($last.Groups[4].Success) {
+            $sequence = [long]$last.Groups[4].Value
+        }
     }
     return [pscustomobject]@{
         ExitCode = $exitCode
         Status = $status
         Retry = $retry
         Remaining = $remaining
+        Sequence = $sequence
         Text = $text
     }
 }
@@ -265,7 +274,7 @@ try {
     Assert-Equal -Actual $check2.Remaining -Expected 9 -Message "I2 token stays 9"
     $reg = Get-ItemProperty -LiteralPath "HKCU:\$($basic.Root)"
     Assert-Equal -Actual $reg.StateInitialized -Expected 1 -Message "I1 StateInitialized anchor"
-    Assert-Equal -Actual $reg.ProtocolVersion -Expected 1 -Message "I1 ProtocolVersion anchor"
+    Assert-Equal -Actual $reg.ProtocolVersion -Expected 2 -Message "I1 ProtocolVersion anchor"
     Assert-True -Condition (Test-Path -LiteralPath (Join-Path $basic.Dir "machine_rate.bin")) -Message "I1 state file exists"
     Stop-TestService -Scenario $basic
 
@@ -422,6 +431,83 @@ try {
     $afterBad = Invoke-Probe -Scenario $badreq -Command "ping" -ExpectStatus 0
     Assert-Equal -Actual $afterBad.Remaining -Expected 10 -Message "I12 budget unchanged"
     Stop-TestService -Scenario $badreq
+
+    Write-Host "[ I16/I17 ] service request log chain and tamper detection" -ForegroundColor Cyan
+    $audit = New-Scenario "audit"
+    $scenarios.Add($audit)
+    Start-TestService -Scenario $audit -IgnoreAuth | Out-Null
+    $a1 = Invoke-Probe -Scenario $audit -Command "audit" -ExpectStatus 0
+    Assert-Probe -Result $a1 -ExpectedStatus 0 -Label "I16 audit append #1"
+    Assert-Equal -Actual $a1.Sequence -Expected 1 -Message "I16 audit sequence #1"
+    $a2 = Invoke-Probe -Scenario $audit -Command "audit" -ExpectStatus 0
+    Assert-Probe -Result $a2 -ExpectedStatus 0 -Label "I16 audit append #2"
+    Assert-Equal -Actual $a2.Sequence -Expected 2 -Message "I16 audit sequence #2"
+    $auditLog = Join-Path (Join-Path $audit.Dir "Audit") "request.log"
+    Assert-True -Condition (Test-Path -LiteralPath $auditLog) -Message "I16 request.log exists"
+    Stop-TestService -Scenario $audit
+
+    Remove-Item -LiteralPath $auditLog -Force
+    Start-TestService -Scenario $audit -IgnoreAuth | Out-Null
+    $a3 = Invoke-Probe -Scenario $audit -Command "audit" -ExpectStatus 5
+    Assert-Probe -Result $a3 -ExpectedStatus 5 -Label "I16 missing log -> UNAVAILABLE"
+    $auditReg = Get-ItemProperty -LiteralPath "HKCU:\$($audit.Root)"
+    Assert-Equal -Actual $auditReg.AuditAnomaly -Expected 1 -Message "I16 AuditAnomaly flag"
+    Stop-TestService -Scenario $audit
+
+    $auditTamper = New-Scenario "audit-tamper"
+    $scenarios.Add($auditTamper)
+    Start-TestService -Scenario $auditTamper -IgnoreAuth | Out-Null
+    $a4 = Invoke-Probe -Scenario $auditTamper -Command "audit" -ExpectStatus 0
+    Assert-Probe -Result $a4 -ExpectedStatus 0 -Label "I17 audit append before tamper"
+    Assert-Equal -Actual $a4.Sequence -Expected 1 -Message "I17 audit sequence"
+    Stop-TestService -Scenario $auditTamper
+    $tamperLog = Join-Path (Join-Path $auditTamper.Dir "Audit") "request.log"
+    $tamperBlob = [System.IO.File]::ReadAllBytes($tamperLog)
+    $tamperBlob[$tamperBlob.Length - 1] =
+        [byte]($tamperBlob[$tamperBlob.Length - 1] -bxor 0x01)
+    [System.IO.File]::WriteAllBytes($tamperLog, $tamperBlob)
+    Start-TestService -Scenario $auditTamper -IgnoreAuth | Out-Null
+    $a5 = Invoke-Probe -Scenario $auditTamper -Command "audit" -ExpectStatus 5
+    Assert-Probe -Result $a5 -ExpectedStatus 5 -Label "I17 tampered log -> UNAVAILABLE"
+    $tamperReg = Get-ItemProperty -LiteralPath "HKCU:\$($auditTamper.Root)"
+    Assert-Equal -Actual $tamperReg.AuditAnomaly -Expected 1 -Message "I17 AuditAnomaly flag"
+    Stop-TestService -Scenario $auditTamper
+
+    Write-Host "[ I18 ] runtime audit anomaly refreshes registry" -ForegroundColor Cyan
+    $auditRuntime = New-Scenario "audit-runtime"
+    $scenarios.Add($auditRuntime)
+    Start-TestService -Scenario $auditRuntime -IgnoreAuth | Out-Null
+    $runtimeReg0 = Get-ItemProperty -LiteralPath "HKCU:\$($auditRuntime.Root)"
+    Assert-Equal -Actual $runtimeReg0.AuditAnomaly -Expected 0 -Message "I18 AuditAnomaly starts 0"
+    $r1 = Invoke-Probe -Scenario $auditRuntime -Command "audit" -ExpectStatus 0
+    Assert-Probe -Result $r1 -ExpectedStatus 0 -Label "I18 audit append before failure"
+    $runtimeLog = Join-Path (Join-Path $auditRuntime.Dir "Audit") "request.log"
+    $runtimeHolder = [System.IO.File]::Open(
+        $runtimeLog,
+        [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::None)
+    try {
+        for ($i = 1; $i -le 3; $i++) {
+            $failed = Invoke-Probe -Scenario $auditRuntime -Command "audit" -ExpectStatus 4
+            Assert-Probe -Result $failed -ExpectedStatus 4 -Label "I18 audit failure #$i"
+        }
+    } finally {
+        $runtimeHolder.Dispose()
+    }
+    $runtimeReg1 = Get-ItemProperty -LiteralPath "HKCU:\$($auditRuntime.Root)"
+    Assert-Equal -Actual $runtimeReg1.AuditAnomaly -Expected 1 -Message "I18 runtime anomaly refreshed"
+    $r2 = Invoke-Probe -Scenario $auditRuntime -Command "audit" -ExpectStatus 5
+    Assert-Probe -Result $r2 -ExpectedStatus 5 -Label "I18 subsequent append -> UNAVAILABLE"
+    Stop-TestService -Scenario $auditRuntime
+
+    Start-TestService -Scenario $auditRuntime -IgnoreAuth | Out-Null
+    $r3 = Invoke-Probe -Scenario $auditRuntime -Command "audit" -ExpectStatus 0
+    Assert-Probe -Result $r3 -ExpectedStatus 0 -Label "I18 restart recovers audit chain"
+    Assert-Equal -Actual $r3.Sequence -Expected 2 -Message "I18 sequence resumes after restart"
+    $runtimeReg2 = Get-ItemProperty -LiteralPath "HKCU:\$($auditRuntime.Root)"
+    Assert-Equal -Actual $runtimeReg2.AuditAnomaly -Expected 0 -Message "I18 AuditAnomaly cleared on restart"
+    Stop-TestService -Scenario $auditRuntime
 
     Write-Host "[ I13 ] service Tier-1 mitigation readback (H-03)" -ForegroundColor Cyan
     $mitigation = New-Scenario "mitigation"

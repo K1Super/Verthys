@@ -39,6 +39,11 @@ const wchar_t *vty_acl_sddl(VtyAclProfile profile)
         return L"O:SYG:SYD:P(A;;FA;;;SY)(A;;FR;;;BA)";
     case VTY_ACL_PROFILE_REGISTRY:
         return L"O:SYG:SYD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;BU)";
+    case VTY_ACL_PROFILE_AUDIT_DIR:
+        return L"O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+               L"(A;OICI;FR;;;BU)";
+    case VTY_ACL_PROFILE_AUDIT_KEY:
+        return L"O:SYG:SYD:P(A;;FA;;;SY)";
     default:
         return NULL;
     }
@@ -51,6 +56,7 @@ typedef struct VtyAclExpect {
     DWORD users_max;
     DWORD dangerous;
     int registry;
+    int require_admin;
 } VtyAclExpect;
 
 static int acl_expect_for(VtyAclProfile profile, VtyAclExpect *out)
@@ -66,6 +72,7 @@ static int acl_expect_for(VtyAclProfile profile, VtyAclExpect *out)
         out->users_max = VTY_ACL_USERS_DIR;
         out->dangerous = VTY_ACL_DANGEROUS_FILE;
         out->registry = 0;
+        out->require_admin = 1;
         return 0;
     case VTY_ACL_PROFILE_SECURITY_DIR:
         out->system_full = FILE_ALL_ACCESS;
@@ -74,6 +81,7 @@ static int acl_expect_for(VtyAclProfile profile, VtyAclExpect *out)
         out->users_max = 0;
         out->dangerous = VTY_ACL_DANGEROUS_FILE;
         out->registry = 0;
+        out->require_admin = 1;
         return 0;
     case VTY_ACL_PROFILE_STATE_FILE:
         out->system_full = FILE_ALL_ACCESS;
@@ -82,6 +90,7 @@ static int acl_expect_for(VtyAclProfile profile, VtyAclExpect *out)
         out->users_max = 0;
         out->dangerous = VTY_ACL_DANGEROUS_FILE;
         out->registry = 0;
+        out->require_admin = 1;
         return 0;
     case VTY_ACL_PROFILE_REGISTRY:
         out->system_full = KEY_ALL_ACCESS;
@@ -90,6 +99,26 @@ static int acl_expect_for(VtyAclProfile profile, VtyAclExpect *out)
         out->users_max = KEY_READ;
         out->dangerous = VTY_ACL_DANGEROUS_REG;
         out->registry = 1;
+        out->require_admin = 1;
+        return 0;
+    case VTY_ACL_PROFILE_AUDIT_DIR:
+        out->system_full = FILE_ALL_ACCESS;
+        out->admin_required = FILE_ALL_ACCESS;
+        out->admin_max = FILE_ALL_ACCESS;
+        out->users_max = FILE_GENERIC_READ;
+        out->dangerous = VTY_ACL_DANGEROUS_FILE;
+        out->registry = 0;
+        out->require_admin = 1;
+        return 0;
+    case VTY_ACL_PROFILE_AUDIT_KEY:
+        /* 密钥只允许 SYSTEM：管理员与其他用户都不得读取。 */
+        out->system_full = FILE_ALL_ACCESS;
+        out->admin_required = 0;
+        out->admin_max = 0;
+        out->users_max = 0;
+        out->dangerous = VTY_ACL_DANGEROUS_FILE;
+        out->registry = 0;
+        out->require_admin = 0;
         return 0;
     default:
         return -1;
@@ -215,7 +244,7 @@ static int acl_walker(PSECURITY_DESCRIPTOR sd, VtyAclProfile profile,
             return 0;
         }
     }
-    return (system_ok && admin_ok) ? 1 : 0;
+    return (system_ok && (!expect.require_admin || admin_ok)) ? 1 : 0;
 }
 
 int vty_acl_apply_path_ex(const wchar_t *path, VtyAclProfile profile,

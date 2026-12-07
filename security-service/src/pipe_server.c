@@ -386,6 +386,44 @@ static int send_kernel_status(VtyServiceContext *ctx, HANDLE pipe,
                          VTY_SVC_SERVER_WRITE_TIMEOUT_MS);
 }
 
+/*
+ * 运行时审计链可能因连续写入失败转为 anomaly；注册表只在启动时写一次，
+ * 面板若只看注册表会漏报。这里在异常出现后补写，正常路径不触碰注册表。
+ */
+static void refresh_audit_anomaly(VtyServiceContext *ctx)
+{
+    HKEY key = NULL;
+
+    if (ctx == NULL) return;
+    if (!vty_audit_chain_is_anomaly(&ctx->audit)) return;
+    if (vty_service_registry_open(&ctx->registry, 0, &key) != 0) return;
+    (void)vty_registry_write_dword(key, VTY_SVC_REG_AUDIT_ANOMALY, 1u);
+    RegCloseKey(key);
+}
+
+static int send_audit_result(VtyServiceContext *ctx, HANDLE pipe,
+                             const VtySvcAuditAppend *request,
+                             const VtyAuditResult *result)
+{
+    uint8_t response[VTY_SVC_AUDIT_RESPONSE_BYTES];
+
+    if (ctx == NULL || ctx->signing_key == NULL || request == NULL ||
+        result == NULL) {
+        return -1;
+    }
+    memset(response, 0, sizeof(response));
+    if (vty_svc_build_signed_audit_response(
+            ctx->signing_key, request, result->status, result->sequence,
+            vty_unix_seconds_now(), result->prev_hash, result->hmac,
+            response) != 0) {
+        VTY_PIPE_TEST_LOG("build audit response failed status=%u\n",
+                          (unsigned)result->status);
+        return -1;
+    }
+    return write_message(pipe, response, VTY_SVC_AUDIT_RESPONSE_BYTES,
+                         VTY_SVC_SERVER_WRITE_TIMEOUT_MS);
+}
+
 static int send_kernel_result(VtyServiceContext *ctx, HANDLE pipe,
                               const VtySvcRequestFields *request,
                               uint16_t status,
@@ -425,6 +463,8 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
     VtySvcRequestFields request;
     VtySvcRequestFields empty_request;
     VtySvcKernelPayload kernel_payload;
+    VtySvcAuditAppend audit_request;
+    VtyAuditResult audit_result;
     VtyMachineDecision decision;
     VtyMachineStateFields fields;
     int auth_ok;
@@ -444,6 +484,8 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
     memset(&request, 0, sizeof(request));
     memset(&empty_request, 0, sizeof(empty_request));
     memset(&kernel_payload, 0, sizeof(kernel_payload));
+    memset(&audit_request, 0, sizeof(audit_request));
+    memset(&audit_result, 0, sizeof(audit_result));
     memset(&decision, 0, sizeof(decision));
 
     auth_ok = vty_auth_client_process(pipe, ctx->cfg.publisher_sha256,
@@ -474,6 +516,39 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
     }
     if (read_rc != 0) {
         VTY_PIPE_TEST_LOG("read failed rc=%d\n", read_rc);
+        goto done;
+    }
+
+    /*
+     * AUDIT_APPEND 使用独立长度前缀消息。先于 64B 解码识别，避免把
+     * 长度前缀当作标准请求魔法。它只写请求日志，不参与动作授权，
+     * 因此不受 machine_state fail-closed 影响；自身链异常由 append 返回。
+     */
+    if (vty_svc_audit_message_candidate(raw, raw_len)) {
+        decode_status =
+            vty_svc_audit_request_decode(raw, raw_len, &audit_request);
+        if (decode_status != (uint16_t)VTY_SVC_STATUS_OK) {
+            VTY_PIPE_TEST_LOG("audit decode failed len=%lu\n",
+                              (unsigned long)raw_len);
+            (void)send_status(ctx, pipe, &empty_request,
+                              (uint16_t)VTY_SVC_STATUS_BAD_REQUEST, 0u, 0u);
+            goto done;
+        }
+        memset(&audit_result, 0, sizeof(audit_result));
+        if (!auth_ok) {
+            audit_result.status = (uint16_t)VTY_SVC_STATUS_DENIED;
+        } else if (!ignore_auth &&
+                   vty_auth_check_module(process,
+                                         ctx->cfg.publisher_sha256) != 0) {
+            vty_auth_log_denied(&identity, L"module-auth");
+            audit_result.status = (uint16_t)VTY_SVC_STATUS_DENIED;
+        } else if (vty_audit_chain_append(&ctx->audit, &audit_request,
+                                          &audit_result) != 0) {
+            VTY_PIPE_TEST_LOG("audit append failed status=%u\n",
+                              (unsigned)audit_result.status);
+        }
+        refresh_audit_anomaly(ctx);
+        (void)send_audit_result(ctx, pipe, &audit_request, &audit_result);
         goto done;
     }
 

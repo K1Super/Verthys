@@ -66,7 +66,7 @@ list(GET VERTHYS_VERSION_PARTS 1 VERTHYS_VERSION_MINOR)
 list(GET VERTHYS_VERSION_PARTS 2 VERTHYS_VERSION_PATCH)
 set(VERTHYS_FILEVERSION
     "${VERTHYS_VERSION_MAJOR},${VERTHYS_VERSION_MINOR},${VERTHYS_VERSION_PATCH},0")
-set(VERTHYS_PROTOCOL_VERSION "1")
+set(VERTHYS_PROTOCOL_VERSION "2")
 
 set(VERTHYS_FILE_DESC "Verthys Security Service")
 set(VERTHYS_INTERNAL_NAME "VerthysSecuritySvc")
@@ -114,6 +114,7 @@ add_custom_command(
         "${VERTHYS_MSG_BUILD_DIR}/MSG00010.bin"
         "${VERTHYS_MSG_BUILD_DIR}/MSG00011.bin"
         "${VERTHYS_MSG_BUILD_DIR}/MSG00012.bin"
+        "${VERTHYS_MSG_BUILD_DIR}/MSG00013.bin"
     COMMENT "Compiling security service event messages"
     VERBATIM
 )
@@ -128,6 +129,7 @@ set(VERTHYS_SERVICE_SOURCES
     src/util_eventlog.c
     src/state_crypto.c
     src/machine_state.c
+    src/audit_chain.c
     src/protocol.c
     src/service_state.c
     src/client_auth.c

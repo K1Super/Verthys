@@ -11,6 +11,7 @@ add_executable(verthys_service_tests
     test_protocol.c
     test_signing.c
     test_machine_state.c
+    test_audit_chain.c
     test_state_store.c
     test_service_state.c
     test_client_auth.c

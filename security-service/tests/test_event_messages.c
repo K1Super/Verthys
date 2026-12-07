@@ -39,14 +39,15 @@ int test_event_messages_run(void)
 {
     static const DWORD ids[] = {1000u, 1001u, 1002u, 2001u, 2002u,
                                 3001u, 3002u, 3003u, 3004u, 3005u,
-                                1003u, 3006u};
+                                1003u, 3006u, 3010u};
     static const wchar_t *expected[] = {
         L"Service started", L"Service stopped", L"Machine state initialized",
         L"Per-user failure quota", L"Machine failure budget",
         L"Machine state failure", L"Client request denied",
         L"Signature or pipe failure", L"Clock rollback",
         L"Service warning", L"Process mitigation readback",
-        L"Process mitigation failure"};
+        L"Process mitigation failure",
+        L"Service request log integrity check failed"};
     wchar_t service[VTY_PATH_MAX];
     HMODULE module;
     size_t i;

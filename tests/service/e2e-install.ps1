@@ -99,7 +99,7 @@ try {
         $props = Get-ItemProperty -LiteralPath $regKey
         Assert-True -Condition ($props.Installed -eq 1) -Message "E1 Installed=1"
         Assert-True -Condition ($props.StateInitialized -eq 1) -Message "E1 StateInitialized=1"
-        Assert-True -Condition ($props.ProtocolVersion -eq 1) -Message "E1 ProtocolVersion=1"
+        Assert-True -Condition ($props.ProtocolVersion -eq 2) -Message "E1 ProtocolVersion=2"
         Assert-True -Condition ($null -ne $props.ServerPubKey) -Message "E1 ServerPubKey present"
     } else {
         Assert-True -Condition $false -Message "E1 registry key exists"

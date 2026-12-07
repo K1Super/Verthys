@@ -17,6 +17,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 static int read_response(HANDLE pipe, uint8_t *buf, DWORD cap, DWORD *len,
                          DWORD timeout_ms)
@@ -136,17 +137,20 @@ int wmain(int argc, wchar_t **argv)
     wchar_t command_name[32];
     wchar_t module_path[VTY_PATH_MAX];
     int expect_status = -1;
+    int expect_sequence = -1;
     int repeat = 1;
     int delay_ms = 0;
     int skip_verify = 0;
     int i;
     int attempt;
+    int is_audit = 0;
     unsigned __int64 request_id;
     uint64_t nonce_lo;
     uint64_t nonce_hi;
     uint8_t pub[VTY_ECC_BLOB_MAX];
     DWORD pub_len = 0;
     int last_status = 10;
+    long long last_sequence = -1;
 
     (void)vty_wide_copy(pipe_name, 128,
                         L"\\\\.\\pipe\\VerthysSecuritySvcTest");
@@ -169,6 +173,9 @@ int wmain(int argc, wchar_t **argv)
             (void)vty_wide_copy(command_name, 32, argv[++i]);
         } else if (wcscmp(argv[i], L"--expect-status") == 0 && i + 1 < argc) {
             expect_status = (int)wcstol(argv[++i], NULL, 10);
+        } else if (wcscmp(argv[i], L"--expect-sequence") == 0 &&
+                   i + 1 < argc) {
+            expect_sequence = (int)wcstol(argv[++i], NULL, 10);
         } else if (wcscmp(argv[i], L"--repeat") == 0 && i + 1 < argc) {
             repeat = (int)wcstol(argv[++i], NULL, 10);
         } else if (wcscmp(argv[i], L"--delay-ms") == 0 && i + 1 < argc) {
@@ -202,13 +209,22 @@ int wmain(int argc, wchar_t **argv)
         }
     }
 
+    is_audit = wcscmp(command_name, L"audit") == 0;
+
     for (attempt = 0; attempt < repeat; attempt++) {
         HANDLE pipe;
         uint8_t request[VTY_SVC_REQUEST_BYTES];
-        uint8_t response[VTY_SVC_RESPONSE_BYTES];
+        uint8_t audit_raw[VTY_SVC_AUDIT_REQUEST_BYTES];
+        uint8_t response[VTY_SVC_AUDIT_RESPONSE_BYTES];
+        uint8_t audit_id[16];
+        uint8_t audit_session[16];
+        VtySvcAuditAppend audit_request;
         DWORD response_len = 0;
         VtySvcResponseFields fields;
+        VtySvcAuditResponseFields audit_fields;
         uint16_t decode_status;
+        const uint8_t *payload = request;
+        DWORD payload_len = (DWORD)sizeof(request);
 
         if (BCryptGenRandom(NULL, (PUCHAR)&request_id, sizeof(request_id),
                             BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
@@ -224,6 +240,29 @@ int wmain(int argc, wchar_t **argv)
         }
         vty_svc_request_encode(request, command_from_name(command_name),
                                (uint32_t)request_id, nonce_lo, nonce_hi);
+        if (is_audit) {
+            if (BCryptGenRandom(NULL, audit_id, sizeof(audit_id),
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+                memset(audit_id, 0xA5, sizeof(audit_id));
+            }
+            if (BCryptGenRandom(NULL, audit_session, sizeof(audit_session),
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+                memset(audit_session, 0x5A, sizeof(audit_session));
+            }
+            memset(&audit_request, 0, sizeof(audit_request));
+            memcpy(audit_request.request_id, audit_id, sizeof(audit_id));
+            memcpy(audit_request.session_id, audit_session,
+                   sizeof(audit_session));
+            memset(audit_request.object_hash, 0x33,
+                   sizeof(audit_request.object_hash));
+            audit_request.kind = (uint16_t)VTY_SVC_AUDIT_KIND_UNLOCK;
+            audit_request.result = 0u;
+            audit_request.object_count = 1u;
+            audit_request.timestamp = (uint64_t)time(NULL);
+            vty_svc_audit_request_encode(audit_raw, &audit_request);
+            payload = audit_raw;
+            payload_len = (DWORD)sizeof(audit_raw);
+        }
         pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                            OPEN_EXISTING, 0, NULL);
         if (pipe == INVALID_HANDLE_VALUE &&
@@ -245,7 +284,7 @@ int wmain(int argc, wchar_t **argv)
                 return 10;
             }
         }
-        if (write_request(pipe, request, sizeof(request),
+        if (write_request(pipe, payload, payload_len,
                           VTY_SVC_CLIENT_REPLY_TIMEOUT_MS) != 0) {
             CloseHandle(pipe);
             fprintf(stderr, "write failed\n");
@@ -258,37 +297,77 @@ int wmain(int argc, wchar_t **argv)
             return 10;
         }
         CloseHandle(pipe);
-        if (response_len != VTY_SVC_RESPONSE_BYTES) {
-            fprintf(stderr, "bad response length: %lu\n",
-                    (unsigned long)response_len);
-            return 11;
-        }
-        decode_status = vty_svc_response_decode(
-            response, response_len, (uint32_t)request_id, nonce_lo, nonce_hi,
-            &fields);
-        if (decode_status != (uint16_t)VTY_SVC_STATUS_OK) {
-            fprintf(stderr, "response header validation failed\n");
-            return 11;
-        }
-        if (!skip_verify) {
-            uint8_t hash[VTY_HASH_BYTES];
-            if (vty_sha256(response, VTY_SVC_RESPONSE_HEADER_BYTES, hash) !=
-                0) {
+
+        if (is_audit) {
+            if (response_len != VTY_SVC_AUDIT_RESPONSE_BYTES) {
+                fprintf(stderr, "bad audit response length: %lu\n",
+                        (unsigned long)response_len);
                 return 11;
             }
-            if (vty_ecc_verify(pub, pub_len, hash,
-                               response + VTY_SVC_RESPONSE_HEADER_BYTES) != 0) {
-                fprintf(stderr, "response signature verification failed\n");
+            decode_status = vty_svc_audit_response_decode(
+                response, response_len, audit_id, &audit_fields);
+            if (decode_status != (uint16_t)VTY_SVC_STATUS_OK) {
+                fprintf(stderr, "audit response header validation failed\n");
                 return 11;
             }
-            vty_secure_zero(hash, sizeof(hash));
+            if (!skip_verify) {
+                uint8_t hash[VTY_HASH_BYTES];
+                if (vty_sha256(response,
+                               VTY_SVC_AUDIT_RESPONSE_SIGNED_BYTES, hash) !=
+                    0) {
+                    return 11;
+                }
+                if (vty_ecc_verify(pub, pub_len, hash,
+                                   response +
+                                       VTY_SVC_AUDIT_RESP_SIGNATURE_OFF) !=
+                    0) {
+                    fprintf(stderr,
+                            "audit response signature verification failed\n");
+                    return 11;
+                }
+                vty_secure_zero(hash, sizeof(hash));
+            }
+            printf("status=%u retry=0 remaining=0 sequence=%llu\n",
+                   (unsigned)audit_fields.status,
+                   (unsigned long long)audit_fields.sequence);
+            fflush(stdout);
+            last_status = (int)audit_fields.status;
+            last_sequence = (long long)audit_fields.sequence;
+        } else {
+            if (response_len != VTY_SVC_RESPONSE_BYTES) {
+                fprintf(stderr, "bad response length: %lu\n",
+                        (unsigned long)response_len);
+                return 11;
+            }
+            decode_status = vty_svc_response_decode(
+                response, response_len, (uint32_t)request_id, nonce_lo,
+                nonce_hi, &fields);
+            if (decode_status != (uint16_t)VTY_SVC_STATUS_OK) {
+                fprintf(stderr, "response header validation failed\n");
+                return 11;
+            }
+            if (!skip_verify) {
+                uint8_t hash[VTY_HASH_BYTES];
+                if (vty_sha256(response, VTY_SVC_RESPONSE_HEADER_BYTES,
+                               hash) != 0) {
+                    return 11;
+                }
+                if (vty_ecc_verify(pub, pub_len, hash,
+                                   response +
+                                       VTY_SVC_RESPONSE_HEADER_BYTES) != 0) {
+                    fprintf(stderr,
+                            "response signature verification failed\n");
+                    return 11;
+                }
+                vty_secure_zero(hash, sizeof(hash));
+            }
+            printf("status=%u retry=%lu remaining=%lu\n",
+                   (unsigned)fields.status,
+                   (unsigned long)fields.retry_after_sec,
+                   (unsigned long)fields.remaining_tokens);
+            fflush(stdout);
+            last_status = (int)fields.status;
         }
-        printf("status=%u retry=%lu remaining=%lu\n",
-               (unsigned)fields.status,
-               (unsigned long)fields.retry_after_sec,
-               (unsigned long)fields.remaining_tokens);
-        fflush(stdout);
-        last_status = (int)fields.status;
         if (delay_ms > 0 && attempt + 1 < repeat) {
             Sleep((DWORD)delay_ms);
         }
@@ -299,6 +378,11 @@ int wmain(int argc, wchar_t **argv)
                 last_status);
         return 20;
     }
-    if (expect_status >= 0) return 0;
+    if (expect_sequence >= 0 && last_sequence != (long long)expect_sequence) {
+        fprintf(stderr, "expected sequence %d, got %lld\n", expect_sequence,
+                last_sequence);
+        return 20;
+    }
+    if (expect_status >= 0 || expect_sequence >= 0) return 0;
     return last_status;
 }

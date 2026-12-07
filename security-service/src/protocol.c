@@ -70,3 +70,43 @@ int vty_svc_verify_response_signature(BCRYPT_KEY_HANDLE key,
     vty_secure_zero(hash, sizeof(hash));
     return rc;
 }
+
+int vty_svc_build_signed_audit_response(
+    BCRYPT_KEY_HANDLE key, const VtySvcAuditAppend *request, uint16_t status,
+    uint64_t sequence, uint64_t server_time_sec, const uint8_t prev_hash[32],
+    const uint8_t hmac[32], uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES])
+{
+    uint8_t hash[VTY_HASH_BYTES];
+    int rc;
+
+    if (key == NULL || request == NULL || prev_hash == NULL || hmac == NULL ||
+        raw == NULL) {
+        return -1;
+    }
+    vty_svc_audit_response_encode(raw, status, request->request_id, sequence,
+                                  server_time_sec, prev_hash, hmac);
+    if (vty_sha256(raw, VTY_SVC_AUDIT_RESPONSE_SIGNED_BYTES, hash) != 0) {
+        return -1;
+    }
+    rc = vty_ecc_sign(key, hash,
+                      raw + VTY_SVC_AUDIT_RESP_SIGNATURE_OFF);
+    vty_secure_zero(hash, sizeof(hash));
+    return rc;
+}
+
+int vty_svc_verify_audit_response_signature(
+    BCRYPT_KEY_HANDLE key,
+    const uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES])
+{
+    uint8_t hash[VTY_HASH_BYTES];
+    int rc;
+
+    if (key == NULL || raw == NULL) return -1;
+    if (vty_sha256(raw, VTY_SVC_AUDIT_RESPONSE_SIGNED_BYTES, hash) != 0) {
+        return -1;
+    }
+    rc = vty_ecc_verify_with_key(
+        key, hash, raw + VTY_SVC_AUDIT_RESP_SIGNATURE_OFF);
+    vty_secure_zero(hash, sizeof(hash));
+    return rc;
+}

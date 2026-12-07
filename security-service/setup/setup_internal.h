@@ -100,6 +100,8 @@ typedef struct SetupRegistryBackup {
     wchar_t version[64];
     int install_path_present;
     wchar_t install_path[VTY_PATH_MAX];
+    int protocol_present;
+    DWORD protocol;
 } SetupRegistryBackup;
 
 /* ---------- setup_common.c ---------- */

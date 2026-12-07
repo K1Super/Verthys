@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "audit_chain.h"
 #include "machine_state.h"
 #include "service_util.h"
 #include "state_crypto.h"
@@ -39,6 +40,10 @@ typedef struct VtyServicePaths {
     wchar_t state_key_file[VTY_PATH_MAX];
     wchar_t signing_key_file[VTY_PATH_MAX];
     wchar_t temp_file[VTY_PATH_MAX];
+    wchar_t audit_dir[VTY_PATH_MAX];
+    wchar_t audit_key_file[VTY_PATH_MAX];
+    wchar_t audit_state_file[VTY_PATH_MAX];
+    wchar_t audit_log_file[VTY_PATH_MAX];
     wchar_t program_files[VTY_PATH_MAX];
     wchar_t install_dir[VTY_PATH_MAX];
     wchar_t service_exe[VTY_PATH_MAX];
@@ -85,6 +90,7 @@ typedef struct VtyServiceContext {
     VtyRegistryLocation registry;
     VtyServiceAnchors anchors;
     VtyMachineState state;
+    VtyAuditChain audit;
     BCRYPT_KEY_HANDLE signing_key;
     uint8_t signing_pub_blob[VTY_ECC_BLOB_MAX];
     DWORD signing_pub_len;

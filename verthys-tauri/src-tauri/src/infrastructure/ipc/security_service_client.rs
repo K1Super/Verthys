@@ -48,7 +48,7 @@ mod imp {
     const SIGNATURE_BYTES: usize = 64;
     const REQUEST_MAGIC: u32 = 0x5153_5456;
     const RESPONSE_MAGIC: u32 = 0x5253_5456;
-    const PROTOCOL_VERSION: u16 = 1;
+    const PROTOCOL_VERSION: u16 = 2;
 
     const CMD_KERNEL_ARM: u16 = 6;
     const CMD_KERNEL_REGISTER: u16 = 7;

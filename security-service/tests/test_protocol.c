@@ -37,7 +37,7 @@ static void test_invalid_requests(void)
                  VTY_SVC_STATUS_BAD_REQUEST);
 
     memcpy(copy, raw, sizeof(copy));
-    vty_svc_put_u16le(copy + 4, 2u);
+    vty_svc_put_u16le(copy + 4, 3u);
     CHECK_EQ_INT(vty_svc_request_decode(copy, sizeof(copy), &fields),
                  VTY_SVC_STATUS_BAD_REQUEST);
 
@@ -195,6 +195,131 @@ static void test_kernel_request_payload(void)
                  VTY_SVC_STATUS_BAD_REQUEST);
 }
 
+static void test_audit_request(void)
+{
+    uint8_t raw[VTY_SVC_AUDIT_REQUEST_BYTES];
+    uint8_t copy[VTY_SVC_AUDIT_REQUEST_BYTES];
+    VtySvcAuditAppend request;
+    VtySvcAuditAppend decoded;
+    size_t i;
+
+    memset(&request, 0, sizeof(request));
+    for (i = 0; i < 16u; i++) {
+        request.request_id[i] = (uint8_t)(0x10u + i);
+        request.session_id[i] = (uint8_t)(0x30u + i);
+    }
+    for (i = 0; i < 32u; i++) {
+        request.object_hash[i] = (uint8_t)(0x50u + i);
+    }
+    request.kind = (uint16_t)VTY_SVC_AUDIT_KIND_EXPORT;
+    request.result = 0u;
+    request.object_count = 7u;
+    request.timestamp = 1700000123ULL;
+
+    vty_svc_audit_request_encode(raw, &request);
+    CHECK(vty_svc_audit_message_candidate(raw, sizeof(raw)));
+    CHECK_EQ_INT(vty_svc_audit_request_decode(raw, sizeof(raw), &decoded),
+                 VTY_SVC_STATUS_OK);
+    CHECK(memcmp(decoded.request_id, request.request_id, 16u) == 0);
+    CHECK(memcmp(decoded.session_id, request.session_id, 16u) == 0);
+    CHECK(memcmp(decoded.object_hash, request.object_hash, 32u) == 0);
+    CHECK_EQ_INT(decoded.kind, VTY_SVC_AUDIT_KIND_EXPORT);
+    CHECK_EQ_U64(decoded.object_count, 7u);
+    CHECK_EQ_U64(decoded.timestamp, 1700000123ULL);
+    CHECK(vty_svc_reserved_zero(raw + VTY_SVC_AUDIT_REQ_RESERVED_OFF, 4u));
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u32le(copy + VTY_SVC_AUDIT_REQ_LENGTH_OFF,
+                      VTY_SVC_AUDIT_REQUEST_BYTES - 1u);
+    CHECK(!vty_svc_audit_message_candidate(copy, sizeof(copy)));
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    copy[VTY_SVC_AUDIT_REQ_MAGIC_OFF] ^= 0xFFu;
+    CHECK(!vty_svc_audit_message_candidate(copy, sizeof(copy)));
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + VTY_SVC_AUDIT_REQ_VERSION_OFF, 1u);
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + VTY_SVC_AUDIT_REQ_COMMAND_OFF, 1u);
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + VTY_SVC_AUDIT_REQ_KIND_OFF, 9u);
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    copy[VTY_SVC_AUDIT_REQ_RESERVED_OFF] = 1u;
+    CHECK_EQ_INT(vty_svc_audit_request_decode(copy, sizeof(copy), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    CHECK_EQ_INT(vty_svc_audit_request_decode(raw, sizeof(raw) - 1u, &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+    CHECK_EQ_INT(vty_svc_audit_request_decode(NULL, sizeof(raw), &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+}
+
+static void test_audit_response(void)
+{
+    uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES];
+    uint8_t copy[VTY_SVC_AUDIT_RESPONSE_BYTES];
+    uint8_t request_id[16];
+    uint8_t prev_hash[32];
+    uint8_t hmac[32];
+    VtySvcAuditResponseFields fields;
+    size_t i;
+
+    for (i = 0; i < 16u; i++) request_id[i] = (uint8_t)(0xA0u + i);
+    for (i = 0; i < 32u; i++) {
+        prev_hash[i] = (uint8_t)(0xB0u + i);
+        hmac[i] = (uint8_t)(0xC0u + i);
+    }
+    vty_svc_audit_response_encode(raw, (uint16_t)VTY_SVC_STATUS_OK,
+                                  request_id, 9u, 1700000456ULL, prev_hash,
+                                  hmac);
+    CHECK_EQ_INT(vty_svc_audit_response_decode(raw, sizeof(raw), request_id,
+                                               &fields),
+                 VTY_SVC_STATUS_OK);
+    CHECK_EQ_INT(fields.status, VTY_SVC_STATUS_OK);
+    CHECK(memcmp(fields.request_id, request_id, 16u) == 0);
+    CHECK_EQ_U64(fields.sequence, 9u);
+    CHECK_EQ_U64(fields.server_time_sec, 1700000456ULL);
+    CHECK(memcmp(fields.prev_hash, prev_hash, 32u) == 0);
+    CHECK(memcmp(fields.hmac, hmac, 32u) == 0);
+    CHECK(vty_svc_reserved_zero(raw + VTY_SVC_AUDIT_RESP_RESERVED_OFF, 20u));
+
+    memcpy(copy, raw, sizeof(copy));
+    request_id[0] ^= 0xFFu;
+    CHECK_EQ_INT(vty_svc_audit_response_decode(copy, sizeof(copy), request_id,
+                                               &fields),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+    request_id[0] ^= 0xFFu;
+
+    memcpy(copy, raw, sizeof(copy));
+    copy[VTY_SVC_AUDIT_RESP_RESERVED_OFF] = 1u;
+    CHECK_EQ_INT(vty_svc_audit_response_decode(copy, sizeof(copy), request_id,
+                                               &fields),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + VTY_SVC_AUDIT_RESP_STATUS_OFF, 6u);
+    CHECK_EQ_INT(vty_svc_audit_response_decode(copy, sizeof(copy), request_id,
+                                               &fields),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    CHECK_EQ_INT(vty_svc_audit_response_decode(raw, sizeof(raw) - 1u,
+                                               request_id, &fields),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+}
+
 static void test_valid_response(void)
 {
     uint8_t raw[VTY_SVC_RESPONSE_BYTES];
@@ -271,7 +396,7 @@ static void test_invalid_responses(void)
                  VTY_SVC_STATUS_BAD_REQUEST);
 
     memcpy(copy, raw, sizeof(copy));
-    vty_svc_put_u16le(copy + 4, 2u);
+    vty_svc_put_u16le(copy + 4, 3u);
     CHECK_EQ_INT(vty_svc_response_decode(copy, sizeof(copy), 7u, 8u, 9u,
                                          &fields),
                  VTY_SVC_STATUS_BAD_REQUEST);
@@ -305,6 +430,8 @@ int test_protocol_run(void)
     test_valid_request();
     test_invalid_requests();
     test_kernel_request_payload();
+    test_audit_request();
+    test_audit_response();
     test_valid_response();
     test_kernel_response();
     test_invalid_responses();

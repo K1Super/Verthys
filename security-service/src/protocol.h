@@ -50,6 +50,22 @@ int vty_svc_build_signed_kernel_response(
 int vty_svc_verify_response_signature(BCRYPT_KEY_HANDLE key,
                                       const uint8_t raw[VTY_SVC_RESPONSE_BYTES]);
 
+/*
+ * 构造 192 字节 AUDIT_APPEND 响应并签名：
+ *   - 前 128 字节携带状态、序号、prev_hash 与记录 HMAC；
+ *   - SHA-256(前 128 字节) 交给 ECDSA P-256 签名，写入 128..191。
+ * 返回 0 成功；key/request 为空或签名失败返回非 0。
+ */
+int vty_svc_build_signed_audit_response(
+    BCRYPT_KEY_HANDLE key, const VtySvcAuditAppend *request, uint16_t status,
+    uint64_t sequence, uint64_t server_time_sec, const uint8_t prev_hash[32],
+    const uint8_t hmac[32], uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES]);
+
+/* 校验 AUDIT_APPEND 响应签名；返回 0 成功。 */
+int vty_svc_verify_audit_response_signature(
+    BCRYPT_KEY_HANDLE key,
+    const uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES]);
+
 #ifdef __cplusplus
 }
 #endif

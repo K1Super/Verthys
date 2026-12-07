@@ -229,9 +229,11 @@ static int vty_flush_parent_dir(const wchar_t *path)
     return ok ? 0 : -1;
 }
 
-int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
-                                const wchar_t *temp_name,
-                                const uint8_t *data, DWORD len)
+static int write_file_atomic_internal(const wchar_t *dir,
+                                      const wchar_t *final_name,
+                                      const wchar_t *temp_name,
+                                      const uint8_t *data, DWORD len,
+                                      SECURITY_ATTRIBUTES *sa)
 {
     wchar_t temp[VTY_PATH_MAX];
     wchar_t final_path[VTY_PATH_MAX];
@@ -251,7 +253,7 @@ int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
     if (vty_path_join(temp, VTY_PATH_MAX, dir, temp_name) != 0) return -1;
 
     for (attempt = 0; attempt < 2; attempt++) {
-        file = CreateFileW(temp, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+        file = CreateFileW(temp, GENERIC_WRITE | DELETE, 0, sa, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY, NULL);
         if (file != INVALID_HANDLE_VALUE) break;
         if (GetLastError() != ERROR_FILE_EXISTS || attempt != 0) return -1;
@@ -282,6 +284,57 @@ done:
     if (rc != 0) {
         DeleteFileW(temp);
     }
+    return rc;
+}
+
+int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
+                                const wchar_t *temp_name,
+                                const uint8_t *data, DWORD len)
+{
+    return write_file_atomic_internal(dir, final_name, temp_name, data, len,
+                                      NULL);
+}
+
+int vty_write_file_atomic_acl(const wchar_t *dir, const wchar_t *final_name,
+                              const wchar_t *temp_name, const uint8_t *data,
+                              DWORD len, VtyAclProfile profile)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    SECURITY_ATTRIBUTES sa;
+    const wchar_t *sddl;
+    int rc;
+
+    sddl = vty_acl_sddl(profile);
+    if (sddl == NULL) return -1;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, SDDL_REVISION_1, &sd, NULL)) {
+        return -1;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    rc = write_file_atomic_internal(dir, final_name, temp_name, data, len,
+                                    &sa);
+    LocalFree(sd);
+    return rc;
+}
+
+int vty_path_rename_replace(const wchar_t *source, const wchar_t *target)
+{
+    HANDLE file;
+    int rc;
+
+    if (source == NULL || target == NULL || source[0] == L'\0' ||
+        target[0] == L'\0') {
+        return -1;
+    }
+    file = CreateFileW(source, DELETE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return -1;
+    rc = vty_replace_by_handle(file, target);
+    CloseHandle(file);
     return rc;
 }
 

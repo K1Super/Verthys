@@ -77,6 +77,40 @@ static void test_acl_profiles(void)
     CHECK_EQ_INT(vty_acl_verify_path_ex(dir_b, VTY_ACL_PROFILE_SECURITY_DIR, 0),
                  0);
 
+    /* 服务请求日志目录：Administrators 完全控制，Users 只读。 */
+    CHECK_EQ_INT(
+        vty_acl_apply_path_ex(dir_a, VTY_ACL_PROFILE_AUDIT_DIR, 0), 0);
+    CHECK_EQ_INT(
+        vty_acl_verify_path_ex(dir_a, VTY_ACL_PROFILE_AUDIT_DIR, 0), 1);
+    CHECK_EQ_INT(vty_acl_verify_path_ex(dir_a, VTY_ACL_PROFILE_SECURITY_DIR, 0),
+                 0);
+    {
+        wchar_t key_file[VTY_PATH_MAX];
+        HANDLE file;
+        DWORD written = 0;
+        uint8_t key[32];
+
+        memset(key, 0x5A, sizeof(key));
+        CHECK_EQ_INT(vty_path_join(key_file, VTY_PATH_MAX, dir_b,
+                                   L"audit_hmac.key"),
+                     0);
+        file = CreateFileW(key_file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+        CHECK(file != INVALID_HANDLE_VALUE);
+        if (file != INVALID_HANDLE_VALUE) {
+            CHECK(WriteFile(file, key, (DWORD)sizeof(key), &written, NULL));
+            CloseHandle(file);
+        }
+        CHECK_EQ_INT(
+            vty_acl_apply_path_ex(key_file, VTY_ACL_PROFILE_AUDIT_KEY, 0), 0);
+        CHECK_EQ_INT(
+            vty_acl_verify_path_ex(key_file, VTY_ACL_PROFILE_AUDIT_KEY, 0), 1);
+        CHECK_EQ_INT(
+            vty_acl_verify_path_ex(key_file, VTY_ACL_PROFILE_STATE_FILE, 0), 0);
+        (void)vty_acl_force_admin_full(key_file);
+        (void)DeleteFileW(key_file);
+    }
+
     (void)vty_acl_force_admin_full(dir_a);
     (void)vty_acl_force_admin_full(dir_b);
     test_remove_tree(dir_a);

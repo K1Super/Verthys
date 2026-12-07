@@ -1733,3 +1733,90 @@ S-10 的执行状态。按用户作为项目决策人的明示要求，P4 阶段
 K 项状态：K-11 沿用 P2b-7（网关拒绝写本地链）；K-12 的服务请求日志尚未实现，
 本轮不宣称 K-12 通过，待 P5-2/P5-3 完成后按服务日志实测补记。
 
+### 12.31 P5-2 服务请求日志与协议 v2（2026-12-07）
+
+范围：`security-service` 协议与请求日志链、服务状态与 Setup 迁移、probe 与集成
+测试；host 侧只同步 `PROTOCOL_VERSION = 2`，会签接线留给 P5-3。
+
+实现：
+
+- 协议 v2：新增 `AUDIT_APPEND`（命令值 9）；请求 96B（长度前缀 + magic
+  `VTSA` + 版本 + 命令 + request_id/kind/result/object_hash/object_count/
+  session_id/timestamp），响应 192B（128B 字段 + 64B ECDSA P-256 签名，
+  签名覆盖前 128B）；magic `VTSr`。
+- 请求日志：`%ProgramData%\Verthys\Audit\request.log`，记录为
+  `u32 payload_len + JSON 行 + HMAC-SHA256(key, JSON 行)`；JSON 含
+  `scope=request`、seq、ts、request_id、kind、result、object_hash、
+  object_count、session_id、prev_hash；不含路径、口令或密钥。
+- 链校验：启动枚举当前文件与 `request.log.<首条序号>`，逐文件验证 HMAC、
+  文件内序号连续与 prev_hash 链接，再按首条序号排序验证跨文件 `seq+1`
+  与 prev_hash 相接；当前文件非空时必须是链尾；仅当前文件时首序号必须为 1。
+- 轮转：单文件 16MB、保留 8 个；当前文件原子重命名为
+  `request.log.<首条序号>`，不再多步移位；命名冲突返回 fatal，rename 失败
+  按可重试处理。
+- 状态与密钥：`security_dir\audit_state.bin` 96B（64B payload + HMAC，
+  magic `VTAU`）保存 sequence 与 last_hmac；HMAC 密钥
+  `%ProgramData%\Verthys\Security\audit_hmac.key` 生产创建即应用
+  `AUDIT_KEY` SDDL（仅 SYSTEM:F），启动清理 `.tmp`。
+- 启动校验与失败姿态：末条与状态不一致、日志/状态缺失、密钥缺失或切换
+  均写事件 3010、置内存 anomaly、注册表 `AuditAnomaly=1`，但不阻断服务
+  启动；AUDIT_APPEND 返回 UNAVAILABLE，其余命令继续。
+- 写入失败分级：sequence/payload/HMAC/persist/半写为 fatal；log_size、
+  轮转 I/O、未写入任何字节的打开失败为可重试；连续 3 次可重试失败升级为
+  anomaly 并按 ERROR 写 3005；成功后清零计数。运行时升级由
+  `pipe_server.c` 的 `refresh_audit_anomaly` 补写注册表，正常路径不触碰。
+- Setup 迁移：安装替换 exe 后把协议锚点 1→2（仅明确 1→2）；
+  `SetupRegistryBackup` 纳入 protocol；回滚先恢复注册表再启动旧服务；
+  orphan/reset-state 归档 Audit 目录。
+- host：`security_service_client.rs` 的 `PROTOCOL_VERSION` 改为 2。
+
+对 06 §2.3/2.4 的实现细化：
+
+1. 响应由 128B 调整为 192B：128B 字段包含 status、request_id、sequence、
+   server_time、prev_hash、hmac 已占满，必须另加 64B 签名；签名覆盖前
+   128B，host 验签后再信任字段。
+2. 轮转文件名携带该文件首条记录序号，启动按内容与名称一致性、跨文件
+   序号连续性校验；允许“轮转完成但新当前文件尚未写入”的崩溃窗口。
+3. `audit_state.bin` 用独立 HMAC 状态文件保存链尾，防止只删日志即回到
+   旧序号；仅删最旧轮转文件与保留策略等价，不视为篡改。
+4. `AuditAnomaly` 为 DWORD 注册表值，启动与运行时异常都会刷新为 1，
+   重启成功加载后回到 0。
+5. test-console 模式不应用密钥 ACL（临时目录归属当前用户）；生产路径
+   由 `vty_write_file_atomic_acl` 在创建时应用 `AUDIT_KEY` SDDL。
+
+验证（已执行）：
+
+- Debug 单测：732 passed / 0 failed / 1 skipped；`test_audit_chain.c` 覆盖
+  追加/重载、尾部篡改、删日志、删状态、缺密钥、轮转、轮转文件篡改、
+  删中间轮转文件、头部截断、状态 HMAC 篡改、轮转崩溃窗口、非法 kind、
+  连续非致命失败阈值（含成功清零与重载恢复）。
+- 集成：96 passed / 0 failed；I16 删除日志后启动、I17 篡改日志、I18
+  运行时连续失败刷新注册表并在重启后恢复。
+- 生产 Debug/Release 构建通过；测试目录 Release ctest 1/1 passed。
+- 结构：`audit_chain.c` 有效代码行约 779（总 905 − 空行 76 − 注释行 50，
+  PowerShell 计数），单一“服务请求日志”领域，公开面 8 个函数，未达
+  800 行预警阈值，本次为新增单一职责文件。
+
+独立复审（只读，审查者未参与实现）：最终裁决「通过」，无阻断、严重、一般
+与建议。前一轮「可合并（附建议）」的两项一般问题已修复并经增量复审确认：
+运行时注册表刷新无句柄/锁问题、成功清零有回归保护、I18 覆盖运行时而非启动
+刷新、恢复语义注释准确。未做 3005 事件级别的运行断言，列为人工核验项。
+
+K 项状态：
+
+- K-06 通过：单测删日志/删状态 + 集成 I16；事件 3010 由单测消息表验证，
+  `AuditAnomaly=1` 由集成断言。
+- K-07 通过：单测尾部/轮转文件/头部/状态篡改；集成 I17。
+- K-15 通过：JSON `scope=request`，无路径、口令与密钥；单测断言日志内容。
+- K-14 未宣称通过：ACL 单测与安装断言已就绪，当前会话非管理员令牌，
+  AUDIT_DIR/AUDIT_KEY 用例 skipped；待提权环境执行或按环境限制记录风险。
+- K-12 未宣称通过：服务端协议已就绪，需 P5-3 host 会签接线后按真实
+  unlock/export 请求日志实测。
+
+未覆盖：K-14 管理员 ACL 实测；K-12 真实 unlock/export 会签；3005 事件
+级别的运行断言；test-console 模式不覆盖生产密钥 ACL 创建路径。
+
+待决：K-14 在提权环境补跑，或由用户按环境限制记录风险接受（责任人：
+用户/作者）。
+
+

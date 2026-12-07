@@ -187,7 +187,7 @@ P4 阶段门禁：S-01 至 S-12、B-03、独立复审与当前环境可执行的
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
 | P5-1 本地链关联字段 | `audit_log.rs` 增加 request_id 关联 | K-11、K-12 通过。已完成 schema 与生成器：`AuditEvent.request_id`（`serde(default)` + 空值跳过，旧链字节级兼容）、`with_request_id`、`new_request_id`/`request_id_hex` 与 3 个单测；host 762 tests + clippy 通过。K-11 沿用 P2b-7 结论；K-12 需服务日志（P5-2/P5-3）才能完整验证，本轮不宣称通过。证据见 §12.30 |
-| P5-2 服务请求日志 | `security-service/src/audit_chain.c`、`AUDIT_APPEND` | 独立长度前缀消息；协议版本 +1；K-06、K-07、K-12、K-14、K-15 通过 |
+| P5-2 服务请求日志 | `security-service/src/audit_chain.c`、`AUDIT_APPEND` | 已完成：协议 v2（请求 96B / 响应 192B，magic `VTSA`/`VTSr`，响应 ECDSA P-256 签名覆盖前 128B）；`request.log` 长度前缀 + JSON + HMAC-SHA256 链、16MB×8 按首条序号命名轮转、启动跨文件校验；`audit_state.bin` 与 SYSTEM-only 密钥；连续非致命写入失败阈值与运行时 `AuditAnomaly` 刷新；Setup 协议锚点 1→2 迁移与回滚备份。K-06、K-07、K-15 通过；K-14 实现与测试已就绪，本机非提权环境 ACL 用例 skipped，未宣称通过；K-12 待 P5-3 会签接线后实测。证据见 §12.31 |
 | P5-3 unlock/export 会签 | host 网关 + 服务协议 | K-12 通过 |
 | P5-4 export/unlock 持久配额 | `QUOTA_TAKE`、machine_state 扩展 | 64B 扩展结构；K-08、K-09、K-16 通过 |
 | P5-5 审计失败姿态 | 网关 + worker/service | K-10 通过 |

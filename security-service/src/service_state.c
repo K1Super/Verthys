@@ -46,7 +46,15 @@ static int fill_security_paths(VtyServicePaths *paths)
         vty_path_join(paths->signing_key_file, VTY_PATH_MAX,
                       paths->security_dir, VTY_SIGNING_KEY_FILE_NAME) != 0 ||
         vty_path_join(paths->temp_file, VTY_PATH_MAX, paths->security_dir,
-                      VTY_MS_TEMP_FILE_NAME) != 0) {
+                      VTY_MS_TEMP_FILE_NAME) != 0 ||
+        vty_path_join(paths->audit_key_file, VTY_PATH_MAX,
+                      paths->security_dir, VTY_AUDIT_KEY_FILE_NAME) != 0 ||
+        vty_path_join(paths->audit_state_file, VTY_PATH_MAX,
+                      paths->security_dir, VTY_AUDIT_STATE_FILE_NAME) != 0 ||
+        vty_path_join(paths->audit_dir, VTY_PATH_MAX, paths->parent_dir,
+                      VTY_AUDIT_DIR_NAME) != 0 ||
+        vty_path_join(paths->audit_log_file, VTY_PATH_MAX, paths->audit_dir,
+                      VTY_AUDIT_LOG_FILE_NAME) != 0) {
         return -1;
     }
     return 0;
@@ -125,6 +133,10 @@ int vty_service_paths_ensure_dirs(const VtyServicePaths *paths, int test_mode)
                    test_mode) != 0) {
         return -1;
     }
+    if (ensure_dir(paths->audit_dir, VTY_ACL_PROFILE_AUDIT_DIR, test_mode) !=
+        0) {
+        return -1;
+    }
     return 0;
 }
 
@@ -134,7 +146,9 @@ int vty_service_paths_verify_dirs(const VtyServicePaths *paths, int test_mode)
     if (!vty_path_is_directory(paths->parent_dir) ||
         !vty_path_has_reparse(paths->parent_dir, 0) ||
         !vty_path_is_directory(paths->security_dir) ||
-        !vty_path_has_reparse(paths->security_dir, 0)) {
+        !vty_path_has_reparse(paths->security_dir, 0) ||
+        !vty_path_is_directory(paths->audit_dir) ||
+        !vty_path_has_reparse(paths->audit_dir, 0)) {
         return -1;
     }
     if (!test_mode) {
@@ -146,28 +160,47 @@ int vty_service_paths_verify_dirs(const VtyServicePaths *paths, int test_mode)
                                 VTY_ACL_PROFILE_SECURITY_DIR) == 0) {
             return -1;
         }
+        if (vty_acl_verify_path(paths->audit_dir,
+                                VTY_ACL_PROFILE_AUDIT_DIR) == 0) {
+            return -1;
+        }
     }
     return 0;
 }
 
 int vty_service_paths_harden_files(const VtyServicePaths *paths, int test_mode)
 {
-    const wchar_t *files[3];
+    static const VtyAclProfile profiles[5] = {
+        VTY_ACL_PROFILE_STATE_FILE, VTY_ACL_PROFILE_STATE_FILE,
+        VTY_ACL_PROFILE_STATE_FILE, VTY_ACL_PROFILE_AUDIT_KEY,
+        VTY_ACL_PROFILE_STATE_FILE
+    };
+    const wchar_t *targets[5];
     size_t i;
 
     if (paths == NULL) return -1;
     if (test_mode) return 0;
-    files[0] = paths->state_file;
-    files[1] = paths->state_key_file;
-    files[2] = paths->signing_key_file;
-    for (i = 0; i < 3u; i++) {
-        if (!file_exists(files[i])) continue;
-        if (vty_acl_apply_path(files[i], VTY_ACL_PROFILE_STATE_FILE) != 0) {
+    targets[0] = paths->state_file;
+    targets[1] = paths->state_key_file;
+    targets[2] = paths->signing_key_file;
+    targets[3] = paths->audit_key_file;
+    targets[4] = paths->audit_state_file;
+    for (i = 0; i < 5u; i++) {
+        if (!file_exists(targets[i])) continue;
+        if (vty_acl_apply_path(targets[i], profiles[i]) != 0) {
             return -1;
         }
     }
     if (file_exists(paths->temp_file)) {
         (void)DeleteFileW(paths->temp_file);
+    }
+    {
+        wchar_t audit_key_temp[VTY_PATH_MAX];
+        if (vty_path_join(audit_key_temp, VTY_PATH_MAX, paths->security_dir,
+                          VTY_AUDIT_KEY_FILE_NAME L".tmp") == 0 &&
+            file_exists(audit_key_temp)) {
+            (void)DeleteFileW(audit_key_temp);
+        }
     }
     return 0;
 }
@@ -354,6 +387,95 @@ static int load_machine_state(VtyServiceContext *ctx)
     return 0;
 }
 
+static int audit_log_any_exists(const VtyServicePaths *paths)
+{
+    wchar_t path[VTY_PATH_MAX];
+    uint32_t i;
+
+    if (paths == NULL) return 0;
+    if (file_exists(paths->audit_log_file)) return 1;
+    for (i = 1; i < VTY_AUDIT_LOG_MAX_FILES; i++) {
+        if (swprintf_s(path, VTY_PATH_MAX, L"%ls.%lu",
+                       paths->audit_log_file, (unsigned long)i) < 0) {
+            continue;
+        }
+        if (file_exists(path)) return 1;
+    }
+    return 0;
+}
+
+/*
+ * 初始化服务请求日志：
+ *   - 无密钥且无任何日志/状态：首次生成 SYSTEM-only HMAC 密钥；
+ *   - 密钥缺失但已有日志/状态：不生成新密钥，链不可用并写 3010；
+ *   - 启动校验失败不阻断服务，只置异常标志供安全面板读取。
+ */
+static int init_audit_chain(VtyServiceContext *ctx, HKEY registry,
+                            int test_mode)
+{
+    uint8_t key[32];
+    uint8_t acc = 0;
+    size_t i;
+    int have_key = 0;
+
+    memset(key, 0, sizeof(key));
+    if (file_exists(ctx->paths.audit_key_file)) {
+        if (vty_read_file_exact(ctx->paths.audit_key_file, key, 32u, 32u) ==
+            0) {
+            for (i = 0; i < 32u; i++) acc |= key[i];
+            if (acc != 0) have_key = 1;
+        }
+        if (!have_key) vty_secure_zero(key, sizeof(key));
+    }
+
+    if (!have_key && !file_exists(ctx->paths.audit_state_file) &&
+        !audit_log_any_exists(&ctx->paths)) {
+        if (vty_random_bytes(key, sizeof(key)) == 0) {
+            int write_rc;
+            if (test_mode) {
+                write_rc = vty_write_file_atomic(
+                    ctx->paths.security_dir, VTY_AUDIT_KEY_FILE_NAME, key,
+                    (DWORD)sizeof(key));
+            } else {
+                write_rc = vty_write_file_atomic_acl(
+                    ctx->paths.security_dir, VTY_AUDIT_KEY_FILE_NAME,
+                    VTY_AUDIT_KEY_FILE_NAME L".tmp", key, (DWORD)sizeof(key),
+                    VTY_ACL_PROFILE_AUDIT_KEY);
+            }
+            if (write_rc == 0) {
+                if (test_mode ||
+                    vty_acl_apply_path(ctx->paths.audit_key_file,
+                                       VTY_ACL_PROFILE_AUDIT_KEY) == 0) {
+                    have_key = 1;
+                } else {
+                    (void)DeleteFileW(ctx->paths.audit_key_file);
+                }
+            }
+        }
+        if (!have_key) {
+            vty_event_log(EVENTLOG_ERROR_TYPE, 3010,
+                          L"audit HMAC key create failed");
+            vty_secure_zero(key, sizeof(key));
+        }
+    }
+
+    if (vty_audit_chain_init(&ctx->audit, ctx->paths.audit_dir,
+                             ctx->paths.security_dir,
+                             have_key ? key : NULL, 1) != 0) {
+        vty_secure_zero(key, sizeof(key));
+        return -1;
+    }
+    vty_secure_zero(key, sizeof(key));
+
+    if (vty_audit_chain_load(&ctx->audit) != 0) {
+        (void)vty_registry_write_dword(registry, VTY_SVC_REG_AUDIT_ANOMALY,
+                                       1u);
+        return 0;
+    }
+    (void)vty_registry_write_dword(registry, VTY_SVC_REG_AUDIT_ANOMALY, 0u);
+    return 0;
+}
+
 static int import_signing_key(VtyServiceContext *ctx, const uint8_t *priv,
                               DWORD priv_len)
 {
@@ -536,6 +658,9 @@ VtyServiceInitResult vty_service_context_init(VtyServiceContext *ctx,
     if (vty_service_paths_harden_files(&ctx->paths, cfg->test_mode) != 0) {
         goto done;
     }
+    if (init_audit_chain(ctx, registry, cfg->test_mode) != 0) {
+        goto done;
+    }
 
     if (anchor_state) {
         if (!ctx->anchors.generation_present ||
@@ -619,6 +744,7 @@ void vty_service_context_cleanup(VtyServiceContext *ctx)
     vty_ecc_free_key(&ctx->signing_key);
     ctx->signing_pub_len = 0;
     vty_machine_state_destroy(&ctx->state);
+    vty_audit_chain_destroy(&ctx->audit);
     vty_secure_zero(ctx->signing_pub_blob, sizeof(ctx->signing_pub_blob));
     if (ctx->stop_event != NULL) {
         CloseHandle(ctx->stop_event);

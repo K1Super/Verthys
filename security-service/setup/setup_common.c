@@ -20,6 +20,10 @@ void read_registry_backup(HKEY key, SetupRegistryBackup *backup)
                                  backup->install_path, VTY_PATH_MAX) == 0) {
         backup->install_path_present = 1;
     }
+    if (vty_registry_read_dword(key, VTY_SVC_REG_PROTOCOL_VERSION,
+                                &backup->protocol) == 0) {
+        backup->protocol_present = 1;
+    }
 }
 
 void restore_registry_backup(HKEY key,
@@ -43,6 +47,12 @@ void restore_registry_backup(HKEY key,
                                         backup->install_path);
     } else {
         (void)vty_registry_delete_value(key, VTY_SVC_REG_INSTALL_PATH);
+    }
+    if (backup->protocol_present) {
+        (void)vty_registry_write_dword(key, VTY_SVC_REG_PROTOCOL_VERSION,
+                                       backup->protocol);
+    } else {
+        (void)vty_registry_delete_value(key, VTY_SVC_REG_PROTOCOL_VERSION);
     }
 }
 
