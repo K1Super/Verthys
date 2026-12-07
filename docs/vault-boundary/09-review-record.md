@@ -1704,3 +1704,32 @@ S-10 的执行状态。按用户作为项目决策人的明示要求，P4 阶段
 3. 任一项失败即重开 P4 门禁并停止发布；修复后重新执行。
 
 决策人：用户（项目所有者）；日期：2026-12-07。P5 自此启动。
+
+### 12.30 P5-1 本地链 request_id 关联（2026-12-07）
+
+范围：`verthys-tauri/src-tauri/src/util/security/audit_log.rs`，仅增加跨链关联
+字段与生成器，不改变任何既有审计写入路径。
+
+实现：
+
+- `AuditEvent` 新增 `request_id: Option<String>`，`#[serde(default)]` 与空值
+  跳过序列化；旧日志重序列化字节不变，HMAC 链验证兼容。
+- 新增 `AuditEvent::with_request_id`、`new_request_id() -> Result<[u8;16],String>`
+  （getrandom，失败返回 Err，敏感操作 fail-closed）与 `request_id_hex()`
+  （32 位小写 hex）。
+- request_id 非空时进入事件 JSON，因此参与 HMAC 输入；篡改该字段即链验证失败。
+
+验证（已执行）：
+
+- `cargo test --lib audit_log::tests`：9/9 通过（含新增 3 个）。
+- `cargo test --lib`：762 passed / 2 ignored / 0 failed。
+- `cargo clippy --all-targets -- -D warnings`：通过。
+
+独立复审（只读，审查者未参与实现）：裁决可合并（附建议），无阻断与严重项。
+已核验：老日志字节级兼容、request_id 参与 HMAC 且篡改可检、无敏感信息泄露、
+无遗漏构造点。建议在 host 审计写入点生成并使用 request_id，并将服务请求日志
+与本地链按 `(session_id, request_id)` 关联——该接线属 P5-3 范围。
+
+K 项状态：K-11 沿用 P2b-7（网关拒绝写本地链）；K-12 的服务请求日志尚未实现，
+本轮不宣称 K-12 通过，待 P5-2/P5-3 完成后按服务日志实测补记。
+

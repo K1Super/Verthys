@@ -239,6 +239,12 @@ pub struct AuditEvent {
     pub timestamp: String,
     /// 会话 ID（进程启动时生成，用于关联同一会话的事件）
     pub session_id: String,
+    /// 敏感操作请求标识（16 字节 CSPRNG 随机数的 32 位小写 hex）
+    ///
+    /// 与安全服务请求日志的 request_id 一一对应，用于跨链关联。
+    /// 为空时跳过序列化：既有记录重新序列化后字节不变，链验证保持兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// 操作来源（用户/系统/自动巡检）
     pub source: String,
     /// 资源标识哈希（SHA-256 前 16 字符，hex）
@@ -363,12 +369,19 @@ impl AuditEvent {
             event_type,
             timestamp: chrono::Utc::now().to_rfc3339(),
             session_id: session_id.to_string(),
+            request_id: None,
             source: source.to_string(),
             resource_hash: String::new(),
             result,
             detail: None,
             extensions: None,
         }
+    }
+
+    /// 关联安全服务请求日志的 request_id（hex 形式）
+    pub fn with_request_id(mut self, request_id: &str) -> Self {
+        self.request_id = Some(request_id.to_string());
+        self
     }
 
     /// 设置资源标识哈希（从原始路径/名称计算）
@@ -399,6 +412,22 @@ pub fn hash_resource(resource: &str) -> String {
     hasher.update(resource.as_bytes());
     let hash = hasher.finalize();
     hash.iter().take(8).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// 生成敏感操作的 request_id：16 字节 CSPRNG 随机数。
+///
+/// 随机源不可用时返回 Err；unlock/export 等敏感操作必须 fail-closed，
+/// 不得用可预测值替代。
+pub fn new_request_id() -> Result<[u8; 16], String> {
+    let mut request_id = [0u8; 16];
+    getrandom::getrandom(&mut request_id)
+        .map_err(|e| format!("生成 request_id 失败: {}", e))?;
+    Ok(request_id)
+}
+
+/// request_id 的本地链表示：32 位小写 hex。
+pub fn request_id_hex(request_id: &[u8; 16]) -> String {
+    request_id.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 // ===== HMAC 链式防篡改 =====
@@ -771,6 +800,70 @@ mod tests {
 
         // 链式完整性不受尾读定位影响
         assert!(verify_audit_chain(&log_path, hmac_key).is_ok());
+
+        let _ = std::fs::remove_file(&log_path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// request_id 生成器：随机、16 字节、hex 表示可跨链比对
+    #[test]
+    fn test_request_id_generation_is_unique_hex() {
+        let first = new_request_id().unwrap();
+        let second = new_request_id().unwrap();
+        assert_ne!(first, second, "两次生成必须不同");
+
+        let hex = request_id_hex(&first);
+        assert_eq!(hex.len(), 32, "16 字节对应 32 位 hex");
+        assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(hex, hex.to_ascii_lowercase(), "小写 hex");
+    }
+
+    /// request_id 为空时不进入序列化字节，既有日志链不受影响
+    #[test]
+    fn test_event_without_request_id_skips_field() {
+        let event = AuditEvent::new(
+            AuditEventType::VerthysUnlock,
+            "pid-1",
+            "user",
+            AuditResult::Success,
+        );
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(!json.contains("request_id"));
+    }
+
+    /// request_id 参与 HMAC：写入后可验链，篡改即失败
+    #[test]
+    fn test_request_id_joins_chain_and_tamper_fails() {
+        let dir =
+            std::env::temp_dir().join(format!("verthys_audit_request_id_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("request_id.log");
+        let hmac_key = b"request_id_chain_key";
+
+        let request_id = new_request_id().unwrap();
+        let hex = request_id_hex(&request_id);
+        let event = AuditEvent::new(
+            AuditEventType::VerthysUnlock,
+            "pid-1",
+            "user",
+            AuditResult::Success,
+        )
+        .with_request_id(&hex);
+        append_audit(&log_path, hmac_key, event).unwrap();
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: AuditLogEntry = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry.event.request_id.as_deref(), Some(hex.as_str()));
+        assert!(verify_audit_chain(&log_path, hmac_key).is_ok());
+
+        // 篡改 request_id 取值：HMAC 链必须失败
+        let tampered = content.replace(&hex, &"0".repeat(32));
+        assert_ne!(content, tampered, "测试前置：request_id 应已写入");
+        std::fs::write(&log_path, tampered).unwrap();
+        assert!(
+            verify_audit_chain(&log_path, hmac_key).is_err(),
+            "request_id 篡改必须导致链验证失败"
+        );
 
         let _ = std::fs::remove_file(&log_path);
         let _ = std::fs::remove_dir(&dir);
