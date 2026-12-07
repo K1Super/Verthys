@@ -1576,3 +1576,60 @@ P4-3 与 P4-4 的原子性：服务目标移除 setup 源后，`service_main.c` 
 
 **P4-3/P4-4/P4-5 裁决**：通过（服务不再含安装源与分发，安装器契约切换到
 `VerthysSetup.exe`，构建与回归通过；安装 E2E 留阶段门禁）。
+
+### 12.27 P4-6 GATE-03 服务导入表白名单通过（2026-12-07）
+
+范围：`security-service/src/util_acl.c`、`util_fs.c`、`setup/setup_acl_force.c`（新增）、
+`setup/setup_main.c`、`setup/setup_internal.h`、`CMakeLists.txt`、`tests/CMakeLists.txt`。
+目标：常驻服务导入表不含服务控制、特权调整、安装复制与 `MoveFileExW` 等禁止符号，
+同时不削弱运行时 ACL、状态持久化与安装器所有权修复。
+
+实现：
+
+- `vty_acl_force_admin_full` 从运行时 `util_acl.c` 迁到 `setup/setup_acl_force.c`；
+  `util_privilege.c` 只编入 `verthys_setup_core`。运行时 ACL 的
+  `vty_acl_apply_path_ex`/`apply_registry_ex` 不再启用 `SeRestore`：服务以
+  LocalSystem 运行，设置 owner 为自身 SID 不需要该特权。
+- Setup 在管理员校验后、命令分发前调用 `vty_enable_acl_privileges`，统一启用
+  `SeRestore` 与 `SeTakeOwnership`；安装器以提权管理员而非 SYSTEM 运行，改
+  owner 为 SYSTEM 必须保留该能力。
+- `util_fs.c` 原子写由 `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` 改为同句柄
+  `SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=TRUE)`，临时文件以
+  `GENERIC_WRITE|DELETE` 打开，重命名前 `FlushFileBuffers`，重命名后刷新父目录；
+  父目录刷盘失败返回错误并注明“重命名已提交、持久性未确认”。
+- 测试目标链接 `verthys_setup_core` 以取得安装器专用所有权修复函数；运行时、
+  探针与夹具仍只链接运行时核心。
+
+验证（均实际执行）：
+
+- Debug `-TestHooks -RunTests`：全部目标构建，ctest 1/1；`test_state_store` 覆盖
+  首次创建与覆盖写，`test_acl` 覆盖 ACL 应用/校验与所有权修复。
+- Release `-NoSign`：全部目标构建。
+- `tests/service/integration.ps1`：64/64 PASS（I1–I15，含状态持久化、ACL、
+  Tier-1/Tier-2 读回与 fail-closed）。
+- `run_gates.ps1 -Only GATE-03 -Enforce`：PASS，无禁止符号；GATE-13 同轮 PASS。
+- B-03 负控：临时用 `System32\sc.exe` 替换 Release 服务二进制，GATE-03 FAIL 并列出
+  `OpenSCManagerW`、`CreateServiceW` 等 7 个符号；恢复后哈希与 artifacts 一致，
+  GATE-03 再 PASS。
+- `VerthysSetup.exe /status` 非提升退出 3，Setup 入口无回归。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 第一轮：拒绝合并。阻断：删除运行时 `SeRestore` 后，安装器（提权管理员）设
+  owner=SYSTEM 会失败，`/install`、`/repair`、`/uninstall` 退出 INSTALL；严重：
+  `FileRenameInfo` 缺少 `WRITE_THROUGH`，掉电可能回退旧状态；一般：既有
+  非 SYSTEM owner 的运行时接管能力下降。
+- 修复：Setup 分发前启用 SeRestore/SeTakeOwnership；重命名后刷新父目录，失败即
+  返回错误；运行时 owner=SYSTEM 属自 SID 赋值，无需 SeRestore。
+- 第二轮：可合并（附建议），无阻断、无严重、无一般；建议明确“重命名已提交但
+  刷盘失败”的语义，已在代码注释中写明按失败处理、重试覆盖同内容。
+
+未覆盖 / 待决：
+
+- 提权 `/install`/`/uninstall`/`/repair` 实跑需干净 VM，与 S-02/S-04/S-09/S-10
+  一并留 P4 阶段门禁。
+- 非 NTFS 目录的父目录刷盘行为未实测；状态目录固定在 NTFS 本地卷。
+- 完整 `build_production.ps1` 与远端 CI 未执行（未推送）。
+
+**P4-6 裁决**：通过（服务导入表白名单收紧且无禁止符号，安装器特权与状态
+持久化语义保持，B-03 负控成立）。

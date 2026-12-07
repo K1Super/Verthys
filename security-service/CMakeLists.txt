@@ -122,7 +122,6 @@ set(VERTHYS_SERVICE_SOURCES
     src/util_fs.c
     src/util_misc.c
     src/util_sid.c
-    src/util_privilege.c
     src/util_acl.c
     src/util_registry.c
     src/util_process.c
@@ -174,6 +173,7 @@ set(VERTHYS_SETUP_SOURCES
     setup/setup_common.c
     setup/setup_service.c
     setup/setup_fs.c
+    setup/setup_acl_force.c
     setup/setup_ping.c
     setup/setup_driver.c
     setup/setup_commands.c
@@ -225,6 +225,7 @@ verthys_apply_hardening(verthys_security_svc)
 # 安装器核心与独立 VerthysSetup.exe：安装/卸载/修复逻辑不再依赖服务 exe。
 add_library(verthys_setup_core STATIC
     ${VERTHYS_SETUP_SOURCES}
+    src/util_privilege.c
 )
 target_include_directories(verthys_setup_core PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

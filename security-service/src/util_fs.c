@@ -168,6 +168,67 @@ done:
     return rc;
 }
 
+/*
+ * 句柄级原子替换。常驻服务的导入表不允许出现安装器使用的
+ * MoveFileExW；FILE_RENAME_INFO 在同一句柄上完成替换，语义等价。
+ */
+static int vty_replace_by_handle(HANDLE file, const wchar_t *target)
+{
+    size_t chars;
+    size_t bytes;
+    FILE_RENAME_INFO *info;
+    BOOL ok;
+
+    chars = wcslen(target);
+    if (chars == 0 ||
+        chars > (0xFFFFFFFFu - sizeof(FILE_RENAME_INFO)) / sizeof(wchar_t)) {
+        return -1;
+    }
+    bytes = sizeof(FILE_RENAME_INFO) + chars * sizeof(wchar_t);
+    info = (FILE_RENAME_INFO *)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, bytes);
+    if (info == NULL) return -1;
+    info->ReplaceIfExists = TRUE;
+    info->RootDirectory = NULL;
+    info->FileNameLength = (DWORD)(chars * sizeof(wchar_t));
+    memcpy(info->FileName, target, info->FileNameLength);
+    ok = SetFileInformationByHandle(file, FileRenameInfo, info, (DWORD)bytes);
+    LocalFree(info);
+    return ok ? 0 : -1;
+}
+
+/*
+ * 重命名只保证目录项进入缓存；父目录句柄 FlushFileBuffers 才能把
+ * 目录元数据落盘，达到原 MoveFileExW WRITE_THROUGH 的持久化语义。
+ */
+static int vty_flush_parent_dir(const wchar_t *path)
+{
+    wchar_t dir[VTY_PATH_MAX];
+    size_t len;
+    size_t i;
+    HANDLE handle;
+    BOOL ok;
+
+    len = wcslen(path);
+    if (len == 0 || len >= VTY_PATH_MAX) return -1;
+    memcpy(dir, path, (len + 1) * sizeof(wchar_t));
+    for (i = len; i > 0; i--) {
+        if (dir[i - 1] == L'\\' || dir[i - 1] == L'/') break;
+    }
+    if (i == 0) return -1;
+    if (i == 3 && dir[1] == L':') {
+        dir[3] = L'\0';
+    } else {
+        dir[i - 1] = L'\0';
+    }
+    handle = CreateFileW(dir, GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return -1;
+    ok = FlushFileBuffers(handle);
+    CloseHandle(handle);
+    return ok ? 0 : -1;
+}
+
 int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
                                 const wchar_t *temp_name,
                                 const uint8_t *data, DWORD len)
@@ -190,7 +251,7 @@ int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
     if (vty_path_join(temp, VTY_PATH_MAX, dir, temp_name) != 0) return -1;
 
     for (attempt = 0; attempt < 2; attempt++) {
-        file = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+        file = CreateFileW(temp, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY, NULL);
         if (file != INVALID_HANDLE_VALUE) break;
         if (GetLastError() != ERROR_FILE_EXISTS || attempt != 0) return -1;
@@ -206,12 +267,12 @@ int vty_write_file_atomic_named(const wchar_t *dir, const wchar_t *final_name,
         total += written;
     }
     if (!FlushFileBuffers(file)) goto done;
+    if (vty_replace_by_handle(file, final_path) != 0) goto done;
     CloseHandle(file);
     file = INVALID_HANDLE_VALUE;
-    if (!MoveFileExW(temp, final_path,
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        goto done;
-    }
+    /* 重命名已提交；父目录刷盘失败表示持久性未确认。调用方必须按失败处理，
+     * 重试会以相同内容覆盖，不会产生半写状态。 */
+    if (vty_flush_parent_dir(final_path) != 0) goto done;
     rc = 0;
 
 done:

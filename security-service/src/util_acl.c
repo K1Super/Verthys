@@ -246,7 +246,6 @@ int vty_acl_apply_path_ex(const wchar_t *path, VtyAclProfile profile,
     }
     flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
     if (require_system_owner) {
-        (void)vty_enable_privilege(SE_RESTORE_NAME);
         flags |= OWNER_SECURITY_INFORMATION;
     }
     rc = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, flags,
@@ -307,7 +306,6 @@ int vty_acl_apply_registry_ex(HKEY key, VtyAclProfile profile,
     (void)GetSecurityDescriptorOwner(sd, &owner, &owner_defaulted);
     flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
     if (require_system_owner) {
-        (void)vty_enable_privilege(SE_RESTORE_NAME);
         flags |= OWNER_SECURITY_INFORMATION;
     }
     rc = RegSetKeySecurity(key, flags, sd);
@@ -345,47 +343,4 @@ int vty_acl_apply_registry(HKEY key, VtyAclProfile profile)
 int vty_acl_verify_registry(HKEY key, VtyAclProfile profile)
 {
     return vty_acl_verify_registry_ex(key, profile, 1);
-}
-
-int vty_acl_force_admin_full(const wchar_t *path)
-{
-    const wchar_t *sddl = L"O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-    PSECURITY_DESCRIPTOR sd = NULL;
-    PSID owner = NULL;
-    ACL *dacl = NULL;
-    BOOL owner_defaulted = FALSE;
-    BOOL present = FALSE;
-    BOOL dacl_defaulted = FALSE;
-    BYTE admin_buf[VTY_SID_BUF_BYTES];
-    DWORD admin_len = VTY_SID_BUF_BYTES;
-    PSID admins = (PSID)admin_buf;
-    DWORD rc;
-
-    if (path == NULL || !vty_path_exists(path)) return -1;
-    (void)vty_enable_privilege(SE_TAKE_OWNERSHIP_NAME);
-    (void)vty_enable_privilege(SE_RESTORE_NAME);
-    if (vty_get_well_known_sid(WinBuiltinAdministratorsSid, admins,
-                               &admin_len) != 0) {
-        return -1;
-    }
-    (void)SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT,
-                                OWNER_SECURITY_INFORMATION, admins, NULL, NULL,
-                                NULL);
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl, SDDL_REVISION_1, &sd, NULL)) {
-        return -1;
-    }
-    (void)GetSecurityDescriptorOwner(sd, &owner, &owner_defaulted);
-    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &dacl_defaulted) ||
-        !present || dacl == NULL) {
-        LocalFree(sd);
-        return -1;
-    }
-    rc = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT,
-                               OWNER_SECURITY_INFORMATION |
-                                   DACL_SECURITY_INFORMATION |
-                                   PROTECTED_DACL_SECURITY_INFORMATION,
-                               owner, NULL, dacl, NULL);
-    LocalFree(sd);
-    return rc == ERROR_SUCCESS ? 0 : -1;
 }

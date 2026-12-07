@@ -163,6 +163,10 @@ int driver_remove_payload(const VtyServicePaths *paths, wchar_t *result,
                           size_t result_cap);
 const wchar_t *driver_state_text(void);
 
+/* ---------- setup_acl_force.c ---------- */
+
+int vty_enable_acl_privileges(void);
+
 /* ---------- setup_commands.c ---------- */
 
 int do_install(const SetupOptions *options);

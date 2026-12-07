@@ -72,6 +72,12 @@ int vty_service_setup_main(int argc, wchar_t **argv)
      * 再校验服务 exe 的发布者；/uninstall 不做链校验，保证根缺失或
      * 链损坏时仍能完成卸载。
      */
+    /*
+     * 安装器以提权管理员运行而非 SYSTEM；把 owner 改成 SYSTEM 需要
+     * SeRestore/SeTakeOwnership。运行时服务不启用这两个特权。
+     */
+    (void)vty_enable_acl_privileges();
+
     switch (options.command) {
     case SETUP_INSTALL:
         return do_install(&options);

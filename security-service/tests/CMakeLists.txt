@@ -25,6 +25,7 @@ target_include_directories(verthys_service_tests PRIVATE
 )
 target_link_libraries(verthys_service_tests PRIVATE
     verthys_service_core
+    verthys_setup_core
     advapi32 shell32 ole32 bcrypt
 )
 target_compile_definitions(verthys_service_tests PRIVATE
