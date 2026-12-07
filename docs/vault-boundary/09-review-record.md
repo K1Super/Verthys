@@ -851,3 +851,37 @@ Rust 测试（src-tauri 与 worker 全量）、`clippy -D warnings`、前端 vit
 - 上述均为范围外或后续阶段事项，不改变 P1-8 的通过结论。
 
 **P1-8 签署**：在声明的构建、安装、host E2E 与远端 CI 覆盖范围内通过；P1 阶段发布门禁的真实 Actions 条件已闭环。签署日期 2026-12-07，维护人 K1Super。
+
+### 12.16 P2a 基础网关与默认拒绝（2026-12-07）
+
+范围：`policy.toml` 164 条命令、`classification.md` 85 条 S/W、`policy_parse.rs` 与 `build.rs` 构建期校验、`authorize/args/quota` 授权原语，以及 GATE-04/05/11/12 的门禁强制化。P2b 的运行时接线（逐命令 `authorize`、grant 签发、原生确认、`QuotaCharge` 扣减、前端 IPC、审计、`HardeningState`）不在本轮。
+
+#### 12.16.1 证据
+
+| 项 | 结果 |
+| --- | --- |
+| 策略一致性 | `policy.toml` 164 = `generate_handler!` 164 = `permissions/app.toml` allow 164；GATE-04/05/12 PASS |
+| 分类台账 | 85 条 S/W；GATE-11 对 class/confirm/reduces 逐行比对 PASS |
+| 网关单测 | 42 passed：策略解析/不变式、参数校验、授权决策、grant、配额 |
+| 全量回归 | src-tauri 737 passed / 2 ignored；`clippy -D warnings` 通过 |
+| 本地门禁 | `run_gates.ps1 -Enforce -Only GATE-04,GATE-05,GATE-11,GATE-12` 全 PASS；`run_ci.ps1`（docs/AST/constants）通过；workflow YAML 解析通过 |
+| 远端 CI | `e6f7db1`：docs、core-build-test（clang-tidy/ast-redline/build-and-test）、rust-frontend-check（rust-and-frontend/local-script-smoke）全绿；新增 gateway gate 位于 clippy 之后，确保 `gen/schemas/acl-manifests.json` 已生成 |
+
+#### 12.16.2 独立评审与处置
+
+两路独立评审首轮均「拒绝合并」：
+
+- 阻断：网关门禁置于 Rust 构建之前，GATE-12 读取的 `gen/schemas/acl-manifests.json` 在干净 checkout 不存在；已移到 `Clippy gate` 之后并删除 `local-script-smoke` 重复步骤。
+- 严重：流式命令缺少 `stream_grant`；三个导入/还原 start 缺 `confirm=true`；GATE-11 未比对台账字段。已分别改为 `photo_full_next/cancel`、`video_stream_close`、`photo_export_cancel`、`photo_restore_cancel` 的 `grant="stream"`，补三个 start 的确认，GATE-11 解析台账三列逐行比对。
+- 一般：新增 `allowed_when_locked`（仅 `verthys_wal_recover`）；受限模式拦截 R/W/F/S/U；export/import 补 `args.path="optional"`；`03 §3.9/§4.5` 与 `08 P2a-4` 文档对齐。
+
+复审两路均「通过（P2a 范围内）」。
+
+#### 12.16.3 遗留（P2b）
+
+- `authorize` 尚未被任何命令调用；grant 签发、原生确认、`QuotaCharge` 扣减均未接线。
+- `confirm_when`（unlock 的 recovery/rebind、create 的 overwrite）尚未执行。
+- `gc_orphan_chunks`/`compact_storage` 是否需启动期调用待 P2b 核实；当前仅 `verthys_wal_recover` 允许锁定态。
+- P2b 接线完成后删除 gateway 的 `dead_code` 豁免。
+
+**P2a 裁决**：通过（P2a 范围内）。P2 阶段门禁仍需 P2b 完成 G-01 至 G-19 后签署。

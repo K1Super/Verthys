@@ -123,11 +123,11 @@ P1 阶段门禁：W-01 至 W-14、B-01/02/07/08/09/10、P1-R1/R2/R4、全量回�
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P2a-1 网关核心 | `src-tauri/src/security/gateway/{policy,authorize,args,grant,quota}.rs` | 单元测试覆盖策略、参数、grant、配额 |
-| P2a-2 全量策略登记 | `policy.toml` | 与 `generate_handler!` 完全一致 |
-| P2a-3 分类台账定稿 | `classification.md` | 每条 S/W 有理由；降级命令全部 S/I + confirm |
+| P2a-1 网关核心 | `src-tauri/src/security/gateway/{policy,authorize,args,grant,quota}.rs` | 单元测试覆盖策略、参数、grant、配额。已完成：policy/policy_parse/authorize/args/quota + 42 个网关单测（§12.16） |
+| P2a-2 全量策略登记 | `policy.toml` | 与 `generate_handler!` 完全一致。已完成：164 条命令，GATE-05 PASS |
+| P2a-3 分类台账定稿 | `classification.md` | 每条 S/W 有理由；降级命令全部 S/I + confirm。已完成：85 条 S/W，GATE-11 字段逐行比对 PASS |
 | P2a-4 Tauri ACL 校验 | `src-tauri/build.rs`、`permissions/app.toml` | 保留 03 §9.5 单应用权限集；`build.rs` 校验 policy↔app.toml 集合一致；G-17、B-12、B-14 通过；未 allow 命令由框架拒绝 |
-| P2a-5 门禁 04/05/11 | `ci/gates/` | B-04/05/11 通过 |
+| P2a-5 门禁 04/05/11 | `ci/gates/` | B-04/05/11 通过。已完成：GATE-04/05/11/12 `-Enforce` PASS，rust-frontend CI 强制步骤 |
 
 ### 4.2 P2b 授权、确认与配额
 
