@@ -2124,6 +2124,9 @@ K 项终态（P5 范围 K-06 至 K-17）：
 
 ### 12.36 P6 收口与阶段门禁（2026-12-08）
 
+> 本节保留管理员环境前的 P6 初版记录与当时的未执行项；协议 v2 服务
+> 安装后的残余项闭合、缺陷修复与最终矩阵见 §12.37。
+
 范围：Batch 1/2 收口回归、性能对比、发布预检、文档同步、测试后门
 清除与独立复审；不改变实现代码与协议。
 
@@ -2233,5 +2236,126 @@ E2E-14、E2E-12 与安装链未执行，按用户无 VM 指示与残余项风险
 管理员 ACL；E2E-12/14；远端 CI 未触发（未推送）。
 
 待决：无新增；残余项归发布前复核。
+
+### 12.37 P6 残余项闭合：协议 v2 服务 E2E、K-14 与缺陷修复（2026-12-08）
+
+前提：用户提供提权管理员令牌（elevated=True）。本机已安装服务为
+协议 v1；本轮安装本地构建并以 `CN=Verthys`
+（SHA-256 `cbb8aac9…849`）签名的协议 v2 服务（local profile，
+`REQUIRE_SERVICE_SIG=OFF`），安装后 `/status` 显示
+`Protocol version: 2` 且服务运行；v1 二进制与注册表备份在
+`build/service-v1-backup-20261208-023152`。
+
+缺陷修复（真实 E2E 首次驱动发现）：
+
+- 阻断：`security_service_client.rs::decode_quota_response` 把
+  `raw[48..]` 当作保留零区，实际包含 64..127 的 ECDSA 签名，导致
+  host 对真实签名配额响应一律返回“安全服务配额响应格式无效”，
+  unlock/export 全部失败关闭。此前的单测夹具把签名区留空，未能
+  发现。修复为只校验 48..63，并让单测在 64..127 填充非零签名；
+  host 775 tests / 0 failed / 2 ignored、clippy（默认与 e2e_rotate）、
+  Release 构建均通过。
+- 构建元数据：`build_security_service.ps1` 的 artifacts.json 仍写
+  `protocolVersion = 1`，改为 2 并重建产物。
+- 测试夹具：审计清理只接受 `pid-<pid>`，P5-3 的会签会话为
+  `pid-<pid>-<后缀>`，已放宽为前缀匹配；`integration.ps1` 的
+  `Get-RealStateSnapshot` 在 catch 内误用 `$_`（变成 ErrorRecord），
+  已先捕获文件名；rotate E2E 在非交互桌面下无法点击原生确认，新增
+  仅 `debug + e2e_rotate` 且设置 `VERTHYS_E2E_ROTATE` 时生效的测试
+  确认器（release 不编入，GATE-08/10 仍 PASS）。
+
+E2E（真实桌面/真实服务 v2，均实际执行）：
+
+- `gateway-host.ps1`：PASS（G-14 保存对话框、G-02 无手势解锁拒绝、
+  G-05/G-13 原生确认取消、AUDIT 审计；真实 WebView2 IPC）。
+- `rotate-host.ps1`：PASS（create/add_record、普通会话轮换拒绝、
+  module_enable、lock、unlock_recovery、module-locked、cancel、
+  run/abort、run/commit、keyfile attach）。
+- `product.ps1`、`recovery-reseal.ps1`、`compat-host.ps1`：沿用
+  §12.36 的 PASS。
+- worker 父校验：release worker 独立启动 exit=0xE02
+  （`DIR_MISMATCH`）。
+
+K-14（管理员 ACL 实测）：
+
+- `%ProgramData%\Verthys\Security\audit_hmac.key` 所有者
+  `NT AUTHORITY\SYSTEM`，DACL 仅 `SYSTEM FullControl`；提权
+  Administrator 读取被拒绝；`integration.ps1` I0 快照记录
+  `audit_hmac.key:unreadable`。K-14 通过。
+- 服务签名私钥 `service_signing.key` 允许 Administrators 读；管理员
+  属 A3 范围，不影响 K-14 的审计 HMAC 密钥结论。
+
+K-12/E2E-23（真实双链关联）：
+
+- 服务 `request.log` 新增 seq 2..5 的 `scope=request` 记录，含
+  request_id、session_id、object_hash、prev_hash；本地链存在同一
+  request_id 的 `VerthysUnlock` 成功记录，例如
+  `5bd4cac4…a787a8`、`89390829…024051`、`e1e6b942…7da0e`。
+- 会签只证明请求/响应，不证明动作；结论与 ADR-17 一致。
+
+E2E-12：rotate E2E 的 `lock` 步骤执行 `verthys_lock` +
+`worker_destroy` 并通过，worker 进程随锁库销毁，无 K_c/MDEK 驻留
+进程可扫描；未使用独立内存扫描工具。
+
+最终 E2E 矩阵（替代 §12.36 初版）：
+
+| 编号 | 状态 | 证据/限制 |
+| --- | --- | --- |
+| E2E-01 | 通过（组合） | product E2E 核心链 + gateway 真实解锁 + rotate 创建/锁定；宿主导出成功路径由核心链覆盖，确认取消由 G-05 覆盖 |
+| E2E-02 | 通过 | gateway G-02：无 dialog_grant 解锁返回 `E_GATEWAY_GRANT` |
+| E2E-03 | 通过 | gateway G-14 真实文件对话框 + 随后 unlock 成功 |
+| E2E-04 | 通过 | release worker exit=0xE02（`DIR_MISMATCH`） |
+| E2E-05 | 通过 | GATE-02/07：release 无 `verthys.dll` |
+| E2E-06 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受，不记为通过 |
+| E2E-07 | 组合 | I19 + host quota 单测；真实第 4 次导出未驱动（需交互确认） |
+| E2E-08 | 组合 | 服务单测 + I17；本地链篡改由审计单测覆盖 |
+| E2E-09 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受 |
+| E2E-10 | 通过（组合） | host 读回（rotate-host 日志）+ worker/service 读回（P3/I13） |
+| E2E-11 | 组合 | worker lifecycle 单测 + rotate 的 lock/unlock_recovery 实链路 |
+| E2E-12 | 通过（进程销毁） | rotate `lock` 步骤执行 `verthys_lock` + `worker_destroy`；未用内存扫描工具 |
+| E2E-13 | 通过 | compat E2E IME 输入 `你好` |
+| E2E-14 | 组合 | `api_perf_scan_export` 10k 扫描/1k 导出 + 10k 上限单测；真实照片 UI 流程未跑 |
+| E2E-15 | 通过 | rotate E2E 的 run/abort、run/commit、cancel、keyfile 全部 PASS |
+| E2E-16 | 通过 | recovery-reseal 3/3 + rotate `unlock_recovery` 成功 |
+| E2E-17 | 通过 | reseal 核心链 PASS + gateway 原生确认取消（G-05/G-13） |
+| E2E-18 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受 |
+| E2E-19 | 组合 | GATE-09 完整性有效 + P1 历史篡改 KILL；本轮未重做 patch KILL |
+| E2E-20 | 通过 | compat E2E Restricted/拒绝/审计 |
+| E2E-21 | 通过 | gateway G-02/G-14 覆盖 path/dialog grant 拒绝与放行 |
+| E2E-22 | 组合 | stream grant 单测 + P2 历史桌面；本轮未重跑换绑桌面用例 |
+| E2E-23 | 通过 | 服务 request.log 与本地链同 request_id 实测匹配 |
+| E2E-24 | 组合 | 网关配额单测 + I19；真实混合 UI 未跑 |
+| E2E-25 | 通过 | GATE-08/10 扫描无绕过字符串 |
+
+独立复审（2026-12-08，只读，审查者未参与本轮修复）：
+
+- 裁决：有条件通过，无阻断/严重。确认配额解码仍逐项校验
+  magic/version/request_id/nonce/保留字段，修复只把签名区交给
+  `verify_signature`；`E2eRotateConfirmer` 受 debug + e2e_rotate +
+  环境变量三重限制，release 不编入。
+- 一般：配额解码需明确其余字段仍受校验 → 已补注释说明 0..48 逐项
+  校验、48..63 为零、64..127 交给签名验证。
+- 建议：确认器注释需写明 release 不编入 → 已补。
+- 复审未复跑构建/测试/E2E，执行记录以本节为准。
+
+P6 门禁最终裁决：**有条件通过**。除 E2E-14 的真实照片 UI 负载链路
+（1 万张导入/浏览/100 张导出/分类）与 E2E-06/09/18 的 VM 安装链外，
+K-06 至 K-17、宿主协议 v2 E2E、K-14、性能、GATE-01–13 与独立复审
+均通过。E2E-14 以数据面 10k 扫描/1k 导出与 10k 上限单测组合覆盖，
+未跑真实照片 UI；VM 项按用户指示风险接受，不记为已验证。发布前必须
+补跑 E2E-14 UI 与干净 VM 安装链。
+
+验证（均实际执行）：
+
+- host：775 tests / 0 failed / 2 ignored；clippy（默认与 e2e_rotate）
+  通过；Release 5m50s 通过。
+- 服务：协议 v2 安装成功；`integration.ps1` 140 passed / 0 failed
+  （I0 记录真实状态未被污染）。
+- 门禁：GATE-01–13 全 PASS（13/13）。
+- 真实 E2E：gateway PASS、rotate PASS、product/recovery/compat PASS。
+
+未覆盖：E2E-14 真实照片 UI；E2E-06/09/18 干净 VM；远端 CI 未触发。
+
+待决：无新增；上述归发布前复核。
 
 

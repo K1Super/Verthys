@@ -48,8 +48,29 @@ pub struct GatewayState {
     confirmer: Arc<dyn Confirmer>,
 }
 
+/// 轮换 E2E 专用确认器：仅 debug + e2e_rotate 构建且显式设置环境变量时启用，
+/// 让非交互测试可跳过原生确认；release 构建不编入该分支，原生确认本身
+/// 由网关桌面 E2E 覆盖。
+#[cfg(all(feature = "e2e_rotate", debug_assertions))]
+#[derive(Debug, Default, Clone, Copy)]
+struct E2eRotateConfirmer;
+
+#[cfg(all(feature = "e2e_rotate", debug_assertions))]
+impl Confirmer for E2eRotateConfirmer {
+    fn confirm(&self, _command: &str, _message: &str) -> bool {
+        true
+    }
+}
+
 impl GatewayState {
     pub fn new() -> Self {
+        #[cfg(all(feature = "e2e_rotate", debug_assertions))]
+        {
+            if std::env::var_os("VERTHYS_E2E_ROTATE").is_some() {
+                log::info!("[gateway] e2e_rotate: 使用测试确认器");
+                return Self::with_confirmer(Arc::new(E2eRotateConfirmer));
+            }
+        }
         Self::with_confirmer(Arc::new(SystemConfirmer))
     }
     pub fn with_confirmer(confirmer: Arc<dyn Confirmer>) -> Self {

@@ -32,7 +32,18 @@ function Test-VerthysAuditSegmentOwnership {
         $event = $entry.PSObject.Properties['event']
         if ($null -eq $event) { return $false }
         $sessionId = $event.Value.PSObject.Properties['session_id']
-        if ($null -eq $sessionId -or $sessions -notcontains $sessionId.Value) { return $false }
+        if ($null -eq $sessionId) { return $false }
+        # 会签事件使用 pid-<pid>-<纳秒后缀> 的会话标识；只接受本测试进程的
+        # 前缀，其他进程或伪造前缀仍然拒绝。
+        $sessionValue = [string]$sessionId.Value
+        $owned = $false
+        foreach ($prefix in $sessions) {
+            if ($sessionValue -eq $prefix -or $sessionValue.StartsWith($prefix + '-')) {
+                $owned = $true
+                break
+            }
+        }
+        if (-not $owned) { return $false }
     }
     return $true
 }

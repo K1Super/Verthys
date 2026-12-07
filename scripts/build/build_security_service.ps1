@@ -163,7 +163,7 @@ if ($isProduction -and $rootCaFileSha -ne $rootCaSha) {
 
 $artifacts = [ordered]@{
     version = $versionLine
-    protocolVersion = 1
+    protocolVersion = 2
     buildTimeUtc = (Get-Date).ToUniversalTime().ToString("o")
     profile = $Profile
     configuration = $Config
@@ -187,7 +187,7 @@ $artifacts = [ordered]@{
 $artifacts | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $artifactDir "security-service.artifacts.json") -Encoding UTF8
 
 Write-Host "[security-service] artifacts: $artifactDir" -ForegroundColor Green
-Write-Host "  version=$versionLine protocol=1 signed=$($artifacts.signed) testHooks=$($artifacts.testHooks)"
+Write-Host "  version=$versionLine protocol=2 signed=$($artifacts.signed) testHooks=$($artifacts.testHooks)"
 Write-Host "  service sha256=$($artifacts.service.sha256)"
 Write-Host "  setup   sha256=$($artifacts.setup.sha256)"
 Write-Host "  rootCA  sha256=$($artifacts.rootCaSha256)"

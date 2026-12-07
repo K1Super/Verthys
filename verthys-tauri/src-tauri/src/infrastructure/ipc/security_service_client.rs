@@ -307,13 +307,16 @@ mod imp {
         raw: &[u8; RESPONSE_BYTES],
         expected_request_id: u32,
     ) -> Result<(u16, u32, u32), &'static str> {
+        /* magic/version/request_id/nonce/保留字段仍逐项校验（0..48）；
+         * 48..63 是签名覆盖范围内的保留区，必须为零；64..127 是
+         * ECDSA 签名区，由 verify_signature 单独校验，不能在此判零。 */
         if get_u32(raw, 0) != RESPONSE_MAGIC
             || get_u16(raw, 4) != PROTOCOL_VERSION
             || get_u32(raw, 8) != expected_request_id
             || get_u64(raw, 16) != 0
             || get_u64(raw, 24) != 0
             || get_u32(raw, 36) != 0
-            || raw[48..].iter().any(|byte| *byte != 0)
+            || raw[48..64].iter().any(|byte| *byte != 0)
         {
             return Err("安全服务配额响应格式无效");
         }
@@ -858,6 +861,8 @@ mod imp {
             put_u16(&mut ok, 6, STATUS_OK);
             put_u32(&mut ok, 12, 0);
             put_u32(&mut ok, 32, 2);
+            /* 真实服务在 64..127 写 ECDSA 签名：结构校验不能要求该区为零。 */
+            ok[64..].fill(0xAA);
             assert_eq!(decode_quota_response(&ok, request_id), Ok((0, 0, 2)));
 
             let mut bad = raw;

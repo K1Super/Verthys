@@ -59,11 +59,13 @@ function Get-RealStateSnapshot {
         $files = Get-ChildItem -LiteralPath $dirPath -File -ErrorAction SilentlyContinue |
             Sort-Object Name |
             ForEach-Object {
+                # catch 内 $_ 会变成 ErrorRecord，先捕获文件名再读哈希。
+                $name = $_.Name
                 try {
                     $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-                    "$($_.Name):$hash"
+                    "$($name):$hash"
                 } catch {
-                    "$($_.Name):unreadable"
+                    "$($name):unreadable"
                 }
             }
     }
