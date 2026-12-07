@@ -1,7 +1,7 @@
 # 09 — 评审记录与复审结论
 
 > 本文件记录方案的评审输入、R1–R5 修订、实施前复审清单与未决项。评审结论只对已声明范围负责
-> Last updated: 2026-12-07 · 维护人：K1Super
+> Last updated: 2026-12-08 · 维护人：K1Super
 
 ---
 
@@ -2121,5 +2121,117 @@ K 项终态（P5 范围 K-06 至 K-17）：
 员）；K-14 管理员 ACL；远端 CI 未触发（未推送）。
 
 待决：无新增；上述残余项归 P6 收口与发布前复核。
+
+### 12.36 P6 收口与阶段门禁（2026-12-08）
+
+范围：Batch 1/2 收口回归、性能对比、发布预检、文档同步、测试后门
+清除与独立复审；不改变实现代码与协议。
+
+本轮 E2E（均实际执行）：
+
+| 脚本/动作 | 结果 | 覆盖 |
+| --- | --- | --- |
+| `tests/e2e/product.ps1 -BuildDir build_test` | PASS（1/1） | C API 建库→记录→模块→锁→口令解锁→导出→导入→恢复码（E2E-01 核心链、E2E-15/16 部分） |
+| `tests/e2e/recovery-reseal.ps1` | PASS（3/3） | 换机恢复重绑、旧口令拒绝、keyfile 缺失拒绝（E2E-16/17） |
+| release worker 独立启动 | exit=0xE02，`DIR_MISMATCH` | E2E-04 父进程拒绝 |
+| `tests/e2e/compat-host.ps1` | PASS | WebView2/IME、Restricted 提示与 `E_GATEWAY_RESTRICTED`、`HardeningDegraded`、恢复 Full（E2E-13/20） |
+| `tests/e2e/gateway-host.ps1` | FAIL（环境） | 本机安装服务协议 v1，`QUOTA_TAKE` 被拒，失败关闭；未到达用例断言 |
+| `tests/e2e/rotate-host.ps1` | FAIL（环境） | 创建/锁定/恢复码解锁链到达，`unlock_recovery` 被 `QUOTA_TAKE` 拒绝；轮换未执行 |
+| `tests/e2e/worker-smoke.ps1` | FAIL（预期） | release worker 拒绝 pwsh 父进程（`DIR_MISMATCH`/0xE02），脚本不能直连生产 worker |
+
+工件处置（未改源码）：debug host 用本机 `CN=Verthys` 证书重签；
+debug worker 以 `build_test` test-hook 核心重建并放到宿主 dev 路径。
+签名/父校验与状态隔离因此恢复；gateway 与 rotate 的最终阻塞均为本机
+服务协议 v1，不是代码缺陷。
+
+性能（`tests/perf/run.ps1`，6/6 通过）：
+
+| 指标 | P0 基线 | P6 当前 | 变化 |
+| --- | --- | --- | --- |
+| api scan 10k | 157 ms | 157 ms | 0% |
+| api export 1k | 156 ms | 172 ms | +10.3%（≤20%） |
+| chunk seal+open 128 MiB | 未归档同口径 | 172 ms（744.2 MiB/s） | 归档为 P6 基线 |
+| vault open max | 未归档同口径 | 94 ms | 归档为 P6 基线 |
+| module switch max | 未归档同口径 | 79 ms | 归档为 P6 基线 |
+| blake3 16 MiB×8 | 未归档同口径 | 94 ms（1361.7 MiB/s） | 归档为 P6 基线 |
+| import block batch | 未归档同口径 | 171 ms（187.1 MiB/s） | 归档为 P6 基线 |
+
+P0 只归档了 scan/export 两项同口径数值；其余项的历史
+`build_test/Testing/Temporary/LastTest.log` 为不同运行口径（整包
+ctest，非 `perf` 过滤），不作为劣化比较基准。当前 6/6 通过并作为
+P6 归档基线，发布前复测不得劣化 20%。
+
+发布预检与后门清除：
+
+- `ci/gates/run_gates.ps1 -Enforce`：GATE-01–13 全 PASS（13/13，
+  GATE-06 使用本机发布证书 SHA-256 `cbb8aac9…849`）。
+- GATE-08/GATE-10：release 无测试后门与绕过字符串。
+- GATE-02/07/09：release 无 `verthys.dll`，worker `.vsec/.rhat`
+  完整。
+
+E2E 矩阵终态（P6）：
+
+| 编号 | 状态 | 证据/限制 |
+| --- | --- | --- |
+| E2E-01 | 部分 | product E2E 核心链 PASS；宿主全流程受服务 v1 阻塞 |
+| E2E-02 | 组合 | 网关 grant 单测 + P2 历史桌面；本轮 gateway E2E 被服务 v1 阻断 |
+| E2E-03 | 组合 | 同上；已解锁边界未重跑 |
+| E2E-04 | 通过 | release worker exit=0xE02（本轮实测） |
+| E2E-05 | 通过 | GATE-02/07：release 无 `verthys.dll` |
+| E2E-06 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受，不记为通过 |
+| E2E-07 | 组合 | I19 + host quota 单测；真实第 4 次导出受服务 v1 阻断 |
+| E2E-08 | 组合 | 服务单测 + I17；本地链篡改由审计单测覆盖 |
+| E2E-09 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受 |
+| E2E-10 | 通过（组合） | host 读回（rotate-host 日志）+ worker/service 读回（P3/I13） |
+| E2E-11 | 组合 | worker lifecycle 单测 + P1 历史；宿主实链路受服务 v1 阻断 |
+| E2E-12 | 未执行 | 锁库销毁 worker 进程（`workerDestroy`），无 K_c/MDEK 驻留；未做内存扫描工具验证 |
+| E2E-13 | 通过 | compat E2E IME 输入 `你好` |
+| E2E-14 | 未执行 | 1 万张导入/浏览/100 张导出未跑；相关路径/配额由单测覆盖 |
+| E2E-15 | 部分 | 创建/锁定/恢复码解锁到达；轮换受服务 v1 阻断；core rotate 测试通过 |
+| E2E-16 | 通过（核心链） | recovery-reseal 3/3 PASS；宿主恢复码解锁受服务 v1 阻断 |
+| E2E-17 | 通过（核心链） | reseal 用例 PASS；原生确认沿用历史证据 |
+| E2E-18 | 未执行（VM 类） | 用户指示无 VM 放行，风险接受 |
+| E2E-19 | 组合 | GATE-09 完整性有效 + P1 历史篡改 KILL；本轮未重做 patch KILL |
+| E2E-20 | 通过 | compat E2E Restricted/拒绝/审计 |
+| E2E-21 | 组合 | path grant 单测 + P2 历史桌面；本轮受服务 v1 阻断 |
+| E2E-22 | 组合 | stream grant 单测 + P2 历史桌面；本轮受服务 v1 阻断 |
+| E2E-23 | 组合 | I16 request_id/seq/HMAC；真实宿主会签受服务 v1 阻断 |
+| E2E-24 | 组合 | 网关配额单测 + I19；真实混合 UI 未跑 |
+| E2E-25 | 通过 | GATE-08/10 扫描无绕过字符串 |
+
+文档同步：
+
+- README 状态更新为 P0–P5 已实施、P6 当前环境收口、Batch 3 延期。
+- 08 §8 增补 P6 执行结果列与阶段裁决；P5 验收声明维持。
+- 09 本节记录 P6；06 §2.3 的 `QUOTA_TAKE` 语义已在 P5-5 明确。
+- 宿主零口令仍全部标注 Batch 3，无过度声明（K-17 结论不变）。
+
+独立复审（2026-12-08，只读，审查者未参与 P6）：
+
+- 裁决：有条件通过。确认未执行 E2E 未被写成通过，性能未混用不同
+  口径，README 状态准确。
+- 必须修正的 3 处表述：08 §8.1/§8.2 的 VM 项未明确“不记为通过”、
+  §8.3 完成定义与“有条件通过”存在张力。已分别补“未执行/不记为
+  通过”，并明确方案整体不宣称已按 §11.1/§11.2 全部完成。
+- 其余为核验描述，无需改动。复审未复跑构建/测试/E2E。
+
+P6 阶段门禁裁决：**有条件通过**。当前环境可执行的全量回归、
+GATE-01–13、性能与兼容 E2E 通过；宿主级协议 v2 E2E、K-14 ACL、
+E2E-14、E2E-12 与安装链未执行，按用户无 VM 指示与残余项风险接受，
+不记为已验证；方案整体完成未达到 11.1/11.2 的全部实机条件。
+
+残余验证项（发布前必须闭合）：
+
+1. 提权安装协议 v2 服务后，重跑 gateway/rotate 与宿主 unlock/export
+   链路（覆盖 E2E-01/02/03/07/11/15/16/21/22/23/24）。
+2. 管理员/服务以 SYSTEM 运行环境补跑 K-14 ACL。
+3. 万张照片主流程（E2E-14）与锁后内存扫描（E2E-12）。
+4. E2E-06/09/18 安装与换机场景按用户指示风险接受，仍须在发布前
+   的干净 VM 复核；未执行不等于已验证。
+
+未覆盖：本机服务协议 v1（当前令牌非管理员）导致的宿主 E2E；K-14
+管理员 ACL；E2E-12/14；远端 CI 未触发（未推送）。
+
+待决：无新增；残余项归发布前复核。
 
 
