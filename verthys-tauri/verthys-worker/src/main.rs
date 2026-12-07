@@ -42,8 +42,10 @@ fn main() {
     }
     let sandbox_attrs = match defense::apply_process_sandbox() {
         Ok(attrs) => attrs,
-        Err(_) => {
-            eprintln!("[worker] tier-1 mitigation failed");
+        Err(error) => {
+            /* Tier-1 失败必须失败关闭：输出策略名与错误码后退出 0xE05，
+             * 不进入核心初始化，也不存在受限模式降级。 */
+            eprintln!("[worker] tier-1 mitigation failed: {}", error);
             std::process::exit(0xE05);
         }
     };

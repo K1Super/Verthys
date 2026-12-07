@@ -1073,3 +1073,80 @@ G-19 触发点、release/NSIS 打包与远端 CI 未完成前，不签署 P2 阶
 
 **G-19 裁决**：通过（生产触发点、审计与网关拒绝链已闭合）；P2 阶段门禁仍待
 release/NSIS 与远端 CI 等遗留项。
+
+### 12.19 P3-3 worker Tier-1 加固与读回（2026-12-07）
+
+范围：`verthys-worker/src/defense.rs` 与入口 `main.rs`；只做 P3-3，不涉及
+P3-4 service、P3-5 CFG、P3-6 兼容性。
+
+实现：
+
+- worker Tier-1 按 `04 §2` 补齐为 7 项：DEP(Permanent)、ExtensionPointDisable、
+  ImageLoad(NoRemote|NoLowLabel|PreferSystem32=0x7)、RedirectionTrust(0x1)、
+  StrictHandle(0x3)、ChildProcess(0x1)、ACG(ProhibitDynamicCode=0x1)。
+- 新增 `Tier`/`PolicySpec`/`TIER1_POLICIES` 分类表与 `MitigationFailure`
+  （策略名、级别、Win32 码、读回值、期望掩码）；失败由 `main.rs` 写 stderr 后
+  退出 `0xE05`，不进入核心初始化，不存在受限模式分支。
+- 每条策略 Set 后立即读回判定：Set 失败但读回已满足期望（父进程/加载器提前置位）
+  视为成功；读回缺位、出现禁止位或读回失败均失败关闭。
+- ACG 读回额外拒绝 `AllowThreadOptOut(0x2)` 与 `AllowRemoteDowngrade(0x4)`：
+  继承后无法由 Set 清除，出现即表示 Tier-1 ACG 可被降级。
+- 全部应用完成后按表再次读回全部 Tier-1；7 项全部一致才发布沙盒属性。
+- `VERTHYS_WORKER_TEST_SKIP_POLICY` 仅存在于 `#[cfg(debug_assertions)]`；
+  release 不编译该函数与字符串，生产二进制无跳过通道。
+
+验证（均实际执行）：
+
+- `cargo test --manifest-path verthys-tauri/verthys-worker/Cargo.toml`：
+  221 passed / 0 failed / 1 ignored。新增 Tier 表、ImageLoad 0x7、StrictHandle 0x3、
+  DEP Permanent/读回映射、枚举判别值、结构体 ABI 大小、ACG 禁止位与失败信息单测。
+- `cargo clippy ... --all-targets -- -D warnings`：通过。
+- 真实 debug worker 启动（`--allow-untrusted-parent` + 合法 IPC bootstrap）：
+  逐项读回 dep=0x3、extension_point=0x1、image_load=0x7、redirection_trust=0x1、
+  strict_handle=0x3、child_process=0x1、dynamic_code=0x1；核心初始化成功并发送
+  ready（H-02）。
+- debug 跳过 `redirection_trust`：退出 3589（`0xE05`），stderr 含
+  `Tier-1 策略 redirection_trust 未生效（observed=0x0, expected=0x1）`，
+  未出现核心初始化/ready 日志（H-12）。
+- `build_production.ps1 -Profile local -SkipCore -SkipTauri -SkipService`：
+  release worker 重建、Authenticode 与 `.vsec/.rhat` 复核通过、打包素材清单一致。
+- `cargo test`（src-tauri）：759 passed / 2 ignored；clippy 通过。
+- `pnpm test`：1075 passed；`pnpm build`：通过（devtools 排除检查 PASS）。
+- GATE-04/05/11/12：PASS。
+- 桌面 E2E `tests/e2e/gateway-host.ps1`：PASS（G-14/G-02/G-05/G-13/AUDIT）。
+
+独立复审（2026-12-07，只读）：
+
+- 首轮裁决：可合并（附建议）；无阻断、无严重。
+- 一般发现与处置：
+  - ACG 读回仅校验 bit0，继承 opt-out/downgrade 位会被误判成功 →
+    已增加 `ACG_FORBIDDEN_MASK(0x6)`，Set 与最终读回均拒绝禁止位，并补单测。
+  - Set 与读回同时失败时只保留一个错误码 → `MitigationFailure` 增加
+    `secondary_code`，Display 同时输出两个码。
+  - 单测未覆盖 ABI/枚举映射 → 已补枚举判别值、结构体大小与 DEP 读回映射测试；
+    apply→verify 的 OS 接线仍由真实 worker 启动与 H-12 注入覆盖。
+- 增量复核裁决：通过（三项修正未引入新缺陷；forbidden 不误伤合法位、
+  secondary_code 构造完整、测试非恒过）。
+
+偏离与修正：
+
+- worker 增补 DEP(Permanent)：`04 §2` 矩阵将 DEP 列为 worker Tier-1；
+  Rust 链接器默认只保证 Enable，Permanent 必须显式设置，读回按
+  `Enable + Permanent` 判定。
+- ImageLoad 由 0x3 收紧为 0x7，与 `04 §2` 的 NoRemote/NoLowLabel/PreferSystem32
+  一致；System32-only DLL 搜索仍由 `SetDefaultDllDirectories` 固定并提供
+  `SANDBOX_ATTR_IMAGE_PREFER_SYS32`。
+
+未覆盖 / 待决：
+
+- H-02 使用 debug worker 与 debug 宿主 E2E 验证；release worker 已重建并通过
+  签名/完整性/清单校验，但未以 release 宿主单独驱动 H-02（parent_check 不允许
+  独立启动 release worker）。
+- RedirectionTrust 生效后未专门回归 Media Foundation 读取 junction/OneDrive 路径；
+  启动链与常规媒体解码由桌面 E2E 覆盖。
+- `04 §3` 所述三处 Tier-1 集合构建门禁在仓库中未找到，归 P3 阶段门禁
+  （需在 P3-4/P3-5/P3-6 完成后统一校验三进程集合）。
+- 远端 CI 未触发（未提交推送）。
+
+**P3-3 裁决**：通过（worker Tier-1 集合、失败关闭、读回比对与 H-02/H-12
+证据闭合）；P3 阶段门禁仍待 P3-4/P3-5/P3-6、跨进程集合门禁与远端 CI。
