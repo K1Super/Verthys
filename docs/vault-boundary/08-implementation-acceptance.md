@@ -155,12 +155,12 @@ P2 阶段门禁：G-01 至 G-19、B-04/05/11/12、全量回归、独立复审全
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | 已实现：窗口创建前按序应用并读回 Tier-1；H-01 由真实启动日志验证。H-04 的 Restricted 进入、审计与不退出已由 Tier-1 失败实测；原生提示视觉验收与 E2E-20 待补 |
-| P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | G-19 生产触发点已完成：Tier-1 结果在 `GatewayState` 托管前定型，失败即 Restricted；`setup` 写 `HardeningDegraded` 并弹原生提示；网关对 R/W/F/S/U 返回 `E_GATEWAY_RESTRICTED`。H-09 决策层单测覆盖，拒绝审计由 `prepare` 的 `audit_denied` 路径覆盖（已追踪、未注入 AppHandle 单测）；H-11 由 Tier-1 判定与单向置位覆盖；H-10 沿用既有退出链，Restricted 下未单独驱动 |
+| P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | 已实现：窗口创建前按序应用并读回 Tier-1；H-01 由真实启动日志验证。H-04 的 Restricted 进入、审计与不退出已由 Tier-1 失败实测；原生提示文本验收与 E2E-20 已由 P3-6 桌面 E2E 覆盖（§12.22） |
+| P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | G-19 生产触发点已完成：Tier-1 结果在 `GatewayState` 托管前定型，失败即 Restricted；`setup` 写 `HardeningDegraded` 并弹原生提示；网关对 R/W/F/S/U 返回 `E_GATEWAY_RESTRICTED`。H-09 已由 P3-6 受限模式桌面 E2E 经真实 IPC 验证（unlock/export 返回 `E_GATEWAY_RESTRICTED` + 审计，§12.22）；H-08 的 `HardeningDegraded` 记录同轮验证；H-11 由 Tier-1 判定与单向置位覆盖；H-10 沿用既有退出链，Restricted 运行以正常退出结束 |
 | P3-3 worker 补 RedirectionTrust | `verthys-worker/src/defense.rs` | 已完成：worker Tier-1 集合为 DEP(Permanent)、ChildProcess、ExtensionPointDisable、ImageLoad(0x7，含 NoLowLabel/PreferSystem32)、RedirectionTrust、StrictHandle(0x3)、ACG（禁止 opt-out/downgrade 位）；引入 Tier 分类表与结构化失败（策略名/级别/Win32 码/读回值），应用后逐项读回比对。H-02 由真实 debug worker 启动日志验证（7/7 读回一致，核心初始化成功）；H-12 由 debug-only 跳过注入验证（退出 `0xE05`，未进入核心初始化）。证据见 `09-review-record.md` §12.19 |
 | P3-4 service 补 RedirectionTrust | `security-service/src/service_main.c` | 已完成：service Tier-1 为 DEP(Permanent)、DynamicCode(ACG)、ExtensionPointDisable、ImageLoad(0x7)，全部应用后统一读回，任一缺位即写事件 3006（错误级）并停止服务；CFG 只读回、RedirectionTrust(0x1) 为 Tier-2，失败写 3006（警告级）不阻断；读回摘要写事件 1003。H-03 由 `tests/service/integration.ps1` I13 验证六项读回（dep=0x3、dynamic_code=0x1、extension_point=0x1、image_load=0x7、redirection_trust=0x1、cfg=0x1）且服务可响应；I14/I15 覆盖 Tier-2 不阻断与 Tier-1 fail-closed。证据见 `09-review-record.md` §12.20 |
 | P3-5 CFG 构建开关 | CMake、`.cargo/config.toml`、`ci/check_cfg.ps1` | 已完成：CMake 目标（core 库、`verthys_service_core`、含 Setup 源码的服务 exe、探针）统一经 `verthys_apply_hardening()` 开启 `/guard:cf`；host/worker 的 `.cargo/config.toml` 保留 control-flow-guard 与 `/guard:cf`，CI 的 cargo 命令改为在 crate 目录执行以实际加载配置；worker 新增 CFG Tier-2 启动读回与单测。H-07 由 dumpbin `/headers` + `/loadconfig` 验证 core DLL、service、worker、host 四个 PE：Guard CF 存在且函数表/计数非零；`ci/check_cfg.ps1` 接入四个工作流并有负控。证据见 `09-review-record.md` §12.21 |
-| P3-6 兼容性验收 | 输入法、WebView2、更新 | H-05、H-06 通过 |
+| P3-6 兼容性验收 | `tests/e2e/compat-host.ps1`、`src-tauri/src/e2e_compat.rs` | 已完成：真实 WebView2 页面判定（readyState、`href=http://localhost:1420/`、`title=Verthys`、`#app`、innerText、Tauri IPC）；SendInput 经系统输入队列与真实中文输入法提交，Full 与 Restricted 均得到“你好”；受限模式由 `strict_handle` 单比特触发生产 Tier-1 失败链，原生 TaskDialog 文本经 UIA 核验，unlock/export 返回 `E_GATEWAY_RESTRICTED`，审计含拒绝与本进程 `HardeningDegraded`；WebView2 配置目录隔离后验证首次启动创建与同目录重启复用（文件数、标记文件、启动后写入）。H-05、H-06 通过，证据见 §12.22 |
 
 回滚：worker/service Tier-1 不允许运行时关闭；host 失败进入受限模式，不退出；如需回退，只能发布新版本修订 ADR，并在发布说明中标注
 

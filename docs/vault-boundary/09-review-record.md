@@ -1296,3 +1296,68 @@ CI 工作流；只做 P3-5，不涉及 P3-6 兼容性。
 
 **P3-5 裁决**：通过（构建期开关在本地与 CI 路径一致，H-07 证据闭合）；
 P3 阶段门禁仍待 P3-6、跨进程 Tier-1 集合门禁与远端 CI。
+
+### 12.22 P3-6 兼容性验收与受限模式桌面 E2E（2026-12-07）
+
+范围：`tests/e2e/compat-host.ps1`、`src-tauri/src/e2e_compat.rs`、
+`src-tauri/src/e2e_support.rs`、`tests/lib/VerthysTestAudit.psm1`，以及两处测试专用钩子
+（`security/mod.rs` 的 WebView2 配置目录隔离、`hardening/process.rs` 的 StrictHandle 单比特）。
+只做 H-05/H-06 与 WebView2 首次启动/重启缓存路径，不改变业务逻辑。
+
+实现：
+
+- 新增 `e2e_compat` 特性（release 由 `compile_error!` 拒绝）与驱动：真实 WebView2 页面判定
+  （readyState、`href=http://localhost:1420/`、`title=Verthys`、`#app` 子节点、innerText、
+  Tauri IPC）；键盘与鼠标经 `SendInput` 进入系统输入队列，由真实输入法组词并提交，
+  不直接写 DOM 值、不使用剪贴板。
+- 受限模式：`VERTHYS_E2E_COMPAT_FORCE_TIER1=strict_handle` 时 StrictHandle 只置
+  `RaiseExceptionOnInvalidHandleReference`，OS 拒绝或读回缺位，走生产同一条 Tier-1 失败
+  判定链进入 Restricted；断言 `GatewayState` 受限、`restricted_code=16`、unlock/export 返回
+  `E_GATEWAY_RESTRICTED`、审计新增段含两条拒绝记录，并校验本进程 `HardeningDegraded`
+  记录中的 `strict_handle`。
+- WebView2 隔离：测试构建下允许 `WEBVIEW2_USER_DATA_FOLDER` 指向沙箱；首次启动断言配置
+  目录不存在后由 WebView2 创建；二次启动复用同一目录（标记文件保留、文件数不减、
+  WebView2 自有文件在本次启动后仍有写入）。
+- 外部脚本用 UIAutomation 读取原生 TaskDialog 主指令与内容（子窗口句柄只有按钮文本），
+  经 InvokePattern 或 TDM_CLICK_BUTTON 关闭；审计日志快照/恢复抽为
+  `VerthysTestAudit.psm1`，支持多进程会话，前缀或归属不符即拒绝改写。
+- `gateway-host.ps1` 的步骤完成 JSON 改为无 BOM UTF-8：PowerShell 5.1 的
+  `Set-Content -Encoding utf8` 会写 BOM，Rust 严格 serde 解析会失败；该缺陷在本次回归中
+  暴露并修复。
+
+验证（均实际执行）：
+
+- `pwsh -File tests/e2e/compat-host.ps1`：PASS。Full 首启：`FULL_WEBVIEW ready=complete
+  href=http://localhost:1420/ title=Verthys`、`FULL_IME value=你好`、配置目录由 0 创建；
+  重启：`CACHE_RELAUNCH before=397 after=549 fresh=387 marker=kept`；Restricted：原生提示
+  文本核验、`RESTRICTED_IME value=你好`、`RESTRICTED_STATE code=16`、
+  `RESTRICTED_GATEWAY unlock/export=E_GATEWAY_RESTRICTED`、`RESTRICTED_AUDIT`、
+  `RESTRICTED_HARDENING_AUDIT HardeningDegraded=strict_handle`。
+- `pwsh -File tests/e2e/gateway-host.ps1`：PASS（G-14/G-02/G-05/G-13/AUDIT），确认抽取
+  `e2e_support.rs` 与审计模块后无回归。
+- host 759 passed/2 ignored；worker 223 passed/1 ignored；前端 1075 passed 且构建通过；
+  clippy（含与不含 `e2e_compat`）通过；GATE-04/05/11/12 Enforce PASS；CFG 四产物
+  0x9A/0x37/0x90/0x12D7；service 单元与集成 64 passed（含 I13–I15）。
+- release 构建通过；`cargo check --release --features e2e_compat` 按预期被 compile_error
+  拒绝（负控）。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 首轮裁决：可合并（附建议），无阻断/严重。一般：StrictMode 下标量 `.Count`；1420 端口被
+  非本仓库前端占用时可能复用。建议：注释中的验收编号、List 拼接方式、结果文件编码。
+- 处置：`@()` 包裹计数；端口复用前校验 `<title>Verthys</title>` 与 `id="app"`，应用侧断言
+  href/title；注释改为行为描述；`.Add()`；`-Encoding utf8`；补二次启动缓存写入证据。
+- 增量复审：通过。遗留建议（不阻断）继续处理：WebView2 自有文件计数与启动后写入校验；
+  中文输入前置检查限定 zh-CN/zh-Hans。
+
+未覆盖 / 待决：
+
+- 完整安装更新链路（下载/安装/回滚）未在本次执行，归 E2E-18 与 P4；本次以同一 WebView2
+  配置目录二次启动覆盖更新后重启的缓存路径。
+- H-05 使用页面内注入的输入框（真实 WebView2 + 真实输入法），未使用业务表单；业务输入框
+  的焦点差异风险低但未单独驱动。
+- 中文输入依赖本机 zh-CN 输入法；缺失时脚本明确失败，不伪造通过。
+- H-10 沿用既有退出链；Restricted 运行以 `app.exit(0)` 正常退出，未单独驱动窗口关闭按钮。
+
+**P3-6 裁决**：通过（H-05/H-06 真实链路成立；受限提示、拒绝、`HardeningDegraded` 与
+拒绝审计闭合）；P3 阶段门禁待跨进程 Tier-1 集合校验、H-10 窗口关闭路径与远端 CI 收口。

@@ -66,12 +66,23 @@ mod devfixture;
 #[cfg(feature = "e2e_rotate")]
 mod e2e_rotate;
 
+/// 桌面 E2E 共用的 WebView 脚本执行与 IPC 调用辅助（仅测试特性构建启用）
+#[cfg(any(feature = "e2e_gateway", feature = "e2e_compat"))]
+mod e2e_support;
+
 /// 命令网关原生对话框桌面 E2E（仅 e2e_gateway 特性构建启用）
 #[cfg(all(feature = "e2e_gateway", not(debug_assertions)))]
 compile_error!("e2e_gateway 特性只允许在 debug 构建中启用；正式发布不得编入测试入口");
 
 #[cfg(all(feature = "e2e_gateway", debug_assertions))]
 mod e2e_gateway;
+
+// 加固兼容性桌面 E2E：中文输入法、WebView2 首启与重启（仅 e2e_compat 特性构建启用）
+#[cfg(all(feature = "e2e_compat", not(debug_assertions)))]
+compile_error!("e2e_compat 特性只允许在 debug 构建中启用；正式发布不得编入测试入口");
+
+#[cfg(all(feature = "e2e_compat", debug_assertions))]
+mod e2e_compat;
 
 // ==== 强制分层架构 ====
 pub mod controller;
@@ -509,7 +520,14 @@ fn run_main_ui(
                 #[cfg(not(feature = "e2e_gateway"))]
                 let e2e_gateway_mode = false;
 
-                if (show_main_window || e2e_gateway_mode) && !e2e_rotate_mode {
+                /* 兼容性用例需要真实窗口与输入法焦点，Full 与 Restricted 都显示主窗口。 */
+                #[cfg(feature = "e2e_compat")]
+                let e2e_compat_mode =
+                    std::env::var("VERTHYS_E2E_COMPAT").as_deref() == Ok("1");
+                #[cfg(not(feature = "e2e_compat"))]
+                let e2e_compat_mode = false;
+
+                if (show_main_window || e2e_gateway_mode || e2e_compat_mode) && !e2e_rotate_mode {
                     match app.get_webview_window("main") {
                         Some(window) => {
                             if let Err(e) = window.show() {
@@ -598,6 +616,17 @@ fn run_main_ui(
                     let handle = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         e2e_gateway::run_and_report(handle).await;
+                    });
+                    return Ok(());
+                }
+
+                /* 加固兼容性 E2E：特性 + 环境变量双重门禁，页面加载、输入法
+                 * 与受限模式判定全部来自真实 WebView2 与真实 IPC。 */
+                #[cfg(feature = "e2e_compat")]
+                if std::env::var("VERTHYS_E2E_COMPAT").as_deref() == Ok("1") {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        e2e_compat::run_and_report(handle).await;
                     });
                     return Ok(());
                 }

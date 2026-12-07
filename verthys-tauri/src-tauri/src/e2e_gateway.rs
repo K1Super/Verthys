@@ -18,10 +18,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager};
 
+use crate::e2e_support::{invoke, wait_webview_ready};
 use crate::util::audit_log::{AuditEventType, AuditLogEntry, AuditResult};
 
 const STEP_FILE: &str = "gateway-step.json";
@@ -31,19 +32,7 @@ const SAVE_TITLE: &str = "Verthys E2E 选择容器保存位置";
 const OPEN_TITLE: &str = "Verthys E2E 选择待解锁容器";
 const CONFIRM_TITLE: &str = "Verthys 安全确认";
 
-const IPC_TIMEOUT: Duration = Duration::from_secs(120);
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// WebView 内记录的单条 IPC 结果。
-#[derive(Debug, Deserialize)]
-struct StoredReply {
-    ok: bool,
-    #[serde(default)]
-    value: Option<serde_json::Value>,
-    #[serde(default)]
-    error: Option<String>,
-}
 
 /// 桌面驱动步骤：写文件通知外部 UIAutomation 操作当前原生窗口。
 #[derive(Debug, Serialize)]
@@ -65,116 +54,6 @@ fn sandbox_dir() -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建沙箱目录失败: {error}"))?;
     Ok(dir)
-}
-
-async fn eval_value(
-    window: &tauri::WebviewWindow,
-    script: String,
-    timeout: Duration,
-) -> Result<String, String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    window
-        .eval_with_callback(script, move |value| {
-            let _ = sender.send(value);
-        })
-        .map_err(|error| format!("WebView 脚本注入失败: {error}"))?;
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        match receiver.try_recv() {
-            Ok(value) => return Ok(value),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                return Err("WebView 脚本回调通道已关闭".into());
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err("WebView 脚本回调超时".into());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-async fn wait_webview_ready(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不存在".to_string())?;
-    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
-    let mut last_probe = String::new();
-    loop {
-        let probe = eval_value(
-            &window,
-            "typeof window.__TAURI_INTERNALS__ !== 'undefined' && typeof window.__TAURI_INTERNALS__.invoke === 'function' ? 'yes' : 'no'".into(),
-            Duration::from_secs(3),
-        )
-        .await;
-        if let Ok(value) = probe {
-            if value.contains("yes") {
-                return Ok(());
-            }
-            last_probe = value;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("WebView 在限定时间内未就绪（最后探测: {last_probe}）"));
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-}
-
-/// 在 WebView 中调用命令；脚本只经 `__TAURI_INTERNALS__.invoke` 派发，
-/// 等价于渲染进程内被注入任意脚本后的命令调用。结果写入隔离的全局槽位，
-/// 由宿主经 `eval_with_callback` 轮询取回。
-const INVOKE_SCRIPT: &str = r#"window.__VERTHYS_E2E__ = window.__VERTHYS_E2E__ || {};
-(async () => {
-  try {
-    const value = await window.__TAURI_INTERNALS__.invoke('__COMMAND__', __ARGS__);
-    window.__VERTHYS_E2E__[__SEQ__] = { ok: true, value: value === undefined ? null : value };
-  } catch (error) {
-    const message = (error && typeof error === 'object' && 'message' in error) ? String(error.message) : String(error);
-    window.__VERTHYS_E2E__[__SEQ__] = { ok: false, error: message };
-  }
-})();"#;
-
-async fn invoke(
-    app: &AppHandle,
-    seq: u64,
-    command: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不存在".to_string())?;
-    let args_text = serde_json::to_string(&args).map_err(|error| format!("参数序列化失败: {error}"))?;
-    let script = INVOKE_SCRIPT
-        .replace("__COMMAND__", command)
-        .replace("__ARGS__", &args_text)
-        .replace("__SEQ__", &seq.to_string());
-    window
-        .eval(script)
-        .map_err(|error| format!("IPC 脚本注入失败（{command}）: {error}"))?;
-
-    let deadline = tokio::time::Instant::now() + IPC_TIMEOUT;
-    let poll = format!(
-        "window.__VERTHYS_E2E__ && window.__VERTHYS_E2E__[{seq}] ? window.__VERTHYS_E2E__[{seq}] : null"
-    );
-    loop {
-        if let Ok(raw) = eval_value(&window, poll.clone(), Duration::from_secs(3)).await {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if !value.is_null() {
-                    let reply: StoredReply = serde_json::from_value(value)
-                        .map_err(|error| format!("IPC 结果格式非法: {error}"))?;
-                    return if reply.ok {
-                        Ok(reply.value.unwrap_or(serde_json::Value::Null))
-                    } else {
-                        Err(reply.error.unwrap_or_else(|| "未知 IPC 错误".into()))
-                    };
-                }
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("等待 WebView IPC 结果超时（seq={seq}）"));
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 }
 
 fn write_step(dir: &Path, step: &StepRequest<'_>) -> Result<(), String> {

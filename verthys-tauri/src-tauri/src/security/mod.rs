@@ -65,7 +65,16 @@ pub fn harden_process_environment() {
         std::env::remove_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER");
         log::warn!("[security] 已清除启动环境变量: WEBVIEW2_BROWSER_EXECUTABLE_FOLDER");
     }
-    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+    /* 兼容性 E2E 需要把 WebView2 配置目录隔离到临时沙箱，才能验证首次启动
+     * 与同缓存重启；该分支只在测试特性构建中存在，release 无法被外部开启。 */
+    #[cfg(feature = "e2e_compat")]
+    let keep_webview_data_folder =
+        std::env::var("VERTHYS_E2E_COMPAT").as_deref() == Ok("1");
+    #[cfg(not(feature = "e2e_compat"))]
+    let keep_webview_data_folder = false;
+    if !keep_webview_data_folder
+        && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some()
+    {
         std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
         log::warn!("[security] 已清除启动环境变量: WEBVIEW2_USER_DATA_FOLDER");
     }

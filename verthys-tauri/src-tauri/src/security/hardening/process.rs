@@ -233,9 +233,23 @@ pub fn apply_host_hardening() -> HardeningReport {
 
     /* StrictHandle 必须同时置位 RaiseExceptionOnInvalidHandleReference 与
      * HandleExceptionsPermanentlyEnabled：只置前者会被 OS 以
-     * ERROR_INVALID_PARAMETER 拒绝，永久启用同时满足 Tier-1 要求。 */
+     * ERROR_INVALID_PARAMETER 拒绝，永久启用同时满足 Tier-1 要求。
+     * 兼容性 E2E 只置前者，复现真实拒绝路径进入受限模式；release 不编译。 */
+    #[cfg(feature = "e2e_compat")]
+    let strict_handle_flags = if std::env::var("VERTHYS_E2E_COMPAT_FORCE_TIER1")
+        .as_deref()
+        == Ok("strict_handle")
+    {
+        0x1
+    } else {
+        0x3
+    };
+    #[cfg(not(feature = "e2e_compat"))]
+    let strict_handle_flags = 0x3;
     let strict_handle = PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY {
-        Anonymous: PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY_0 { Flags: 0x3 },
+        Anonymous: PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY_0 {
+            Flags: strict_handle_flags,
+        },
     };
     apply_and_verify(
         ProcessStrictHandleCheckPolicy,

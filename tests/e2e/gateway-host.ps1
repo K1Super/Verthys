@@ -54,6 +54,7 @@ if (-not (Test-Path -LiteralPath $debugWorkerPath)) {
 }
 
 Import-Module (Join-Path $PSScriptRoot '../lib/VerthysTestHygiene.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '../lib/VerthysTestAudit.psm1') -Force
 $hygiene = Start-VerthysTestHygiene
 
 $sandbox = Join-Path $env:TEMP ("gateway_host_" + [guid]::NewGuid().ToString('N'))
@@ -362,11 +363,14 @@ function Invoke-DialogAutomationLoop {
                     throw
                 }
                 $tmp = "$donePath.tmp"
-                [pscustomobject]@{
+                # 步骤完成标记由 Rust 侧严格按 UTF-8 JSON 解析；PowerShell 5.1
+                # 的 Set-Content -Encoding utf8 会写 BOM，必须显式写无 BOM 内容。
+                $doneJson = [pscustomobject]@{
                     seq    = $seq
                     action = $action
                     at     = (Get-Date).ToString('s')
-                } | ConvertTo-Json -Compress | Set-Content -LiteralPath $tmp -Encoding utf8
+                } | ConvertTo-Json -Compress
+                [IO.File]::WriteAllText($tmp, $doneJson, [Text.UTF8Encoding]::new($false))
                 Move-Item -LiteralPath $tmp -Destination $donePath -Force
                 Write-DriverLog -StepDir $StepDir -Message "step seq=$seq done"
                 $lastSeq = $seq
@@ -378,81 +382,11 @@ function Invoke-DialogAutomationLoop {
     return 'TIMEOUT'
 }
 
-function Test-BytesPrefix {
-    param([byte[]]$Prefix, [byte[]]$Value)
-    if ($Value.Length -lt $Prefix.Length) { return $false }
-    for ($i = 0; $i -lt $Prefix.Length; $i++) {
-        if ($Prefix[$i] -ne $Value[$i]) { return $false }
-    }
-    return $true
-}
-
-function Test-AuditSegmentOwnership {
-    param([byte[]]$Bytes, [int]$Offset, [uint32]$ProcessId)
-    $session = "pid-$ProcessId"
-    $text = [Text.Encoding]::UTF8.GetString($Bytes, $Offset, $Bytes.Length - $Offset)
-    foreach ($line in ($text -split "`r?`n")) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        try {
-            $entry = $line | ConvertFrom-Json -ErrorAction Stop
-        } catch {
-            return $false
-        }
-        $event = $entry.PSObject.Properties['event']
-        if ($null -eq $event) { return $false }
-        $sessionId = $event.Value.PSObject.Properties['session_id']
-        if ($null -eq $sessionId -or $sessionId.Value -ne $session) { return $false }
-    }
-    return $true
-}
-
-function Restore-AuditLog {
-    <#
-    把真实审计日志恢复到测试前状态：以独占句柄重读当前文件，仅当测试前
-    内容仍是前缀、且新增段每行都属于本次测试进程会话时才截断；否则保留
-    原文件并报错。独占句柄阻止校验与截断之间出现第三方写入。
-    #>
-    param([string]$Path, $Snapshot, [uint32]$ProcessId)
-
-    $existed = $null -ne $Snapshot
-    if (-not (Test-Path -LiteralPath $Path)) {
-        if ($existed) { throw "审计日志在测试期间被删除: $Path" }
-        return 0
-    }
-    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    try {
-        $length = [int]$stream.Length
-        $current = New-Object byte[] $length
-        $read = 0
-        while ($read -lt $length) {
-            $count = $stream.Read($current, $read, $length - $read)
-            if ($count -le 0) { throw "审计日志读取不完整: $Path" }
-            $read += $count
-        }
-        if ($existed -and -not (Test-BytesPrefix -Prefix $Snapshot -Value $current)) {
-            throw "审计日志测试前内容已变化，拒绝改写: $Path"
-        }
-        $offset = if ($existed) { $Snapshot.Length } else { 0 }
-        if (-not (Test-AuditSegmentOwnership -Bytes $current -Offset $offset -ProcessId $ProcessId)) {
-            throw "审计日志新增段含非本次测试进程的记录，拒绝改写: $Path"
-        }
-        if (($current.Length - $offset) -eq 0) { return 0 }
-        $stream.SetLength([long]$offset)
-        return ($current.Length - $offset)
-    } finally {
-        $stream.Dispose()
-    }
-}
-
 # 审计日志由 app_config_dir 决定（系统已知文件夹），不随 APPDATA 重定向；
 # 运行前快照，结束后只移除本次测试进程追加的记录。
 $realAppData = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::ApplicationData)
 $auditPath = Join-Path $realAppData 'com.verthys.app\audit.log'
-$auditSnapshot = if (Test-Path -LiteralPath $auditPath) {
-    [IO.File]::ReadAllBytes($auditPath)
-} else {
-    $null
-}
+$auditSnapshot = New-VerthysAuditSnapshot -Path $auditPath
 
 $proc = $null
 $vite = $null
@@ -541,7 +475,7 @@ try {
 
     if ($null -ne $proc) {
         try {
-            $removed = Restore-AuditLog -Path $auditPath -Snapshot $auditSnapshot -ProcessId ([uint32]$proc.Id)
+            $removed = Restore-VerthysAuditLog -Path $auditPath -Snapshot $auditSnapshot -ProcessIds @([uint32]$proc.Id)
             if ($removed -gt 0) {
                 Write-Host "[hygiene] 已从真实审计日志移除本次测试记录 $removed 字节"
             }
@@ -592,7 +526,8 @@ if ($OutJson) {
         Failed    = $failed
         Output    = $output
     }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $OutJson -Encoding utf8
+    $reportJson = $report | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText($OutJson, $reportJson, [Text.UTF8Encoding]::new($false))
 }
 
 if ($verdict -ne 'PASS') { exit 1 }
