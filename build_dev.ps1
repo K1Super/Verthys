@@ -183,7 +183,7 @@ if (Test-Path -LiteralPath $legacyServiceResourceDir) {
     Remove-Item -LiteralPath $legacyServiceResourceDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 $serviceSourceDir = Join-Path $PSScriptRoot "build\security-service"
-foreach ($name in @("VerthysSecuritySvc.exe", "VerthysRootCA.cer")) {
+foreach ($name in @("VerthysSecuritySvc.exe", "VerthysSetup.exe", "VerthysRootCA.cer")) {
     $target = Join-Path $serviceResourceDir $name
     $source = Join-Path $serviceSourceDir $name
     $targetExists = Test-Path -LiteralPath $target

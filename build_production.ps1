@@ -1170,8 +1170,8 @@ if (-not $SkipService) {
         Remove-Item -LiteralPath $serviceDistDir -Recurse -Force
     }
     New-Item -ItemType Directory -Path $serviceDistDir -Force | Out-Null
-    foreach ($name in @("VerthysSecuritySvc.exe", "security-service.artifacts.json",
-                        "VerthysRootCA.cer")) {
+    foreach ($name in @("VerthysSecuritySvc.exe", "VerthysSetup.exe",
+                        "security-service.artifacts.json", "VerthysRootCA.cer")) {
         $source = Join-Path $serviceArtifactDir $name
         if (-not (Test-Path -LiteralPath $source)) {
             if ($name -eq "VerthysRootCA.cer" -and -not $script:signing.Enabled) { continue }
@@ -1181,8 +1181,9 @@ if (-not $SkipService) {
     }
     Write-OK "P2 安全服务产物: build\security-service"
 
-    # 载荷目录：服务 exe + 根 CA。目录名与服务安装目录 SecurityService 区分，
-    # 避免 Windows 大小写不敏感路径冲突（安装器中从载荷目录调用 /install）。
+    # 载荷目录：服务 exe、独立安装器与根 CA。目录名与服务安装目录
+    # SecurityService 区分，避免 Windows 大小写不敏感路径冲突
+    # （安装器从载荷目录调用 VerthysSetup.exe）。
     $serviceResourceDir = Join-Path $ScriptRoot "verthys-tauri\src-tauri\service-payload"
     $legacyResourceDir = Join-Path $ScriptRoot "verthys-tauri\src-tauri\security-service"
     if (Test-Path -LiteralPath $legacyResourceDir) {
@@ -1194,6 +1195,12 @@ if (-not $SkipService) {
     New-Item -ItemType Directory -Path $serviceResourceDir -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $serviceDistDir "VerthysSecuritySvc.exe") `
         -Destination (Join-Path $serviceResourceDir "VerthysSecuritySvc.exe") -Force
+    $setupExeSource = Join-Path $serviceDistDir "VerthysSetup.exe"
+    if (-not (Test-Path -LiteralPath $setupExeSource -PathType Leaf)) {
+        throw "P4 安装器载荷缺失: $setupExeSource"
+    }
+    Copy-Item -LiteralPath $setupExeSource `
+        -Destination (Join-Path $serviceResourceDir "VerthysSetup.exe") -Force
     $rootCertSource = Join-Path $serviceDistDir "VerthysRootCA.cer"
     if (Test-Path -LiteralPath $rootCertSource) {
         Copy-Item -LiteralPath $rootCertSource -Destination (Join-Path $serviceResourceDir "VerthysRootCA.cer") -Force
@@ -1255,11 +1262,15 @@ if (-not $SkipService) {
     $serviceArtifactsPath = Join-Path $serviceArtifactDir "security-service.artifacts.json"
     $payloadDir = Join-Path $SrcTauriDir "service-payload"
     $payloadService = Join-Path $payloadDir "VerthysSecuritySvc.exe"
+    $payloadSetup = Join-Path $payloadDir "VerthysSetup.exe"
     if (-not (Test-Path -LiteralPath $serviceArtifactsPath -PathType Leaf)) {
         throw "缺少服务产物记录: $serviceArtifactsPath（去掉 -SkipService 重新构建）"
     }
     if (-not (Test-Path -LiteralPath $payloadService -PathType Leaf)) {
         throw "缺少服务载荷: $payloadService（去掉 -SkipService 重新构建）"
+    }
+    if (-not (Test-Path -LiteralPath $payloadSetup -PathType Leaf)) {
+        throw "缺少安装器载荷: $payloadSetup（去掉 -SkipService 重新构建）"
     }
     $serviceArtifacts = Get-Content -LiteralPath $serviceArtifactsPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     $payloadHash = Get-FileSha256 $payloadService
@@ -1268,6 +1279,13 @@ if (-not $SkipService) {
         throw ("服务载荷与产物记录不一致（载荷={0} 记录={1}）：去掉 -SkipService 重新构建" -f
             $payloadHash.Substring(0, 12),
             $serviceRecordedHash.Substring(0, [Math]::Min(12, $serviceRecordedHash.Length)))
+    }
+    $setupHash = Get-FileSha256 $payloadSetup
+    $setupRecordedHash = [string]$serviceArtifacts.setup.sha256
+    if ($setupHash -ne $setupRecordedHash) {
+        throw ("安装器载荷与产物记录不一致（载荷={0} 记录={1}）：去掉 -SkipService 重新构建" -f
+            $setupHash.Substring(0, 12),
+            $setupRecordedHash.Substring(0, [Math]::Min(12, $setupRecordedHash.Length)))
     }
     if ($script:signing.Enabled) {
         $payloadCa = Join-Path $payloadDir "VerthysRootCA.cer"
@@ -1739,7 +1757,7 @@ if ($TauriBuilt) {
 # 独立安全服务产物与载荷
 if (-not $SkipService) {
     $p2Dir = Join-Path $ScriptRoot "build\security-service"
-    $serviceNames = @("VerthysSecuritySvc.exe", "security-service.artifacts.json")
+    $serviceNames = @("VerthysSecuritySvc.exe", "VerthysSetup.exe", "security-service.artifacts.json")
     if ($script:signing.Enabled) { $serviceNames += "VerthysRootCA.cer" }
     foreach ($name in $serviceNames) {
         $path = Join-Path $p2Dir $name
@@ -1764,14 +1782,27 @@ if (-not $SkipService) {
                 $allOk = $false
             }
         }
+        $setupPath = Join-Path $p2Dir "VerthysSetup.exe"
+        if (Test-Path -LiteralPath $setupPath -PathType Leaf) {
+            try {
+                Assert-VerthysAuthenticodeSignature `
+                    -Path $setupPath `
+                    -ExpectedSha256 $script:signing.PublisherSha256 | Out-Null
+                Write-OK "VerthysSetup.exe Authenticode 签名复核通过"
+            } catch {
+                Write-Fail "VerthysSetup.exe 签名复核失败: $($_.Exception.Message)"
+                $allOk = $false
+            }
+        }
     }
 
-    # 载荷与 artifacts 必须逐字节一致；安装器只从 service-payload 调用服务。
+    # 载荷与 artifacts 必须逐字节一致；安装器只从 service-payload 调用 Setup。
     $payloadDir = Join-Path $SrcTauriDir "service-payload"
     $artifactsPath = Join-Path $p2Dir "security-service.artifacts.json"
     if (Test-Path -LiteralPath $artifactsPath -PathType Leaf) {
         $p2Artifacts = Get-Content -LiteralPath $artifactsPath -Raw | ConvertFrom-Json
         $payloadService = Join-Path $payloadDir "VerthysSecuritySvc.exe"
+        $payloadSetup = Join-Path $payloadDir "VerthysSetup.exe"
         $payloadCa = Join-Path $payloadDir "VerthysRootCA.cer"
         if (-not (Test-Path -LiteralPath $payloadService -PathType Leaf)) {
             Write-Fail "服务载荷缺失: $payloadService"
@@ -1779,6 +1810,14 @@ if (-not $SkipService) {
         } elseif ((Get-FileHash -LiteralPath $payloadService -Algorithm SHA256).Hash.ToLowerInvariant() -ne
                   [string]$p2Artifacts.service.sha256) {
             Write-Fail "服务载荷哈希与 artifacts 不一致"
+            $allOk = $false
+        }
+        if (-not (Test-Path -LiteralPath $payloadSetup -PathType Leaf)) {
+            Write-Fail "安装器载荷缺失: $payloadSetup"
+            $allOk = $false
+        } elseif ((Get-FileHash -LiteralPath $payloadSetup -Algorithm SHA256).Hash.ToLowerInvariant() -ne
+                  [string]$p2Artifacts.setup.sha256) {
+            Write-Fail "安装器载荷哈希与 artifacts 不一致"
             $allOk = $false
         }
         if ($script:signing.Enabled) {

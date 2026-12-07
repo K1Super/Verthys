@@ -358,7 +358,7 @@ P2 以独立 SYSTEM 服务提供机器级失败预算；服务是强制依赖，
 |---|---|---|---|
 | `VerthysSecuritySvc.exe` | LocalSystem | 认证客户端、维护令牌桶、原子持久化、签名响应 | 不接触口令/容器/用户密钥；不执行客户端输入 |
 | `verthys.dll` P2 客户端 | 当前用户 | 读取 `Installed`、连接管道、发请求、验响应签名 | 不读机器状态文件、不持有私钥 |
-| `VerthysSecuritySvc.exe`（`/install` 等子命令） | 应用安装器提权上下文 | 安装/升级/卸载/修复/状态查询 | 不生成私钥；私钥由服务首次启动生成 |
+| `VerthysSetup.exe`（`/install` 等子命令） | 应用安装器提权上下文 | 安装/升级/卸载/修复/状态查询 | 不生成私钥；私钥由服务首次启动生成 |
 
 ### 9.2 攻击面与对策
 
@@ -395,7 +395,7 @@ P2 以独立 SYSTEM 服务提供机器级失败预算；服务是强制依赖，
 ### 9.5 安装、升级与回滚安全
 
 - 应用安装器为 perMachine，一次 UAC 内完成应用、SYSTEM 服务与根 CA；取消 UAC 时安装器进程不启动，零写入。
-- 安装器在提权上下文调用 `service-payload\VerthysSecuritySvc.exe /install /quiet`；服务 `Running` 且 `Installed=1` 后才完成安装。
+- 安装器在提权上下文调用 `service-payload\VerthysSetup.exe /install /quiet`；服务 `Running` 且 `Installed=1` 后才完成安装。
 - 安装前校验服务 exe 的发布者 Authenticode 指纹与版本资源；根 CA 的 DER SHA-256 在构建期钉扎，安装时校验后导入 `LocalMachine\Root`，再让服务执行自身签名校验。
 - 升级：停止旧服务，旧 exe 备份为 `.bak`，新 exe 先写临时文件、校验哈希后原子替换；失败恢复 `.bak` 并重启上一已安装版本。降级一律拒绝；协议只支持当前 v1，不保留 N-1 兼容，客户端与服务必须同版部署。
 - 卸载：先停止并删除服务，再清理安装目录、注册表锚点、机器状态、事件源与根 CA；用户加密库与 `%LOCALAPPDATA%\Verthys\KeyMaterial` 默认保留。删除状态失败时保留现场并返回非零退出码，不静默吞错。

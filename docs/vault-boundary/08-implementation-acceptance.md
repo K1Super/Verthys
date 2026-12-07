@@ -172,9 +172,9 @@ P3 阶段门禁：H-01 至 H-12、跨进程 Tier-1 集合（GATE-13）、全量�
 | --- | --- | --- |
 | P4-1 拆分 util_identity | `security-service/src/util_sid.c`、`util_privilege.c` | 已完成：`util_identity.c` 拆为 `util_sid.c`（SID 查询/比较/哈希/日志十六进制）与 `util_privilege.c`（`vty_enable_privilege`），函数体逐行迁移、无符号丢失；Debug test-hooks 的服务/探针/夹具/测试目标与 Release 服务目标均构建通过，ctest 1/1、集成 I1–I15 64 项通过。静态库与 Setup 目标拆分属 P4-2/P4-3。证据见 §12.24 |
 | P4-2 Setup 目标 | `security-service/CMakeLists.txt`、`setup/` | 已完成：新增 `setup_entry.c` 与 `verthys_setup` 目标，产出 `VerthysSetup.exe`；独立版本资源（desc/internal/original 与主服务隔离），`verthys_setup_core` 静态库暂只含 setup 源并与运行时核心共同链接；构建脚本签名/复核/复制并记录 setup sha256；`/status` 非提升退出 3，CFG 通过，Debug/Release 构建、ctest 与集成 64 项通过。服务仍编译 setup 源，P4-3 移除。证据见 §12.25 |
-| P4-3 服务移除安装源 | CMake | 服务不再链接 `setup/*.c` |
-| P4-4 删除 `--install` 分支 | `service_main.c`、导入表 | S-11 通过 |
-| P4-5 安装器集成 | `installer-hooks.nsh`、`tauri.conf.json` | S-02、S-04、S-09、S-10 通过 |
+| P4-3 服务移除安装源 | CMake | 已完成：`verthys_security_svc` 移除 `${VERTHYS_SETUP_SOURCES}`，安装/维护入口仅由 `VerthysSetup.exe` 承担；Debug/Release 构建、ctest 与集成 64 项通过。证据见 §12.26 |
+| P4-4 删除 `--install` 分支 | `service_main.c`、导入表 | 已完成（与 P4-3 同一原子变更）：删除 `setup_entry.h` 引用与 `/` 分发，`--install`、`/install`、`/status` 均退出 2；S-11 通过。证据见 §12.26 |
+| P4-5 安装器集成 | `installer-hooks.nsh`、`tauri.conf.json` | 已完成实现：钩子四处调用、resources、build_production/build_dev、两个 CI workflow、e2e-install 与构建/部署文档全部切换到 `VerthysSetup.exe`；Setup 载荷复制、哈希与签名预检失败关闭。S-02/S-04/S-09/S-10 需提权干净 VM，未执行，留 P4 阶段门禁。证据见 §12.26 |
 | P4-6 门禁 03 | `ci/gates/` | B-03 通过 |
 | P4-7 P2 文档取代标注 | `docs/P2_SECURITY_SERVICE_PLAN.md` | ADR-15 取代记录完成 |
 

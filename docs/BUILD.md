@@ -150,8 +150,8 @@ pwsh -NoProfile -File scripts/build/build_security_service.ps1 -Profile producti
 
 - 独立 CMake 工程 `security-service/`，不进入根 `add_subdirectory`；静态 CRT、`/guard:cf`、`/NXCOMPAT`、CET 等加固由 `cmake/VerthysHardening.cmake` 统一施加。
 - 生产构建已接入 `build_production.ps1` 阶段 3.6（Tauri 打包之前）：构建并签名服务 exe，导出根 CA，计算服务/根 CA 双 SHA-256 并写 artifacts；`-SkipService` 可显式跳过。
-- 服务安装逻辑（`/install`、`/uninstall`、`/repair`、`/reset-state`、`/repair-keys`、`/status`）编入 `VerthysSecuritySvc.exe`；不再构建 `VerthysSecurityServiceSetup.exe`。
-- 阶段 3.6 将 `VerthysSecuritySvc.exe` 与 `VerthysRootCA.cer` 复制到 `src-tauri/service-payload`；Tauri perMachine 安装器通过 `installer-hooks.nsh` 在 POSTINSTALL 调用 `/install /quiet`，PREUNINSTALL 调用 `/uninstall /quiet`。
+- 服务安装逻辑（`/install`、`/uninstall`、`/repair`、`/reset-state`、`/repair-keys`、`/status`）编入独立 `VerthysSetup.exe`；`VerthysSecuritySvc.exe` 只承载运行时，不再包含安装分支。
+- 阶段 3.6 将 `VerthysSecuritySvc.exe`、`VerthysSetup.exe` 与 `VerthysRootCA.cer` 复制到 `src-tauri/service-payload`；Tauri perMachine 安装器通过 `installer-hooks.nsh` 在 POSTINSTALL 调用 `VerthysSetup.exe /install /quiet`，PREUNINSTALL 调用 `/uninstall /quiet`。
 - 事件日志消息表由 `mc.exe` 编译进服务 exe；构建机需具备 Windows SDK `mc.exe`。
 - 产物落点 `build_security_service/<Config>/`；分发副本与带 `service`、`rootCa`、`rootCaSha256` 的 `security-service.artifacts.json` 在 `build_security_service/artifacts/`。
 - 生产构建禁止 `-NoSign`；服务 exe 使用发布者证书与时间戳签名，根 CA 指纹在 CMake 配置前注入。

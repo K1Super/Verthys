@@ -125,7 +125,7 @@ production 构建必须能解析发布者证书，否则在 CMake 配置前 fail
 | `bundle.windows.nsis.installerHooks` | `./installer-hooks.nsh` | POSTINSTALL/PREUNINSTALL 服务安装与卸载 |
 | `bundle.useLocalToolsDir` | `true` | 使用本地工具目录 |
 | `bundle.icon` | 32/128/128@2x PNG + icns + ico | 图标 |
-| `bundle.resources` | `service-payload/VerthysSecuritySvc.exe` + `service-payload/VerthysRootCA.cer` | 打包 P2 服务载荷（从 src-tauri/ 查找）；发布包不再包含 `verthys.dll` |
+| `bundle.resources` | `service-payload/VerthysSecuritySvc.exe` + `service-payload/VerthysSetup.exe` + `service-payload/VerthysRootCA.cer` | 打包 P2 服务与安装器载荷（从 src-tauri/ 查找）；发布包不再包含 `verthys.dll` |
 | `bundle.externalBin` | `["binaries/verthys-worker"]` | 外部 worker 二进制（src-tauri/binaries/） |
 
 ## 4. 前端脚本（`verthys-tauri/package.json`，构建期/开发期）

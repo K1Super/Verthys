@@ -182,7 +182,6 @@ set(VERTHYS_SETUP_SOURCES
 add_executable(verthys_security_svc
     src/service_main.c
     src/pipe_server.c
-    ${VERTHYS_SETUP_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/service_version.rc"
     "${VERTHYS_MSG_BUILD_DIR}/messages.rc"
 )

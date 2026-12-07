@@ -8,7 +8,6 @@
 #include "pipe_server.h"
 #include "service_state.h"
 #include "service_util.h"
-#include "setup_entry.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -590,11 +589,8 @@ int wmain(int argc, wchar_t **argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
                  SEM_NOOPENFILEERRORBOX);
 
-    /* 安装/卸载/修复子命令：由提权后的应用安装器或管理员调用。
-     * SCM 启动时 argc 为 1，不会进入此分支。 */
-    if (argc > 1 && argv[1][0] == L'/') {
-        return vty_service_setup_main(argc, argv);
-    }
+    /* SCM 启动时 argc 为 1；安装/卸载只由 VerthysSetup.exe 承担，
+     * 服务 exe 对任何额外参数一律拒绝。 */
     if (argc > 1) {
         fwprintf(stderr, L"[VerthysSecuritySvc] unknown argument: %ls\n",
                  argv[1]);

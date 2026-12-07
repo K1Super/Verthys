@@ -21,7 +21,7 @@ Verthys 仅支持 Windows（x64），当前版本以根 `VERSION` 为准。打�
 | 产物 | 路径 | 说明 |
 |---|---|---|
 | C 核心 DLL（不随包交付） | `build/core/Release/verthys.dll` | 仅用于调用方认证门禁与核心测试；发布包不含该文件 |
-| P2 服务载荷 | `src-tauri/service-payload/VerthysSecuritySvc.exe`、`VerthysRootCA.cer` | 随 `resources` 打包，perMachine 安装器 POSTINSTALL 调用 `/install /quiet` |
+| P2 服务载荷 | `src-tauri/service-payload/VerthysSecuritySvc.exe`、`VerthysSetup.exe`、`VerthysRootCA.cer` | 随 `resources` 打包，perMachine 安装器 POSTINSTALL 调用 `VerthysSetup.exe /install /quiet` |
 | worker | `verthys-tauri/src-tauri/binaries/verthys-worker-x86_64-pc-windows-msvc.exe` | 随安装包以 `externalBin: ["binaries/verthys-worker"]` 打包（Tauri 自动追加目标三元组后缀） |
 | NSIS 安装包 | `verthys-tauri/src-tauri/target/release/bundle/nsis/*.exe` | 最终分发件 |
 
@@ -51,7 +51,7 @@ production 发布链路要求发布者 Authenticode 代码签名证书，构建�
 
 安装后按以下顺序验证核心二进制已正确部署（命令在 PowerShell 执行）：
 
-1. 检查安装目录（默认 `%ProgramFiles%\Verthys`）下存在 `verthys-worker-x86_64-pc-windows-msvc.exe` 与 `service-payload\VerthysSecuritySvc.exe`，且不存在 `verthys.dll`。
+1. 检查安装目录（默认 `%ProgramFiles%\Verthys`）下存在 `verthys-worker-x86_64-pc-windows-msvc.exe`、`service-payload\VerthysSecuritySvc.exe` 与 `service-payload\VerthysSetup.exe`，且不存在 `verthys.dll`。
 2. 哈希一致性：以构建产物为基准比对安装副本。
 
 ```powershell
@@ -67,11 +67,11 @@ Get-FileHash -Algorithm SHA256 "<安装目录>\verthys-worker-x86_64-pc-windows-
 P2 服务是应用的强制依赖。应用安装器为 perMachine：标准用户双击安装包时由 Windows 弹一次 UAC，确认后同一安装流程内完成应用、SYSTEM 服务与根 CA；取消 UAC 时安装器进程不启动，零写入。应用安装包不再包含独立的 `VerthysSecurityServiceSetup.exe`，应用内也不再触发任何提权安装。
 
 - 前置：Windows 10 1809+ x64；一次管理员授权；服务 exe 由发布者证书签名并钉扎 SHA-256。
-- 安装：安装器 POSTINSTALL 从 `service-payload\VerthysSecuritySvc.exe` 执行 `/install /quiet`；服务 Running、`Installed=1` 后才完成安装。任一失败：全新安装回滚并清理，升级安装恢复旧服务并提示重跑安装器。
+- 安装：安装器 POSTINSTALL 从 `service-payload\VerthysSetup.exe` 执行 `/install /quiet`；服务 Running、`Installed=1` 后才完成安装。任一失败：全新安装回滚并清理，升级安装恢复旧服务并提示重跑安装器。
 - 应用内只保留只读服务状态检测；服务缺失时 Gate 提示重新运行安装程序，不再执行用户可写二进制或 UAC 安装。
-- 自签名发布链：构建期从证书链导出根 CA 并把 DER SHA-256 编入服务 exe；`/install` 先按固定指纹校验随包 `VerthysRootCA.cer` 并写入 `LocalMachine\Root`，再校验服务 exe 发布者签名。服务以 LocalSystem 运行，WinVerifyTrust 只认机器根；缺少该步骤会因 Event 3003“self signature verification failed”拒绝启动。
-- 卸载：应用卸载器 PREUNINSTALL 调 `service-payload\VerthysSecuritySvc.exe /uninstall /quiet`，失败即中止（此时尚未删除应用文件）；成功后清理服务、安装目录、`.bak`、HKLM 锚点、事件源、`%ProgramData%\Verthys` 与根 CA。用户加密库默认保留；卸载器“Delete app data”仅在显式勾选时删除执行卸载的管理员用户自身数据。机器密钥材料 `container.secret` 在删除应用数据前转移到 `%LOCALAPPDATA%\Verthys\KeyMaterial` 并保留：它是打开既有加密库的必要材料，删除会使库永久无法普通解锁；复制失败时卸载中止。
-- 手动维护：管理员可从 `%ProgramFiles%\Verthys\service-payload\VerthysSecuritySvc.exe` 执行 `/repair`、`/reset-state`、`/repair-keys`、`/status`；不要把 `/install` 从已安装服务目录（`SecurityService`）执行。
+- 自签名发布链：构建期从证书链导出根 CA 并把 DER SHA-256 编入服务与安装器；`/install` 先按固定指纹校验随包 `VerthysRootCA.cer` 并写入 `LocalMachine\Root`，再校验服务 exe 发布者签名。服务以 LocalSystem 运行，WinVerifyTrust 只认机器根；缺少该步骤会因 Event 3003“self signature verification failed”拒绝启动。
+- 卸载：应用卸载器 PREUNINSTALL 调 `service-payload\VerthysSetup.exe /uninstall /quiet`，失败即中止（此时尚未删除应用文件）；成功后清理服务、安装目录、`.bak`、HKLM 锚点、事件源、`%ProgramData%\Verthys` 与根 CA。用户加密库默认保留；卸载器“Delete app data”仅在显式勾选时删除执行卸载的管理员用户自身数据。机器密钥材料 `container.secret` 在删除应用数据前转移到 `%LOCALAPPDATA%\Verthys\KeyMaterial` 并保留：它是打开既有加密库的必要材料，删除会使库永久无法普通解锁；复制失败时卸载中止。
+- 手动维护：管理员可从 `%ProgramFiles%\Verthys\service-payload\VerthysSetup.exe` 执行 `/repair`、`/reset-state`、`/repair-keys`、`/status`；`VerthysSecuritySvc.exe` 不再接受安装/维护子命令。
 - 退出码：0 成功、2 参数、3 非管理员、4 签名/根 CA 指纹校验失败、5 安装失败、6 启动失败、7 就绪检查失败、8 回滚失败。
 - 服务状态目录 `%ProgramData%\Verthys\Security` 与安装目录 `%ProgramFiles%\Verthys\SecurityService` 不得手工放宽 ACL；服务每次启动复核，放宽即拒绝启动。
 - 升级：perMachine 安装/升级各一次 UAC；安装器停旧服务、备份旧 exe 为 `.bak`、替换并重启，失败恢复旧服务。若应用已更新而服务升级失败，应用启动 fail-closed 并提示重跑安装器。

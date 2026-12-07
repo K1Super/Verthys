@@ -2,8 +2,7 @@
  * setup_main.c — 安装/卸载/修复子命令入口
  *
  * 支持 /install（默认）、/uninstall、/repair、/reset-state、/repair-keys、
- * /status、/quiet、/keep-state。由 VerthysSetup.exe 直接调用，也接受服务
- * exe 的兼容分发。降级一律拒绝。
+ * /status、/quiet、/keep-state。由 VerthysSetup.exe 直接调用。降级一律拒绝。
  *
  * 安全边界：
  *   - 安装逻辑不生成私钥；私钥只由服务首次启动生成。

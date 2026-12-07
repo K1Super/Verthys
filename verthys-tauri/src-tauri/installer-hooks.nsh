@@ -2,8 +2,8 @@
 ;
 ; 应用安装包与 SYSTEM 服务在同一提权安装流程内完成：
 ;   PREINSTALL  阻断旧 perUser 安装，记录全新/升级状态
-;   POSTINSTALL 从 service-payload 调用服务 exe /install /quiet
-;   PREUNINSTALL 调用 /uninstall /quiet，失败即中止，避免半删
+;   POSTINSTALL 从 service-payload 调用 VerthysSetup.exe /install /quiet
+;   PREUNINSTALL 调用 VerthysSetup.exe /uninstall /quiet，失败即中止，避免半删
 ;   POSTUNINSTALL 清理注册表残留并复核
 ;
 ; 服务源目录 service-payload 与服务安装目录 SecurityService 不同，
@@ -53,7 +53,7 @@ Var VerthysFreshInstall
     DetailPrint "警告：旧版 verthys.dll 被占用，将在重启后删除"
   verthys_legacy_dll_gone:
 
-  nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSecuritySvc.exe" /install /quiet'
+  nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSetup.exe" /install /quiet'
   Pop $0
   Pop $1
   ${If} $0 == 0
@@ -102,11 +102,11 @@ Var VerthysFreshInstall
   ${EndIf}
 
   ; 先停服务并清理机器状态；失败时立即中止，应用文件尚未删除。
-  nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSecuritySvc.exe" /uninstall /quiet'
+  nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSetup.exe" /uninstall /quiet'
   Pop $0
   Pop $1
   ${If} $0 != 0
-    IfFileExists "$INSTDIR\service-payload\VerthysSecuritySvc.exe" 0 verthys_uninstall_fallback
+    IfFileExists "$INSTDIR\service-payload\VerthysSetup.exe" 0 verthys_uninstall_fallback
     MessageBox MB_ICONSTOP "安全服务卸载失败（退出码 $0）。应用未被删除，请重试或联系支持。"
     SetErrorLevel 5
     Quit
@@ -155,7 +155,7 @@ Var VerthysFreshInstall
 
 Function VerthysRollbackFreshInstall
   ${If} $VerthysServiceInstalled == 1
-    nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSecuritySvc.exe" /uninstall /quiet'
+    nsExec::ExecToStack '"$INSTDIR\service-payload\VerthysSetup.exe" /uninstall /quiet'
     Pop $0
     Pop $1
   ${EndIf}

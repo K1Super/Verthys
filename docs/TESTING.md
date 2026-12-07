@@ -173,7 +173,7 @@ pwsh -NoProfile -File tests/service/e2e-install.ps1 -Artifacts build_security_se
 
 `tests/service/attack.ps1` 仍可直接运行，支持 `-OutJson` 与 `-ResultIdPrefix`，但 CI 与门禁读取统一入口的结构化结果。
 
-- 服务安装/卸载通过 `VerthysSecuritySvc.exe /install /quiet`、`/uninstall /quiet` 子命令执行；独立 `VerthysSecurityServiceSetup.exe` 已淘汰。
+- 服务安装/卸载通过 `VerthysSetup.exe /install /quiet`、`/uninstall /quiet` 子命令执行；`VerthysSecuritySvc.exe` 只承载运行时，不接受安装/维护子命令。
 - 应用安装包 E2E：干净 VM 标准用户双击 perMachine 安装包 → 一次 UAC → 安装器 POSTINSTALL 安装服务并 Running；取消 UAC 后无 Program Files 目录、服务、注册表、根 CA；卸载后服务、CA、事件源、ProgramData、卸载项全部清除且用户加密库保留。
 
 - core 客户端 C1–C8 与 V4 接入级用例在 `VERTHYS_TEST_HOOKS=ON` 构建中注册；默认测试钩子构建不访问真实服务，未显式注入 `VERTHYS_TEST_SERVICE_INSTALLED` 时按“未安装”fail-closed。P1 回归由 `test_runner` 显式设置测试旁路；进入机器预算用例组时撤销旁路，验证服务未安装、管道不可达、预算耗尽三种情况下 V4 解锁与模块解锁均返回 RATE，组结束后恢复旁路。产品构建不包含旁路。

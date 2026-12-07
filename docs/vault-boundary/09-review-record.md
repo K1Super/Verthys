@@ -1517,3 +1517,62 @@ H-07 §12.21；H-11 §12.23），跨进程 Tier-1 集合由 GATE-13 固定，全
 - 远端 CI 未触发（未推送）。
 
 **P4-2 裁决**：通过（独立 Setup 产物可构建、可签名、可入口分发，服务无回归）。
+
+### 12.26 P4-3/P4-4/P4-5 服务移除安装源与安装器切换（2026-12-07）
+
+范围：`security-service/CMakeLists.txt`、`service_main.c`、`setup_main.c`（注释）、
+`installer-hooks.nsh`、`tauri.conf.json`、`build_production.ps1`、`build_dev.ps1`、
+两个 CI workflow、`tests/service/e2e-install.ps1` 与构建/部署文档。
+
+P4-3 与 P4-4 的原子性：服务目标移除 setup 源后，`service_main.c` 对
+`vty_service_setup_main` 的引用会断链，因此 CMake 与分发分支必须同次移除；
+否则任一单独提交都无法构建。P4-5 的钩子迁移与本次同批完成，避免中间状态
+出现“安装器调用已删除分支”的断链。
+
+实现：
+
+- 服务 exe 只保留 `service_main.c`、`pipe_server.c` 与运行时核心；安装/卸载/
+  修复/状态子命令只由 `VerthysSetup.exe` 承担。
+- `service_main.c` 删除 `setup_entry.h` 与首参 `/` 分发；任何额外参数统一返回 2，
+  `--test-console` 仍先于参数拒绝处理，SCM 启动 `argc=1` 路径不变。
+- 安装钩子 POSTINSTALL/PREUNINSTALL/回退全部调用
+  `service-payload\VerthysSetup.exe`；`bundle.resources` 增加 Setup exe。
+- 生产构建阶段 3.6 复制清单加入 `VerthysSetup.exe`；载荷目录复制、
+  `-SkipService` 复用校验、最终产物预检均加入 Setup 哈希与签名复核，缺失或
+  不一致即失败关闭。开发构建与两个 CI workflow 同步暂存 Setup。
+- `e2e-install.ps1` 的安装/重装/卸载全部改用 Setup exe；构建、部署、配置、
+  测试与安全设计文档更新为 Setup 契约。P2 历史计划文档留待 P4-7 取代标注。
+
+验证（均实际执行）：
+
+- Debug `-TestHooks -RunTests`：服务、Setup、探针、夹具与测试目标构建，
+  ctest 1/1；Release `-NoSign`：全部目标构建。
+- 服务 exe `--install`、`/install`、`/status` 均退出 2；`VerthysSetup.exe /status`
+  非提升退出 3（administrator privileges required）。
+- `tests/service/integration.ps1`：64/64 PASS（I1–I15），服务运行时无回归。
+- `ci/gates/run_gates.ps1`：GATE-13 PASS；GATE-03 仍 FAIL，禁止符号仅
+  `AdjustTokenPrivileges`、`MoveFileExW`，由 P4-6 处理。
+- 修改的 PowerShell 脚本经 Parser 通过；`tauri.conf.json` JSON 与两个 workflow
+  YAML 解析通过；钩子中无服务 exe 安装调用，Setup 引用 4 处。
+- 用 `build_security_service\artifacts` 模拟阶段 3.6 四个文件的复制与
+  `security-service.artifacts.json` 的 `setup.sha256` 比对通过。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 第一轮：拒绝合并。阻断为钩子仍调用服务 exe `/install`，移除分发后安装/卸载
+  断链；另指出 `e2e-install.ps1` 与文档旧契约。
+- 修复：钩子、resources、构建脚本、CI、E2E 与文档全部切换 Setup；新增
+  阶段 3.6 的 Setup 复制与失败关闭校验。
+- 第二轮：发现新阻断——阶段 3.6 的复制清单漏 `VerthysSetup.exe`，生产构建会
+  在载荷复制处必然失败。已把 Setup 加入清单并模拟复制与哈希校验通过。
+- 第三轮（增量）：通过；无阻断、无严重、无一般。
+
+未覆盖 / 待决：
+
+- 完整 `build_production.ps1`（Tauri/NSIS/签名全链路）未执行。
+- S-02/S-04/S-09/S-10 安装、卸载、升级与回退需提权干净 VM，留 P4 阶段门禁。
+- GATE-03 及 S-01 导入表白名单由 P4-6 处理。
+- 远端 CI 未触发（未推送）。
+
+**P4-3/P4-4/P4-5 裁决**：通过（服务不再含安装源与分发，安装器契约切换到
+`VerthysSetup.exe`，构建与回归通过；安装 E2E 留阶段门禁）。

@@ -2,7 +2,7 @@
 #
 # 默认 SKIP。执行前必须满足：
 #   - 干净 VM，尚未安装 VerthysSecuritySvc；
-#   - 已构建 security-service 产物（VerthysSecuritySvc.exe 与其根 CA 同目录）；
+#   - 已构建 security-service 产物（VerthysSecuritySvc.exe、VerthysSetup.exe 与根 CA 同目录）；
 #   - 以管理员身份运行，并显式传入 -AllowElevatedE2E。
 #
 # 未签名本地验证使用 /test-allow-unsigned /test-skip-ping；正式验收必须使用
@@ -33,11 +33,12 @@ if ([string]::IsNullOrEmpty($Artifacts)) {
     $Artifacts = Join-Path $repoRoot "build_security_service\Debug"
 }
 $serviceExe = Join-Path $Artifacts "VerthysSecuritySvc.exe"
+$setupExe = Join-Path $Artifacts "VerthysSetup.exe"
 $stateDir = Join-Path $env:ProgramData "Verthys\Security"
 $installDir = Join-Path $env:ProgramFiles "Verthys\SecurityService"
 $regKey = "HKLM:\SOFTWARE\Verthys\SecurityService"
 
-foreach ($path in @($serviceExe)) {
+foreach ($path in @($serviceExe, $setupExe)) {
     if (-not (Test-Path -LiteralPath $path)) {
         throw "missing artifact: $path"
     }
@@ -59,7 +60,7 @@ function Assert-True {
 
 function Invoke-Setup {
     param([string[]]$Arguments)
-    $full = @($serviceExe) + $Arguments
+    $full = @($setupExe) + $Arguments
     if (-not $Signed) {
         $full += @("/test-allow-unsigned", "/test-skip-ping")
     }

@@ -91,6 +91,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "verthys-tauri/src-tauri/service-payload" | Out-Null
           Copy-Item "build_security_service\artifacts\VerthysSecuritySvc.exe" `
             "verthys-tauri/src-tauri/service-payload/VerthysSecuritySvc.exe" -Force
+          Copy-Item "build_security_service\artifacts\VerthysSetup.exe" `
+            "verthys-tauri/src-tauri/service-payload/VerthysSetup.exe" -Force
           $rootCa = New-SelfSignedCertificate -Type Custom -Subject "CN=Verthys CI Test Root" `
             -KeyUsage CertSign -CertStoreLocation Cert:\CurrentUser\My
           [System.IO.File]::WriteAllBytes(
