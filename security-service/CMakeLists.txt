@@ -100,6 +100,8 @@ add_custom_command(
         "${VERTHYS_MSG_BUILD_DIR}/MSG00008.bin"
         "${VERTHYS_MSG_BUILD_DIR}/MSG00009.bin"
         "${VERTHYS_MSG_BUILD_DIR}/MSG00010.bin"
+        "${VERTHYS_MSG_BUILD_DIR}/MSG00011.bin"
+        "${VERTHYS_MSG_BUILD_DIR}/MSG00012.bin"
     COMMENT "Compiling security service event messages"
     VERBATIM
 )

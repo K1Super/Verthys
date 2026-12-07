@@ -1150,3 +1150,79 @@ P3-4 service、P3-5 CFG、P3-6 兼容性。
 
 **P3-3 裁决**：通过（worker Tier-1 集合、失败关闭、读回比对与 H-02/H-12
 证据闭合）；P3 阶段门禁仍待 P3-4/P3-5/P3-6、跨进程集合门禁与远端 CI。
+
+### 12.20 P3-4 service Tier-1 加固、读回与 RedirectionTrust（2026-12-07）
+
+范围：`security-service/src/service_main.c`、事件消息表、service 单元/集成测试与
+CI 生产二进制扫描；只做 P3-4，不涉及 P3-5 CFG 构建开关与 P3-6 兼容性。
+
+实现：
+
+- service 加固改为表驱动的 apply-and-verify：DEP(Permanent)、DynamicCode(ACG)、
+  ExtensionPointDisable、ImageLoad(0x7) 为 Tier-1；CFG 只读回、
+  RedirectionTrust(0x1) 为 Tier-2。
+- 全部策略应用完成后按表统一 `GetProcessMitigationPolicy` 读回，不依赖 Set 返回值；
+  Set 失败但读回满足期望位（父进程/加载器提前置位）按生效处理；读回缺位、出现禁止位
+  （ACG 的 AllowThreadOptOut/AllowRemoteDowngrade=0x6）或读回失败按 Tier 处理。
+- Tier-1 任一失败：写事件 3006（错误级，含策略名、code、observed、expected）并
+  返回非 0；`service_main` 置 `SERVICE_STOPPED` 停止服务。Tier-2 失败只写 3006
+  （警告级）。六项读回摘要写事件 1003（信息级）。
+- 控制台测试模式新增 `--test-skip-mitigation <name>`，仅
+  `VERTHYS_SERVICE_TEST_HOOKS=1` 编译，用于真实构造失败路径；CI 生产二进制字符串
+  扫描增加该标志。
+
+验证（均实际执行）：
+
+- Debug test-hooks 构建 + ctest：通过；事件消息表 12 个 ID（含新增 1003/3006）
+  均可被 FormatMessage 解析。
+- `tests/service/integration.ps1`：64 项 PASS。I13（H-03）读回 dep=0x3、
+  dynamic_code=0x1、extension_point=0x1、image_load=0x7、redirection_trust=0x1、
+  cfg=0x1，服务在加固生效后可响应 Ping；I14 跳过 redirection_trust 仍启动可响应；
+  I15 跳过 image_load 退出码 5、输出 `MITIGATION_FAILED`、无 READY。
+- Application 事件日志：1003 属性为
+  `dep=0x3 dynamic_code=0x1 extension_point=0x1 image_load=0x7 redirection_trust=0x1 cfg=0x1`；
+  3006 错误级记录 `Tier-1 策略 image_load 未生效（code=0, observed=0x0, expected=0x7）`，
+  警告级记录 `Tier-2 策略 redirection_trust 未生效（observed=0x0, expected=0x1）`。
+  未安装环境下描述文本为空属正常：EventMessageFile 由安装器注册，ID/级别/插入字符串已核验。
+- Release 生产构建（TEST_HOOKS=OFF）通过；生产 exe 对 8 个测试钩子字符串扫描 PASS。
+- 回归：worker 221 passed / 1 ignored + clippy；src-tauri 759 passed / 2 ignored +
+  clippy；前端 1075 passed + build（devtools 排除 PASS）；GATE-04/05/11/12 PASS。
+  GATE-03 仍报服务导入表含安装/SCM 符号，属 P4-1 服务拆分范围，报告模式不阻断。
+
+独立复审（2026-12-07，只读）：
+
+- 首轮裁决：可合并（附建议）；无阻断、无严重。
+- 一般发现与处置：
+  - 失败详情拼接直接使用剩余缓冲 `swprintf_s`，理论上存在格式化截断触发 invalid
+    parameter 的风险 → 已改为单条 `_snwprintf_s(_TRUNCATE)` 写入 256 字符临时缓冲，
+    再按剩余容量 `wmemcpy` 追加。
+  - `--test-skip-mitigation` 可跳过 Tier-1 → 驳回：该开关只在 test-hooks 构建编译，
+    生产构建由 CMake 定义与二进制扫描排除；I15 正是用其构造 Tier-1 失败关闭证据，
+    与 worker 的 debug-only `VERTHYS_WORKER_TEST_SKIP_POLICY` 同属测试注入模式。
+  - CMake BYPRODUCTS 与 messages.mc 数量不一致 → 驳回：messages.mc 共 12 条
+    MessageId，BYPRODUCTS 为 MSG00001–MSG00012 共 12 条；构建与消息表断言均通过。
+- 增量复核裁决：可合并（附建议，无阻断/严重）；缓冲修正未改变失败分级与读回语义，
+  两项驳回成立。残余建议：多条失败详情的拼接路径未单独单测，当前由 I14/I15 的单条
+  失败与有界缓冲覆盖，列为后续测试增强。
+
+偏离与修正：
+
+- DEP 由原实现 `Permanent=0` 改为 `Permanent=1` 并按 `Enable+Permanent=0x3` 读回：
+  `04 §2` 将 DEP(Permanent) 列为 service Tier-1；host/worker 已在同一平台验证
+  Permanent 可用，原注释所述 `ERROR_NOT_SUPPORTED` 未在本机复现。
+- CFG 不再尝试运行期 Set，只读回：`04 §2` 明确 CFG 构建期开启、运行期只验证；
+  原实现的 Set 分支与文档不符。
+- 修正 `00-decisions.md` ADR-05 的 service 行：CFG 从 Tier-1 移到 Tier-2，与
+  `04 §2` 及本任务一致。
+
+未覆盖 / 待决：
+
+- H-03 以控制台测试模式（真实进程与真实 API）验证；未安装 SCM 服务单独驱动。
+- 本地构建未签名（`-NoSign`）；生产签名与安装 E2E 属发布链，本次未执行。
+- 多条策略同时失败的日志拼接与截断表现未单独驱动；单条失败与有界缓冲已覆盖。
+- `04 §3` 所述三处 Tier-1 集合构建门禁仍未落地，归 P3 阶段门禁
+  （P3-5/P3-6 完成后统一校验三进程集合）。
+- 远端 CI 未触发（未提交推送）。
+
+**P3-4 裁决**：可合并（附建议；无阻断、无严重）。Tier-1 读回、Tier-2 记录、
+fail-closed 与 H-03 证据闭合；P3 阶段门禁仍待 P3-5/P3-6、跨进程集合门禁与远端 CI。

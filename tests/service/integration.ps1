@@ -94,6 +94,8 @@ function Start-TestService {
         [Parameter(Mandatory=$true)]$Scenario,
         [switch]$IgnoreAuth,
         [switch]$IgnoreQuota,
+        [switch]$ApplyMitigations,
+        [string]$SkipMitigation = "",
         [int]$ClockOffsetSec = 0
     )
     if ($Scenario.Service -ne $null -and -not $Scenario.Service.Process.HasExited) {
@@ -108,6 +110,10 @@ function Start-TestService {
     )
     if ($IgnoreAuth) { $arguments += "--test-ignore-client-auth" }
     if ($IgnoreQuota) { $arguments += "--test-ignore-user-quota" }
+    if ($ApplyMitigations) { $arguments += "--test-apply-mitigations" }
+    if (-not [string]::IsNullOrEmpty($SkipMitigation)) {
+        $arguments += @("--test-skip-mitigation", $SkipMitigation)
+    }
     if ($ClockOffsetSec -ne 0) {
         $arguments += @("--test-clock-offset-sec", "$ClockOffsetSec")
     }
@@ -416,6 +422,60 @@ try {
     $afterBad = Invoke-Probe -Scenario $badreq -Command "ping" -ExpectStatus 0
     Assert-Equal -Actual $afterBad.Remaining -Expected 10 -Message "I12 budget unchanged"
     Stop-TestService -Scenario $badreq
+
+    Write-Host "[ I13 ] service Tier-1 mitigation readback (H-03)" -ForegroundColor Cyan
+    $mitigation = New-Scenario "mitigation"
+    $scenarios.Add($mitigation)
+    Start-TestService -Scenario $mitigation -IgnoreAuth -ApplyMitigations | Out-Null
+    $mitigationText = Get-Content -LiteralPath $mitigation.ErrFile -Raw
+    Assert-True -Condition ($mitigationText -match "MITIGATION dep=0x3 tier=1") -Message "I13 DEP(Permanent) readback"
+    Assert-True -Condition ($mitigationText -match "MITIGATION dynamic_code=0x1 tier=1") -Message "I13 ACG readback"
+    Assert-True -Condition ($mitigationText -match "MITIGATION extension_point=0x1 tier=1") -Message "I13 ExtensionPointDisable readback"
+    Assert-True -Condition ($mitigationText -match "MITIGATION image_load=0x7 tier=1") -Message "I13 ImageLoad readback"
+    Assert-True -Condition ($mitigationText -match "MITIGATION redirection_trust=0x1 tier=2") -Message "I13 RedirectionTrust readback"
+    Assert-True -Condition ($mitigationText -match "MITIGATION cfg=0x1 tier=2") -Message "I13 CFG readback"
+    $mitigationPing = Invoke-Probe -Scenario $mitigation -Command "ping" -ExpectStatus 0
+    Assert-Probe -Result $mitigationPing -ExpectedStatus 0 -Label "I13 service runs under mitigations"
+    Stop-TestService -Scenario $mitigation
+
+    Write-Host "[ I14 ] Tier-2 mitigation failure does not block startup" -ForegroundColor Cyan
+    $tier2 = New-Scenario "mitigation-tier2"
+    $scenarios.Add($tier2)
+    Start-TestService -Scenario $tier2 -IgnoreAuth -ApplyMitigations `
+        -SkipMitigation "redirection_trust" | Out-Null
+    $tier2Text = Get-Content -LiteralPath $tier2.ErrFile -Raw
+    Assert-True -Condition ($tier2Text -match "MITIGATION redirection_trust=0x0 tier=2") -Message "I14 RedirectionTrust missing readback"
+    $tier2Ping = Invoke-Probe -Scenario $tier2 -Command "ping" -ExpectStatus 0
+    Assert-Probe -Result $tier2Ping -ExpectedStatus 0 -Label "I14 Tier-2 failure keeps service running"
+    Stop-TestService -Scenario $tier2
+
+    Write-Host "[ I15 ] Tier-1 mitigation failure stops service (fail-closed)" -ForegroundColor Cyan
+    $tier1 = New-Scenario "mitigation-tier1"
+    $scenarios.Add($tier1)
+    $tier1Err = Join-Path $tier1.Dir "tier1.err"
+    $tier1Args = @(
+        "--test-console",
+        "--test-state-dir", $tier1.Dir,
+        "--test-registry-root", $tier1.Root,
+        "--test-pipe", $tier1.Pipe,
+        "--test-run-seconds", "0",
+        "--test-apply-mitigations",
+        "--test-skip-mitigation", "image_load"
+    )
+    $tier1Process = Start-Process -FilePath $svcExe -ArgumentList $tier1Args `
+        -RedirectStandardError $tier1Err -PassThru -WindowStyle Hidden
+    if (-not $tier1Process.WaitForExit(10000)) {
+        Stop-Process -Id $tier1Process.Id -Force -ErrorAction SilentlyContinue
+        $tier1Process.WaitForExit(5000) | Out-Null
+    }
+    $tier1Text = if (Test-Path -LiteralPath $tier1Err) {
+        Get-Content -LiteralPath $tier1Err -Raw
+    } else { "" }
+    Assert-Equal -Actual $tier1Process.ExitCode -Expected 5 -Message "I15 Tier-1 failure exit code"
+    Assert-True -Condition ($tier1Text -match "MITIGATION image_load=0x0 tier=1") -Message "I15 ImageLoad readback missing"
+    Assert-True -Condition ($tier1Text -match "MITIGATION_FAILED") -Message "I15 fail-closed marker"
+    Assert-True -Condition ($tier1Text -notmatch "READY") -Message "I15 service never becomes ready"
+    Remove-Scenario -Scenario $tier1
 }
 finally {
     foreach ($scenario in $scenarios) {

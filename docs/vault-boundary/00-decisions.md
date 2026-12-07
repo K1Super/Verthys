@@ -176,7 +176,7 @@ worker 与 service 已 fail-closed；host 仅设置 ImageLoad 与审计态 Signa
 | --- | --- | --- |
 | host | ExtensionPointDisable、ImageLoad（NoRemote/NoLowLabel/PreferSystem32）、RedirectionTrust、StrictHandle | SignaturePolicy、CFG |
 | worker | ACG、ChildProcess、ImageLoad、StrictHandle、ExtensionPointDisable、RedirectionTrust | CFG |
-| service | DEP、CFG、DynamicCode、ExtensionPoint、ImageLoad | RedirectionTrust |
+| service | DEP、DynamicCode、ExtensionPoint、ImageLoad | CFG、RedirectionTrust |
 
 - host 不设 ACG，原因是 WebView2 依赖 V8 JIT
 - CFG 由构建期开启：CMake `/guard:cf`、Rust `-C control-flow-guard`；运行时策略只验证

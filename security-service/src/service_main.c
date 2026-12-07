@@ -38,104 +38,288 @@ static void set_status(DWORD state, DWORD win32_exit_code,
     (void)SetServiceStatus(g_status_handle, &g_status);
 }
 
+/*
+ * 分层加固（04 §2/§6）：DEP(Permanent)、DynamicCode、ExtensionPointDisable、
+ * ImageLoad 为 service Tier-1，任一 Set 失败或读回缺位即停止服务；CFG 由
+ * /guard:cf 在构建期开启，RedirectionTrust 为 Tier-2，二者失败只记录并写
+ * 事件日志。策略只增不减：Set 返回失败但读回已满足期望位时按生效处理。
+ */
+typedef struct VtyMitigationSpec {
+    PROCESS_MITIGATION_POLICY policy;
+    const wchar_t *name;
+    DWORD expected_mask;
+    DWORD forbidden_mask;
+    int tier;     /* 1 = 失败关闭；2 = 记录后继续 */
+    int settable; /* 0 = 只读回验证（CFG 无运行期设置通道） */
+} VtyMitigationSpec;
+
+enum {
+    VTY_MIT_DEP = 0,
+    VTY_MIT_DYNAMIC_CODE,
+    VTY_MIT_EXTENSION_POINT,
+    VTY_MIT_IMAGE_LOAD,
+    VTY_MIT_REDIRECTION_TRUST,
+    VTY_MIT_CFG,
+    VTY_MIT_COUNT
+};
+
+static const VtyMitigationSpec g_mitigations[VTY_MIT_COUNT] = {
+    { ProcessDEPPolicy, L"dep", 0x3u, 0x0u, 1, 1 },
+    { ProcessDynamicCodePolicy, L"dynamic_code", 0x1u, 0x6u, 1, 1 },
+    { ProcessExtensionPointDisablePolicy, L"extension_point", 0x1u, 0x0u, 1, 1 },
+    { ProcessImageLoadPolicy, L"image_load", 0x7u, 0x0u, 1, 1 },
+    { ProcessRedirectionTrustPolicy, L"redirection_trust", 0x1u, 0x0u, 2, 1 },
+    { ProcessControlFlowGuardPolicy, L"cfg", 0x1u, 0x0u, 2, 0 }
+};
+
+#if defined(VERTHYS_SERVICE_TEST_HOOKS) && VERTHYS_SERVICE_TEST_HOOKS
+static wchar_t g_skip_mitigation[32];
+
+static int mitigation_should_skip(const VtyMitigationSpec *spec)
+{
+    return g_skip_mitigation[0] != L'\0' &&
+           wcscmp(g_skip_mitigation, spec->name) == 0;
+}
+
+static int mitigation_is_settable_name(const wchar_t *name)
+{
+    size_t i;
+    for (i = 0; i < VTY_MIT_COUNT; i++) {
+        if (g_mitigations[i].settable != 0 &&
+            wcscmp(g_mitigations[i].name, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#else
+static int mitigation_should_skip(const VtyMitigationSpec *spec)
+{
+    (void)spec;
+    return 0;
+}
+#endif
+
+/* 统一读回规范化位：DEP 把 Permanent 映射到 bit1，避免 Set 未持久化时误判。 */
+static int read_mitigation_flags(PROCESS_MITIGATION_POLICY policy,
+                                 DWORD *flags, DWORD *error_code)
+{
+    *flags = 0;
+    *error_code = 0;
+    switch (policy) {
+    case ProcessDEPPolicy: {
+        PROCESS_MITIGATION_DEP_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = (value.Enable ? 0x1u : 0u) |
+                 (value.Permanent ? 0x2u : 0u);
+        return 0;
+    }
+    case ProcessDynamicCodePolicy: {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = value.Flags;
+        return 0;
+    }
+    case ProcessExtensionPointDisablePolicy: {
+        PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = value.Flags;
+        return 0;
+    }
+    case ProcessImageLoadPolicy: {
+        PROCESS_MITIGATION_IMAGE_LOAD_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = value.Flags;
+        return 0;
+    }
+    case ProcessRedirectionTrustPolicy: {
+        PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = value.Flags;
+        return 0;
+    }
+    case ProcessControlFlowGuardPolicy: {
+        PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY value;
+        memset(&value, 0, sizeof(value));
+        if (!GetProcessMitigationPolicy(GetCurrentProcess(), policy, &value,
+                                        sizeof(value))) {
+            *error_code = GetLastError();
+            return -1;
+        }
+        *flags = value.EnableControlFlowGuard ? 0x1u : 0u;
+        return 0;
+    }
+    default:
+        *error_code = ERROR_INVALID_PARAMETER;
+        return -1;
+    }
+}
+
+static void apply_mitigation_policy(const VtyMitigationSpec *spec,
+                                    void *value, DWORD size,
+                                    DWORD *set_error)
+{
+    *set_error = 0;
+    if (spec->settable == 0 || mitigation_should_skip(spec)) return;
+    if (!SetProcessMitigationPolicy(spec->policy, value, size)) {
+        *set_error = GetLastError();
+    }
+}
+
+static void append_mitigation_failure(wchar_t *detail, size_t cap,
+                                      const VtyMitigationSpec *spec,
+                                      DWORD code, DWORD observed)
+{
+    wchar_t entry[256];
+    size_t used = wcslen(detail);
+    size_t len;
+
+    if (_snwprintf_s(entry, sizeof(entry) / sizeof(entry[0]), _TRUNCATE,
+                     L"%lsTier-%d 策略 %ls 未生效"
+                     L"（code=%lu, observed=0x%lx, expected=0x%lx）",
+                     used == 0 ? L"" : L"; ", spec->tier, spec->name,
+                     (unsigned long)code, (unsigned long)observed,
+                     (unsigned long)spec->expected_mask) <= 0) {
+        return;
+    }
+    len = wcslen(entry);
+    if (used + len + 1 > cap) return;
+    wmemcpy(detail + used, entry, len + 1);
+}
+
 static int apply_process_mitigations(void)
 {
     PROCESS_MITIGATION_DEP_POLICY dep;
-    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg;
     PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamic_code;
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extension;
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY image_load;
+    PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY redirection;
+    DWORD observed[VTY_MIT_COUNT];
+    DWORD set_errors[VTY_MIT_COUNT];
+    wchar_t failures[2048];
+    wchar_t summary[256];
+    size_t i;
+    int tier1_failed = 0;
+    int tier2_failed = 0;
 
+    memset(observed, 0, sizeof(observed));
+    memset(set_errors, 0, sizeof(set_errors));
+    failures[0] = L'\0';
+
+    /*
+     * 顺序固定：DEP → ACG → ExtensionPointDisable → ImageLoad →
+     * RedirectionTrust；CFG 已由 /guard:cf 写入 PE，仅读回验证。
+     */
     memset(&dep, 0, sizeof(dep));
     dep.Enable = 1;
-    /*
-     * Permanent=1 在部分 Windows 构建返回 ERROR_NOT_SUPPORTED；DEP 已由
-     * 链接期 /NXCOMPAT 在 PE 上强制，运行期只做非永久增强。
-     */
-    dep.Permanent = 0;
-    {
-        PROCESS_MITIGATION_DEP_POLICY dep_current;
-        memset(&dep_current, 0, sizeof(dep_current));
-        if (GetProcessMitigationPolicy(GetCurrentProcess(), ProcessDEPPolicy,
-                                       &dep_current, sizeof(dep_current)) &&
-            dep_current.Enable) {
-            /* 已启用；不重复设置。 */
-        } else if (!SetProcessMitigationPolicy(ProcessDEPPolicy, &dep,
-                                               sizeof(dep))) {
-            DWORD dep_error = GetLastError();
-            if (dep_error == ERROR_NOT_SUPPORTED) {
-                /* PE 已由 /NXCOMPAT 强制 DEP；运行期策略在部分构建不可用。 */
-                vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                              L"runtime DEP policy unsupported; "
-                              L"PE NXCOMPAT remains enforced");
-                fprintf(stderr,
-                        "DEP policy unsupported; PE NXCOMPAT in effect\n");
-                fflush(stderr);
-            } else {
-                fprintf(stderr, "DEP mitigation failed: %lu\n",
-                        (unsigned long)dep_error);
-                fflush(stderr);
-                vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                              L"runtime DEP policy unavailable; "
-                              L"PE NXCOMPAT remains enforced");
-            }
-        }
-    }
-
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.EnableControlFlowGuard = 1;
-    {
-        PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg_current;
-        memset(&cfg_current, 0, sizeof(cfg_current));
-        if (GetProcessMitigationPolicy(GetCurrentProcess(),
-                                       ProcessControlFlowGuardPolicy,
-                                       &cfg_current, sizeof(cfg_current)) &&
-            cfg_current.EnableControlFlowGuard) {
-            /* PE /guard:cf 已生效；不重复设置。 */
-        } else if (!SetProcessMitigationPolicy(ProcessControlFlowGuardPolicy,
-                                               &cfg, sizeof(cfg))) {
-            DWORD cfg_error = GetLastError();
-            if (cfg_error == ERROR_NOT_SUPPORTED) {
-                vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                              L"runtime CFG policy unsupported; "
-                              L"PE CFG remains enforced");
-                fprintf(stderr, "CFG policy unsupported; PE CFG in effect\n");
-                fflush(stderr);
-            } else {
-                fprintf(stderr, "CFG mitigation failed: %lu\n",
-                        (unsigned long)cfg_error);
-                fflush(stderr);
-                vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                              L"runtime CFG policy unavailable; "
-                              L"PE CFG remains enforced");
-            }
-        }
-    }
+    dep.Permanent = 1;
+    apply_mitigation_policy(&g_mitigations[VTY_MIT_DEP], &dep, sizeof(dep),
+                            &set_errors[VTY_MIT_DEP]);
 
     memset(&dynamic_code, 0, sizeof(dynamic_code));
     dynamic_code.ProhibitDynamicCode = 1;
-    if (!SetProcessMitigationPolicy(ProcessDynamicCodePolicy, &dynamic_code,
-                                    sizeof(dynamic_code))) {
-        vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                      L"dynamic code policy not applied");
-    }
+    apply_mitigation_policy(&g_mitigations[VTY_MIT_DYNAMIC_CODE],
+                            &dynamic_code, sizeof(dynamic_code),
+                            &set_errors[VTY_MIT_DYNAMIC_CODE]);
 
     memset(&extension, 0, sizeof(extension));
     extension.DisableExtensionPoints = 1;
-    if (!SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy,
-                                    &extension, sizeof(extension))) {
-        vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                      L"extension point policy not applied");
-    }
+    apply_mitigation_policy(&g_mitigations[VTY_MIT_EXTENSION_POINT],
+                            &extension, sizeof(extension),
+                            &set_errors[VTY_MIT_EXTENSION_POINT]);
 
     memset(&image_load, 0, sizeof(image_load));
     image_load.NoRemoteImages = 1;
     image_load.NoLowMandatoryLabelImages = 1;
     image_load.PreferSystem32Images = 1;
-    if (!SetProcessMitigationPolicy(ProcessImageLoadPolicy, &image_load,
-                                    sizeof(image_load))) {
-        vty_event_log(EVENTLOG_WARNING_TYPE, 3005,
-                      L"image load policy not applied");
+    apply_mitigation_policy(&g_mitigations[VTY_MIT_IMAGE_LOAD], &image_load,
+                            sizeof(image_load),
+                            &set_errors[VTY_MIT_IMAGE_LOAD]);
+
+    memset(&redirection, 0, sizeof(redirection));
+    redirection.EnforceRedirectionTrust = 1;
+    apply_mitigation_policy(&g_mitigations[VTY_MIT_REDIRECTION_TRUST],
+                            &redirection, sizeof(redirection),
+                            &set_errors[VTY_MIT_REDIRECTION_TRUST]);
+
+    /* 应用完成后统一读回：Set 成功不代表目标位已生效。 */
+    for (i = 0; i < VTY_MIT_COUNT; i++) {
+        DWORD read_error = 0;
+
+        if (read_mitigation_flags(g_mitigations[i].policy, &observed[i],
+                                  &read_error) != 0) {
+            if (g_mitigations[i].tier == 1) {
+                tier1_failed = 1;
+            } else {
+                tier2_failed = 1;
+            }
+            append_mitigation_failure(
+                failures, sizeof(failures) / sizeof(failures[0]),
+                &g_mitigations[i],
+                set_errors[i] != 0 ? set_errors[i] : read_error, 0);
+            continue;
+        }
+        if ((observed[i] & g_mitigations[i].expected_mask) !=
+                g_mitigations[i].expected_mask ||
+            (observed[i] & g_mitigations[i].forbidden_mask) != 0) {
+            if (g_mitigations[i].tier == 1) {
+                tier1_failed = 1;
+            } else {
+                tier2_failed = 1;
+            }
+            append_mitigation_failure(
+                failures, sizeof(failures) / sizeof(failures[0]),
+                &g_mitigations[i], set_errors[i], observed[i]);
+        }
+    }
+
+    if (tier1_failed || tier2_failed) {
+        vty_event_log(tier1_failed ? EVENTLOG_ERROR_TYPE
+                                   : EVENTLOG_WARNING_TYPE,
+                      3006, failures);
+    }
+    (void)swprintf_s(
+        summary, sizeof(summary) / sizeof(summary[0]),
+        L"dep=0x%lx dynamic_code=0x%lx extension_point=0x%lx "
+        L"image_load=0x%lx redirection_trust=0x%lx cfg=0x%lx",
+        (unsigned long)observed[VTY_MIT_DEP],
+        (unsigned long)observed[VTY_MIT_DYNAMIC_CODE],
+        (unsigned long)observed[VTY_MIT_EXTENSION_POINT],
+        (unsigned long)observed[VTY_MIT_IMAGE_LOAD],
+        (unsigned long)observed[VTY_MIT_REDIRECTION_TRUST],
+        (unsigned long)observed[VTY_MIT_CFG]);
+    vty_event_log(EVENTLOG_INFORMATION_TYPE, 1003, summary);
+
+    if (tier1_failed) {
+        fprintf(stderr,
+                "process mitigation tier-1 failure; service refuses to start\n");
+        fflush(stderr);
+        return -1;
     }
     return 0;
 }
@@ -229,6 +413,28 @@ static VOID WINAPI service_main(DWORD argc, LPWSTR *argv)
 }
 
 #if defined(VERTHYS_SERVICE_TEST_HOOKS) && VERTHYS_SERVICE_TEST_HOOKS
+static void dump_mitigation_readback(void)
+{
+    size_t i;
+
+    for (i = 0; i < VTY_MIT_COUNT; i++) {
+        DWORD observed = 0;
+        DWORD read_error = 0;
+
+        if (read_mitigation_flags(g_mitigations[i].policy, &observed,
+                                  &read_error) == 0) {
+            fprintf(stderr, "MITIGATION %ls=0x%lx tier=%d\n",
+                    g_mitigations[i].name, (unsigned long)observed,
+                    g_mitigations[i].tier);
+        } else {
+            fprintf(stderr, "MITIGATION %ls=read_error:%lu tier=%d\n",
+                    g_mitigations[i].name, (unsigned long)read_error,
+                    g_mitigations[i].tier);
+        }
+    }
+    fflush(stderr);
+}
+
 static BOOL WINAPI console_control_handler(DWORD control)
 {
     if (control == CTRL_C_EVENT || control == CTRL_BREAK_EVENT) {
@@ -260,6 +466,7 @@ static int run_console(int argc, wchar_t **argv)
     int have_state_dir = 0;
     int have_registry = 0;
     int apply_mitigations = 0;
+    int mitigation_rc;
     int i;
     int pipe_rc;
 
@@ -302,6 +509,13 @@ static int run_console(int argc, wchar_t **argv)
             if (arg_value(argc, argv, &i, publisher, 65) != 0) return 2;
         } else if (wcscmp(argv[i], L"--test-apply-mitigations") == 0) {
             apply_mitigations = 1;
+        } else if (wcscmp(argv[i], L"--test-skip-mitigation") == 0) {
+            if (arg_value(argc, argv, &i, value, VTY_PATH_MAX) != 0) return 2;
+            if (!mitigation_is_settable_name(value)) {
+                fprintf(stderr, "unknown mitigation: %ls\n", value);
+                return 2;
+            }
+            (void)vty_wide_copy(g_skip_mitigation, 32, value);
         } else {
             fprintf(stderr, "unknown argument: %ls\n", argv[i]);
             return 2;
@@ -336,9 +550,13 @@ static int run_console(int argc, wchar_t **argv)
     }
 
     SetConsoleCtrlHandler(console_control_handler, TRUE);
-    if (apply_mitigations && apply_process_mitigations() != 0) {
-        fprintf(stderr, "MITIGATION_FAILED\n");
-        return 5;
+    if (apply_mitigations) {
+        mitigation_rc = apply_process_mitigations();
+        dump_mitigation_readback();
+        if (mitigation_rc != 0) {
+            fprintf(stderr, "MITIGATION_FAILED\n");
+            return 5;
+        }
     }
     init_result = vty_service_context_init(&g_context, &cfg);
     if (init_result == VTY_SERVICE_INIT_REFUSE) {

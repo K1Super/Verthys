@@ -60,3 +60,15 @@ SymbolicName=VTY_SVC_RUNTIME_WARNING
 Language=English
 Service warning: %1
 .
+
+MessageId=1003
+SymbolicName=VTY_SVC_MITIGATION_STATE
+Language=English
+Process mitigation readback: %1
+.
+
+MessageId=3006
+SymbolicName=VTY_SVC_MITIGATION_FAILURE
+Language=English
+Process mitigation failure: %1
+.

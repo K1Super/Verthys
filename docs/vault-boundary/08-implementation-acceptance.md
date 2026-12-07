@@ -158,7 +158,7 @@ P2 阶段门禁：G-01 至 G-19、B-04/05/11/12、全量回归、独立复审全
 | P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | 已实现：窗口创建前按序应用并读回 Tier-1；H-01 由真实启动日志验证。H-04 的 Restricted 进入、审计与不退出已由 Tier-1 失败实测；原生提示视觉验收与 E2E-20 待补 |
 | P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | G-19 生产触发点已完成：Tier-1 结果在 `GatewayState` 托管前定型，失败即 Restricted；`setup` 写 `HardeningDegraded` 并弹原生提示；网关对 R/W/F/S/U 返回 `E_GATEWAY_RESTRICTED`。H-09 决策层单测覆盖，拒绝审计由 `prepare` 的 `audit_denied` 路径覆盖（已追踪、未注入 AppHandle 单测）；H-11 由 Tier-1 判定与单向置位覆盖；H-10 沿用既有退出链，Restricted 下未单独驱动 |
 | P3-3 worker 补 RedirectionTrust | `verthys-worker/src/defense.rs` | 已完成：worker Tier-1 集合为 DEP(Permanent)、ChildProcess、ExtensionPointDisable、ImageLoad(0x7，含 NoLowLabel/PreferSystem32)、RedirectionTrust、StrictHandle(0x3)、ACG（禁止 opt-out/downgrade 位）；引入 Tier 分类表与结构化失败（策略名/级别/Win32 码/读回值），应用后逐项读回比对。H-02 由真实 debug worker 启动日志验证（7/7 读回一致，核心初始化成功）；H-12 由 debug-only 跳过注入验证（退出 `0xE05`，未进入核心初始化）。证据见 `09-review-record.md` §12.19 |
-| P3-4 service 补 RedirectionTrust | `security-service/src/service_main.c` | H-03 通过 |
+| P3-4 service 补 RedirectionTrust | `security-service/src/service_main.c` | 已完成：service Tier-1 为 DEP(Permanent)、DynamicCode(ACG)、ExtensionPointDisable、ImageLoad(0x7)，全部应用后统一读回，任一缺位即写事件 3006（错误级）并停止服务；CFG 只读回、RedirectionTrust(0x1) 为 Tier-2，失败写 3006（警告级）不阻断；读回摘要写事件 1003。H-03 由 `tests/service/integration.ps1` I13 验证六项读回（dep=0x3、dynamic_code=0x1、extension_point=0x1、image_load=0x7、redirection_trust=0x1、cfg=0x1）且服务可响应；I14/I15 覆盖 Tier-2 不阻断与 Tier-1 fail-closed。证据见 `09-review-record.md` §12.20 |
 | P3-5 CFG 构建开关 | CMake、`.cargo/config.toml` | H-07 通过 |
 | P3-6 兼容性验收 | 输入法、WebView2、更新 | H-05、H-06 通过 |
 
