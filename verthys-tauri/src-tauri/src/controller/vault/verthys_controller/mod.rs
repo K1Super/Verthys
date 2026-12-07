@@ -54,7 +54,7 @@ pub use session::{
 pub use transfer::{verthys_export, verthys_import};
 pub use unlock::verthys_unlock;
 
-pub(crate) use audit::{require_unlocked, write_verthys_audit};
+pub(crate) use audit::{require_unlocked, write_verthys_audit, write_verthys_audit_signed};
 pub(crate) use password::{
     load_existing_container_password, load_or_create_container_password,
     KEY_MATERIAL_MISSING_CODE, KEY_MATERIAL_MISSING_MESSAGE,

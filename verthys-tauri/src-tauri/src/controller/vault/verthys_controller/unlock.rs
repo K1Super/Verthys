@@ -359,6 +359,43 @@ pub async fn verthys_unlock(
         //（解锁响应 ok=true 已确认成功，服务端直调闸门契约，无需会话授权检查）
         crate::service::unlock_gate::record_auth_success(&app);
 
+        let session_id = format!(
+            "pid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        );
+
+        /* 服务请求日志会签：紧跟 worker 解锁成功，位于介质绑定、生命周期
+         * 与文件锁副作用之前。失败时销毁 worker，避免留下“已登记绑定/
+         * 已推进状态但无会话”的半完成状态。 */
+        let request_id = match crate::security::audit_sign::append_unlock(
+            &verthys_path,
+            &session_id,
+        ) {
+            Ok(request_id) => request_id,
+            Err(e) => {
+                log::error!("[verthys_unlock] 服务请求日志写入失败: {}", e);
+                *state.lock_verthys_session() = None;
+                state.set_session(None);
+                write_verthys_audit_signed(
+                    &app,
+                    AuditEventType::VerthysUnlock,
+                    &verthys_path,
+                    AuditResult::Failure,
+                    Some(format!("服务请求日志写入失败: {}", e)),
+                    &session_id,
+                    None,
+                );
+                return Ok(VerthysResponse::err(
+                    "unlock",
+                    "安全审计不可用，解锁已终止",
+                ));
+            }
+        };
+
         // 介质绑定落实：凭据验证通过后登记（首次使用）或改写绑定（重绑定）。
         // 失败只审计，不影响已完成的解锁（加固层，不制造数据不可达）。
         crate::service::usb_binding::post_unlock_commit(&app, &verthys_path, usb_bind_action);
@@ -386,32 +423,18 @@ pub async fn verthys_unlock(
 
         drop(_read_lock);
 
-        let session_id = format!(
-            "pid-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-        );
-        match VerthysSessionGuard::new(&verthys_path, &session_id) {
-            Ok(guard) => {
-                let mut session_guard = state.lock_verthys_session();
-                *session_guard = Some(guard);
-                crate::security::gateway::on_unlock_success(&app);
-                log::info!(
-                    "[verthys_unlock] VerthysSessionGuard 已创建（session={}）",
-                    session_id
-                );
-            }
+        let guard = match VerthysSessionGuard::new(&verthys_path, &session_id) {
+            Ok(guard) => guard,
             Err(e) => {
                 log::error!("[verthys_unlock] VerthysSessionGuard 创建失败: {}", e);
-                write_verthys_audit(
+                write_verthys_audit_signed(
                     &app,
                     AuditEventType::VerthysUnlock,
                     &verthys_path,
                     AuditResult::Failure,
                     Some(format!("VerthysSessionGuard 创建失败: {}", e)),
+                    &session_id,
+                    Some(&request_id),
                 );
                 /* 会话守卫是数据域可用的唯一凭据：创建失败必须 fail-closed，
                  * 销毁 worker 并返回错误，禁止把“worker 已解锁但主进程无会话”
@@ -422,14 +445,26 @@ pub async fn verthys_unlock(
                     "解锁会话建立失败，请重试",
                 ));
             }
-        }
+        };
 
-        write_verthys_audit(
+        {
+            let mut session_guard = state.lock_verthys_session();
+            *session_guard = Some(guard);
+        }
+        crate::security::gateway::on_unlock_success(&app);
+        log::info!(
+            "[verthys_unlock] VerthysSessionGuard 已创建（session={}）",
+            session_id
+        );
+
+        write_verthys_audit_signed(
             &app,
             AuditEventType::VerthysUnlock,
             &verthys_path,
             AuditResult::Success,
             None,
+            &session_id,
+            Some(&request_id),
         );
 
         match read_state_file(&app) {

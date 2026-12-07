@@ -32,6 +32,30 @@ pub(crate) fn write_verthys_audit(
     result: AuditResult,
     detail: Option<String>,
 ) {
+    write_verthys_audit_signed(
+        app,
+        event_type,
+        verthys_path,
+        result,
+        detail,
+        &format!("pid-{}", std::process::id()),
+        None,
+    );
+}
+
+/// 写入带显式会话与 request_id 的 verthys 审计事件。
+///
+/// 用于 unlock/export 会签路径：本地链 session_id 与服务请求日志按
+/// `SHA-256(session_id)` 前 16 字节关联，request_id 两链同值。
+pub(crate) fn write_verthys_audit_signed(
+    app: &tauri::AppHandle,
+    event_type: AuditEventType,
+    verthys_path: &str,
+    result: AuditResult,
+    detail: Option<String>,
+    session_id: &str,
+    request_id: Option<&str>,
+) {
     let log_path = match get_audit_log_path(app) {
         Some(p) => p,
         None => return,
@@ -42,11 +66,11 @@ pub(crate) fn write_verthys_audit(
         None => return,
     };
 
-    let session_id = format!("pid-{}", std::process::id());
-
     let mut event =
-        AuditEvent::new(event_type, &session_id, "user", result).with_resource(verthys_path);
-
+        AuditEvent::new(event_type, session_id, "user", result).with_resource(verthys_path);
+    if let Some(request_id) = request_id {
+        event = event.with_request_id(request_id);
+    }
     if let Some(d) = detail {
         event = event.with_detail(d);
     }

@@ -188,7 +188,7 @@ P4 阶段门禁：S-01 至 S-12、B-03、独立复审与当前环境可执行的
 | --- | --- | --- |
 | P5-1 本地链关联字段 | `audit_log.rs` 增加 request_id 关联 | K-11、K-12 通过。已完成 schema 与生成器：`AuditEvent.request_id`（`serde(default)` + 空值跳过，旧链字节级兼容）、`with_request_id`、`new_request_id`/`request_id_hex` 与 3 个单测；host 762 tests + clippy 通过。K-11 沿用 P2b-7 结论；K-12 需服务日志（P5-2/P5-3）才能完整验证，本轮不宣称通过。证据见 §12.30 |
 | P5-2 服务请求日志 | `security-service/src/audit_chain.c`、`AUDIT_APPEND` | 已完成：协议 v2（请求 96B / 响应 192B，magic `VTSA`/`VTSr`，响应 ECDSA P-256 签名覆盖前 128B）；`request.log` 长度前缀 + JSON + HMAC-SHA256 链、16MB×8 按首条序号命名轮转、启动跨文件校验；`audit_state.bin` 与 SYSTEM-only 密钥；连续非致命写入失败阈值与运行时 `AuditAnomaly` 刷新；Setup 协议锚点 1→2 迁移与回滚备份。K-06、K-07、K-15 通过；K-14 实现与测试已就绪，本机非提权环境 ACL 用例 skipped，未宣称通过；K-12 待 P5-3 会签接线后实测。证据见 §12.31 |
-| P5-3 unlock/export 会签 | host 网关 + 服务协议 | K-12 通过 |
+| P5-3 unlock/export 会签 | host 网关 + 服务协议 | K-12 组合验证通过。已完成：`security_service_client.rs` 新增 `audit_append`（96B 请求 / 192B 响应，ECDSA P-256 验签覆盖前 128B，非 OK 状态在验签后拒绝）；`security/audit_sign.rs` 生成 request_id、`SHA-256(session_id)` 前 16B 会话标识与资源 SHA-256；口令与恢复码解锁在 worker 成功后、USB 绑定与 key_lifecycle 副作用前会签，失败则清理会话并销毁 worker；`verthys_export` 与 `photo_export_start` 在动作结束后会签，成功结果在会签失败时降级为失败；本地链以同一 session_id/request_id 记录。host 769 tests / 0 failed / 2 ignored + clippy `-D warnings`、Release 构建、服务 ctest 1/1、集成 102/102（I16 断言 request.log 含 request_id、session_id、object_hash 与 seq）。真实 unlock/export 端到端未执行：本机安装服务为协议 v1 且当前令牌非管理员；组合证据与限制见 §12.32 |
 | P5-4 export/unlock 持久配额 | `QUOTA_TAKE`、machine_state 扩展 | 64B 扩展结构；K-08、K-09、K-16 通过 |
 | P5-5 审计失败姿态 | 网关 + worker/service | K-10 通过 |
 | P5-6 声明校验 | 验收报告 | K-17 通过；不得出现“host 零口令” |

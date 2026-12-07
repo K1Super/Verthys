@@ -1,14 +1,17 @@
-//! security_service_client.rs — 宿主侧 P2 安全服务 IPC 客户端
+//! security_service_client.rs — 宿主侧安全服务 IPC 客户端
 //!
-//! 只用于内核生命周期命令：宿主在创建 worker 之前 ARM 同目录 worker 路径，
-//! worker 挂起创建后提交 PID + 创建时间完成 REGISTER。
+//! 两类命令：
+//!   - 内核生命周期：宿主在创建 worker 之前 ARM 同目录 worker 路径，
+//!     worker 挂起创建后提交 PID + 创建时间完成 REGISTER；
+//!   - 服务请求日志：unlock/export 动作完成后提交 AUDIT_APPEND 会签。
 //!
 //! 安全约束：
-//!   - 只连接固定管道名，请求 64 字节、响应 128 字节，全部定长；
+//!   - 只连接固定管道名，请求与响应全部定长；
 //!   - 公钥只从 HKLM 服务键读取，缺失或类型不符即失败；
 //!   - 响应必须通过 ECDSA P-256 验签，任何字段不符按失败处理；
 //!   - 所有错误只返回固定描述，不输出路径、内部状态或堆栈；
-//!   - 失败不阻断用户态解锁：调用方按 `preferred` 记录并继续。
+//!   - 内核命令失败按 `preferred` 记录并继续；会签失败由调用方按
+//!     敏感操作失败处理（unlock/export 失败关闭）。
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -53,6 +56,18 @@ mod imp {
     const CMD_KERNEL_ARM: u16 = 6;
     const CMD_KERNEL_REGISTER: u16 = 7;
     const CMD_KERNEL_DISARM: u16 = 8;
+    const CMD_AUDIT_APPEND: u16 = 9;
+
+    /* AUDIT_APPEND 独立长度前缀消息，不复用 64B 固定请求。 */
+    const AUDIT_REQUEST_BYTES: usize = 96;
+    const AUDIT_RESPONSE_BYTES: usize = 192;
+    const AUDIT_RESPONSE_SIGNED_BYTES: usize = 128;
+    const AUDIT_RESPONSE_SIGNATURE_OFF: usize = 128;
+    const AUDIT_REQUEST_MAGIC: u32 = 0x4153_5456;
+    const AUDIT_RESPONSE_MAGIC: u32 = 0x7253_5456;
+
+    const AUDIT_KIND_UNLOCK: u16 = 1;
+    const AUDIT_KIND_EXPORT: u16 = 2;
 
     const STATUS_OK: u16 = 0;
     const STATUS_MAX: u16 = 5;
@@ -77,6 +92,34 @@ mod imp {
                 WorkerImage::Sidecar => 1,
             }
         }
+    }
+
+    /// 服务请求日志事件类型，数值是协议契约。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AuditKind {
+        Unlock,
+        Export,
+    }
+
+    impl AuditKind {
+        fn wire(self) -> u16 {
+            match self {
+                AuditKind::Unlock => AUDIT_KIND_UNLOCK,
+                AuditKind::Export => AUDIT_KIND_EXPORT,
+            }
+        }
+    }
+
+    /// AUDIT_APPEND 请求字段。`result` 由 host 定义：0=失败、1=成功，
+    /// 服务只记录不解释。
+    pub struct AuditAppend<'a> {
+        pub kind: AuditKind,
+        pub result: u16,
+        pub request_id: &'a [u8; 16],
+        pub object_hash: &'a [u8; 32],
+        pub object_count: u32,
+        pub session_id: &'a [u8; 16],
+        pub timestamp: u64,
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -164,6 +207,44 @@ mod imp {
             return Err("安全服务响应状态无效");
         }
         Ok((status, get_u32(raw, 48)))
+    }
+
+    /// 构造 96 字节 AUDIT_APPEND 请求。布局与 `vty_svc_protocol.h` 一致。
+    fn build_audit_request(request: &AuditAppend<'_>) -> [u8; AUDIT_REQUEST_BYTES] {
+        let mut raw = [0u8; AUDIT_REQUEST_BYTES];
+        put_u32(&mut raw, 0, AUDIT_REQUEST_BYTES as u32);
+        put_u32(&mut raw, 4, AUDIT_REQUEST_MAGIC);
+        put_u16(&mut raw, 8, PROTOCOL_VERSION);
+        put_u16(&mut raw, 10, CMD_AUDIT_APPEND);
+        raw[12..28].copy_from_slice(request.request_id);
+        put_u16(&mut raw, 28, request.kind.wire());
+        put_u16(&mut raw, 30, request.result);
+        raw[32..64].copy_from_slice(request.object_hash);
+        put_u32(&mut raw, 64, request.object_count);
+        raw[68..84].copy_from_slice(request.session_id);
+        put_u64(&mut raw, 84, request.timestamp);
+        raw
+    }
+
+    /// 校验 AUDIT_APPEND 响应头（签名之前的结构校验）。
+    /// 返回 (status, sequence)。
+    fn decode_audit_response(
+        raw: &[u8; AUDIT_RESPONSE_BYTES],
+        expected_request_id: &[u8; 16],
+    ) -> Result<(u16, u64), &'static str> {
+        if get_u32(raw, 0) != AUDIT_RESPONSE_BYTES as u32
+            || get_u32(raw, 4) != AUDIT_RESPONSE_MAGIC
+            || get_u16(raw, 8) != PROTOCOL_VERSION
+            || raw[12..28] != expected_request_id[..]
+            || raw[44..64].iter().any(|byte| *byte != 0)
+        {
+            return Err("安全服务会签响应格式无效");
+        }
+        let status = get_u16(raw, 10);
+        if status > STATUS_MAX {
+            return Err("安全服务会签响应状态无效");
+        }
+        Ok((status, get_u64(raw, 28)))
     }
 
     fn random_bytes(buf: &mut [u8]) -> Result<(), String> {
@@ -312,9 +393,30 @@ mod imp {
     }
 
     fn verify_signature(pubkey: &[u8], response: &[u8; RESPONSE_BYTES]) -> Result<(), String> {
-        let mut hasher = Sha256::new();
-        hasher.update(&response[..RESPONSE_HEADER_BYTES]);
-        let hash = hasher.finalize();
+        verify_signature_bytes(
+            pubkey,
+            &response[..RESPONSE_HEADER_BYTES],
+            &response[RESPONSE_HEADER_BYTES..RESPONSE_HEADER_BYTES + SIGNATURE_BYTES],
+        )
+    }
+
+    fn verify_audit_signature(
+        pubkey: &[u8],
+        response: &[u8; AUDIT_RESPONSE_BYTES],
+    ) -> Result<(), String> {
+        verify_signature_bytes(
+            pubkey,
+            &response[..AUDIT_RESPONSE_SIGNED_BYTES],
+            &response[AUDIT_RESPONSE_SIGNATURE_OFF..],
+        )
+    }
+
+    fn verify_signature_bytes(
+        pubkey: &[u8],
+        signed: &[u8],
+        signature: &[u8],
+    ) -> Result<(), String> {
+        let hash = Sha256::digest(signed);
 
         let mut alg = BCRYPT_ALG_HANDLE::default();
         if unsafe {
@@ -351,7 +453,7 @@ mod imp {
                 key.0,
                 None,
                 &hash,
-                &response[RESPONSE_HEADER_BYTES..RESPONSE_HEADER_BYTES + SIGNATURE_BYTES],
+                signature,
                 BCRYPT_FLAGS(0),
             )
         }
@@ -417,6 +519,30 @@ mod imp {
             return Err(format!("安全服务拒绝内核命令（状态 {}）", status));
         }
         Ok(())
+    }
+
+    /// 提交一条服务请求日志，返回服务分配的链序号。
+    ///
+    /// 只接受 OK 状态：其余状态一律返回错误，由调用方按敏感操作失败处理。
+    pub fn audit_append(request: &AuditAppend<'_>) -> Result<u64, String> {
+        let pubkey = service_ready()?;
+        let pipe = connect_pipe()?;
+
+        let mut raw = build_audit_request(request);
+        if overlapped_io(pipe.0, true, &mut raw)? != AUDIT_REQUEST_BYTES {
+            return Err("安全服务会签请求写入不完整".to_string());
+        }
+
+        let mut response = [0u8; AUDIT_RESPONSE_BYTES];
+        if overlapped_io(pipe.0, false, &mut response)? != AUDIT_RESPONSE_BYTES {
+            return Err("安全服务会签响应长度无效".to_string());
+        }
+        let (status, sequence) = decode_audit_response(&response, request.request_id)?;
+        verify_audit_signature(&pubkey, &response)?;
+        if status != STATUS_OK {
+            return Err(format!("安全服务拒绝会签（状态 {}）", status));
+        }
+        Ok(sequence)
     }
 
     pub fn kernel_arm_host(image: WorkerImage) -> Result<(), String> {
@@ -503,6 +629,126 @@ mod imp {
         }
 
         #[test]
+        fn audit_signature_verification_accepts_valid_and_rejects_tampered() {
+            unsafe {
+                let mut alg = BCRYPT_ALG_HANDLE::default();
+                assert!(BCryptOpenAlgorithmProvider(
+                    &mut alg,
+                    w!("ECDSA_P256"),
+                    None,
+                    BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)
+                )
+                .is_ok());
+                let alg = OwnedAlg(alg);
+
+                let mut key = BCRYPT_KEY_HANDLE::default();
+                assert!(BCryptGenerateKeyPair(alg.0, &mut key, 256, 0).is_ok());
+                let key = OwnedKey(key);
+                assert!(BCryptFinalizeKeyPair(key.0, 0).is_ok());
+
+                let mut blob = [0u8; 256];
+                let mut blob_len: u32 = 0;
+                assert!(BCryptExportKey(
+                    key.0,
+                    BCRYPT_KEY_HANDLE::default(),
+                    w!("ECCPUBLICBLOB"),
+                    Some(&mut blob),
+                    &mut blob_len,
+                    0
+                )
+                .is_ok());
+                let pubkey = &blob[..blob_len as usize];
+
+                let mut response = [0u8; AUDIT_RESPONSE_BYTES];
+                put_u32(&mut response, 0, AUDIT_RESPONSE_BYTES as u32);
+                put_u32(&mut response, 4, AUDIT_RESPONSE_MAGIC);
+                put_u16(&mut response, 8, PROTOCOL_VERSION);
+                put_u16(&mut response, 10, STATUS_OK);
+
+                let hash = Sha256::digest(&response[..AUDIT_RESPONSE_SIGNED_BYTES]);
+                let mut signature = [0u8; SIGNATURE_BYTES];
+                let mut signature_len: u32 = 0;
+                assert!(BCryptSignHash(
+                    key.0,
+                    None,
+                    &hash,
+                    Some(&mut signature),
+                    &mut signature_len,
+                    BCRYPT_FLAGS(0)
+                )
+                .is_ok());
+                assert_eq!(signature_len as usize, SIGNATURE_BYTES);
+                response[AUDIT_RESPONSE_SIGNATURE_OFF..].copy_from_slice(&signature);
+
+                verify_audit_signature(pubkey, &response).expect("合法会签必须通过");
+                let mut tampered = response;
+                tampered[28] ^= 1;
+                assert!(verify_audit_signature(pubkey, &tampered).is_err());
+            }
+        }
+
+        #[test]
+        fn audit_request_layout() {
+            let request_id = [0x11u8; 16];
+            let object_hash = [0x22u8; 32];
+            let session_id = [0x33u8; 16];
+            let raw = build_audit_request(&AuditAppend {
+                kind: AuditKind::Export,
+                result: 1,
+                request_id: &request_id,
+                object_hash: &object_hash,
+                object_count: 5,
+                session_id: &session_id,
+                timestamp: 0x0102030405060708,
+            });
+            assert_eq!(get_u32(&raw, 0), AUDIT_REQUEST_BYTES as u32);
+            assert_eq!(get_u32(&raw, 4), AUDIT_REQUEST_MAGIC);
+            assert_eq!(get_u16(&raw, 8), PROTOCOL_VERSION);
+            assert_eq!(get_u16(&raw, 10), CMD_AUDIT_APPEND);
+            assert_eq!(&raw[12..28], &request_id[..]);
+            assert_eq!(get_u16(&raw, 28), AUDIT_KIND_EXPORT);
+            assert_eq!(get_u16(&raw, 30), 1);
+            assert_eq!(&raw[32..64], &object_hash[..]);
+            assert_eq!(get_u32(&raw, 64), 5);
+            assert_eq!(&raw[68..84], &session_id[..]);
+            assert_eq!(get_u64(&raw, 84), 0x0102030405060708);
+            assert!(raw[92..].iter().all(|byte| *byte == 0));
+        }
+
+        #[test]
+        fn audit_response_header_rejects_tampering() {
+            let request_id = [0x44u8; 16];
+            let mut raw = [0u8; AUDIT_RESPONSE_BYTES];
+            put_u32(&mut raw, 0, AUDIT_RESPONSE_BYTES as u32);
+            put_u32(&mut raw, 4, AUDIT_RESPONSE_MAGIC);
+            put_u16(&mut raw, 8, PROTOCOL_VERSION);
+            put_u16(&mut raw, 10, STATUS_OK);
+            raw[12..28].copy_from_slice(&request_id);
+            put_u64(&mut raw, 28, 42);
+            assert_eq!(decode_audit_response(&raw, &request_id), Ok((0, 42)));
+
+            let mut bad = raw;
+            bad[0] ^= 0xFF;
+            assert!(decode_audit_response(&bad, &request_id).is_err());
+
+            let mut bad = raw;
+            put_u32(&mut bad, 4, RESPONSE_MAGIC);
+            assert!(decode_audit_response(&bad, &request_id).is_err());
+
+            let mut bad = raw;
+            put_u16(&mut bad, 10, STATUS_MAX + 1);
+            assert!(decode_audit_response(&bad, &request_id).is_err());
+
+            let mut bad = raw;
+            bad[12] ^= 1;
+            assert!(decode_audit_response(&bad, &request_id).is_err());
+
+            let mut bad = raw;
+            bad[44] = 1;
+            assert!(decode_audit_response(&bad, &request_id).is_err());
+        }
+
+        #[test]
         fn kernel_arm_request_layout() {
             let raw = build_kernel_request(
                 CMD_KERNEL_ARM,
@@ -571,7 +817,10 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{kernel_arm_host, kernel_disarm, kernel_register, WorkerImage};
+pub use imp::{
+    audit_append, kernel_arm_host, kernel_disarm, kernel_register, AuditAppend, AuditKind,
+    WorkerImage,
+};
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
@@ -579,6 +828,22 @@ mod imp {
     pub enum WorkerImage {
         Default,
         Sidecar,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AuditKind {
+        Unlock,
+        Export,
+    }
+
+    pub struct AuditAppend<'a> {
+        pub kind: AuditKind,
+        pub result: u16,
+        pub request_id: &'a [u8; 16],
+        pub object_hash: &'a [u8; 32],
+        pub object_count: u32,
+        pub session_id: &'a [u8; 16],
+        pub timestamp: u64,
     }
 
     pub fn kernel_arm_host(_image: WorkerImage) -> Result<(), String> {
@@ -592,7 +857,14 @@ mod imp {
     pub fn kernel_disarm() -> Result<(), String> {
         Err("非 Windows 平台不支持内核防护".to_string())
     }
+
+    pub fn audit_append(_request: &AuditAppend<'_>) -> Result<u64, String> {
+        Err("非 Windows 平台不支持服务请求日志".to_string())
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub use imp::{kernel_arm_host, kernel_disarm, kernel_register, WorkerImage};
+pub use imp::{
+    audit_append, kernel_arm_host, kernel_disarm, kernel_register, AuditAppend, AuditKind,
+    WorkerImage,
+};

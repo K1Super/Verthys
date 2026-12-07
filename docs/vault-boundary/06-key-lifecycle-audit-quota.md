@@ -131,7 +131,7 @@ struct SessionSecret {
 
 ### 2.3 服务请求日志协议
 
-新增命令 `AUDIT_APPEND`。它使用独立长度前缀消息，不复用 64B 固定请求；响应可复用 128B：
+新增命令 `AUDIT_APPEND`。它使用独立长度前缀消息，不复用 64B 固定请求；请求 96B、响应 192B（前 128B 字段参与签名，后 64B 为 ECDSA P-256 签名）。字段布局以 `security-service/include/vty_svc_protocol.h` 为准：
 
 请求：
 
@@ -145,13 +145,16 @@ session_id: [u8;16]
 timestamp: u64
 ```
 
-响应（128B）：
+响应（192B，前 128B 为签名覆盖字段）：
 
 ```
 status: u16
+request_id: [u8;16]
 sequence: u64
+server_time: u64
 prev_hash: [u8;32]
 hmac: [u8;32]
+signature: [u8;64]
 ```
 
 规则：

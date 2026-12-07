@@ -1819,4 +1819,72 @@ K 项状态：
 待决：K-14 在提权环境补跑，或由用户按环境限制记录风险接受（责任人：
 用户/作者）。
 
+### 12.32 P5-3 unlock/export 服务请求日志会签（2026-12-07）
+
+范围：host 侧 `AUDIT_APPEND` 客户端、unlock（口令与恢复码）与 export
+（整库导出、照片导出）接线、本地链关联字段落地；服务端协议与请求日志沿用
+§12.31。
+
+实现：
+
+- 客户端：`security_service_client.rs` 新增 `AuditAppend`/`AuditKind` 与
+  `audit_append`。请求 96B（长度、magic `VTSA`、版本、命令 9、
+  request_id、kind、result、object_hash、object_count、session_id、
+  timestamp、保留区），响应 192B；先校验长度/magic/版本/request_id/
+  保留区，再以 HKLM 公钥验签前 128B，验签通过后才按 status 放行，非 OK
+  一律返回错误。
+- 会签构造：`security/audit_sign.rs` 生成 16B CSPRNG request_id 并返回
+  32 位小写 hex；session_id 取会话标识 UTF-8 的 SHA-256 前 16B；
+  object_hash 取资源字符串完整 SHA-256；result 0=失败、1=成功。常量
+  `VTY_SVC_AUDIT_RESULT_FAILURE/SUCCESS` 同步写入
+  `vty_svc_protocol.h`。
+- 解锁接线：口令解锁与恢复码解锁在 worker 返回成功后立即会签，位置在
+  USB 绑定、key_lifecycle 与 `VerthysSessionGuard` 之前。会签失败时清理
+  会话守卫、销毁 worker 并返回“安全审计不可用”，不留下已登记绑定或已
+  推进生命周期但无会话的半完成状态；会话守卫创建失败事件携带同一
+  session_id/request_id，本地链可与服务日志关联。
+- 导出接线：`verthys_export` 在 worker 响应后、`photo_export_start` 在
+  导出任务结束后会签；`photo_export_start` 的成功、部分失败与取消都会
+  记录 result。会签失败时，成功结果降级为失败（`ok=false`，错误文案
+  “安全审计不可用，导出结果未确认”）；原本失败的结果保留原错误。
+- 本地链：`write_verthys_audit_signed` 支持显式 session_id 与
+  request_id；成功解锁、Guard 创建失败、两类导出均写入会签路径的
+  session_id/request_id，服务日志 session_id 可由本地字符串复算。
+- 失败姿态边界：本地链写入失败仍为既有 best-effort（K-10/P5-5 范围）；
+  `state.send` 或响应解析失败时不尝试会签（未形成完整请求/响应对）。
+
+验证（已执行）：
+
+- host：`cargo test` 769 passed / 0 failed / 2 ignored；`cargo clippy
+  --all-targets -- -D warnings` 通过；`cargo build --release` 通过。
+- 服务：Release 构建与 ctest 1/1 passed；集成 102 passed / 0 failed；
+  I16 新增断言 request.log 的 `scope=request`、seq 1/2、32 位
+  request_id、32 位 session_id、64 位 object_hash。
+- 结构：`security_service_client.rs` 有效代码约 755 行（复审测量），
+  仍属单一“安全服务 IPC 客户端”职责，内核与会签共享同一协议头与传输，
+  本次为同职责扩展；`photo_media_controller/export.rs` 约 877 行，处于
+  800 行预警区，本次为导出职责内接线，未新增领域。
+- 独立复审：首轮「修改后复审」指出的严重项（会签失败发生在 USB 绑定与
+  key_lifecycle 之后）已通过调整顺序修复；复审确认原严重项消除，最终
+  裁决「可合并（附建议）」，无新增阻断/严重。剩余建议为本地链失败姿态与
+  锁持有窗口，前者属 P5-5。
+
+K 项状态：
+
+- K-12 组合验证通过：服务侧 request.log 内容实测含 request_id、seq 与
+  session_id/object_hash；host 侧单测覆盖 96B/192B 布局、验签与篡改拒绝；
+  接线代码审查确认 unlock/export 成功路径调用会签，失败路径按敏感操作
+  失败处理。未做真实应用进程的 unlock/export 端到端：本机 HKLM 安装的
+  服务仍为协议 v1（`ProtocolVersion=1`），且当前令牌非管理员，无法替换
+  或启动 v2 服务。
+- K-16 仅在会签不可用维度提前生效（unlock/export 失败关闭）；完整
+  `QUOTA_TAKE` 与 machine_state 配额判据仍归 P5-4。
+
+未覆盖：真实 unlock/export 端到端会签；本地链写入失败的失败姿态（P5-5/
+K-10）；`state.send` 失败或响应解析失败路径的服务日志；前端对新增失败
+文案的呈现。
+
+待决：在安装协议 v2 服务的环境补跑真实 unlock/export 会签；同类失败姿态
+统一到 P5-5 处理（责任人：作者）。
+
 

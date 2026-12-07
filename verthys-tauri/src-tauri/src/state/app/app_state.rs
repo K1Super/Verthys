@@ -421,6 +421,14 @@ impl AppState {
         guard.as_ref().map(|s| s.verthys_path().to_string())
     }
 
+    /// 获取当前会话标识（服务会签与本地链关联用）
+    ///
+    /// 返回 None 表示未解锁或会话已关闭。
+    pub fn verthys_session_id(&self) -> Option<String> {
+        let guard = self.lock_verthys_session();
+        guard.as_ref().map(|s| s.session_id().to_string())
+    }
+
     /* ----------------------------------------------------------------
      * 照片导入会话（WAL）访问方法       *
      *                                                                *

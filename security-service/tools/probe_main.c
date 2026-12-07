@@ -256,7 +256,7 @@ int wmain(int argc, wchar_t **argv)
             memset(audit_request.object_hash, 0x33,
                    sizeof(audit_request.object_hash));
             audit_request.kind = (uint16_t)VTY_SVC_AUDIT_KIND_UNLOCK;
-            audit_request.result = 0u;
+            audit_request.result = (uint16_t)VTY_SVC_AUDIT_RESULT_SUCCESS;
             audit_request.object_count = 1u;
             audit_request.timestamp = (uint64_t)time(NULL);
             vty_svc_audit_request_encode(audit_raw, &audit_request);

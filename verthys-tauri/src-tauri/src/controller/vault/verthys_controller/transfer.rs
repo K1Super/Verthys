@@ -8,6 +8,7 @@
 use super::*;
 use crate::controller::types::VerthysResponse;
 use crate::state::AppState;
+use crate::util::audit_log::{AuditEventType, AuditResult};
 use tauri::State;
 use zeroize::Zeroizing;
 /// export / import 请求体（共用 path + password 两字段结构）
@@ -58,6 +59,59 @@ pub async fn verthys_export(
     drop(req_str);
     let resp: VerthysResponse =
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
+
+    /* 服务请求日志会签：导出动作完成后提交，失败按敏感操作失败处理。
+     * 本地链写入同一 request_id，服务日志 session_id 由本地会话标识哈希派生。 */
+    let session_id = state.verthys_session_id();
+    let audit = match session_id.as_deref() {
+        Some(session_id) => crate::security::audit_sign::append_export(
+            &export_path,
+            1,
+            session_id,
+            resp.ok,
+        ),
+        None => Err("容器会话已失效".to_string()),
+    };
+    let local_session = session_id.unwrap_or_else(|| format!("pid-{}", std::process::id()));
+    match audit {
+        Ok(request_id) => {
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::FileWrite,
+                &export_path,
+                if resp.ok {
+                    AuditResult::Success
+                } else {
+                    AuditResult::Failure
+                },
+                Some(if resp.ok {
+                    "容器导出完成".to_string()
+                } else {
+                    "容器导出失败".to_string()
+                }),
+                &local_session,
+                Some(&request_id),
+            );
+        }
+        Err(e) => {
+            log::error!("[verthys_export] 服务请求日志写入失败: {}", e);
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::FileWrite,
+                &export_path,
+                AuditResult::Failure,
+                Some(format!("服务请求日志写入失败: {}", e)),
+                &local_session,
+                None,
+            );
+            if resp.ok {
+                return Ok(VerthysResponse::err(
+                    "export",
+                    "安全审计不可用，导出结果未确认",
+                ));
+            }
+        }
+    }
     Ok(resp)
 }
 

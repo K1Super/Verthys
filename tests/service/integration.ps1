@@ -444,6 +444,14 @@ try {
     Assert-Equal -Actual $a2.Sequence -Expected 2 -Message "I16 audit sequence #2"
     $auditLog = Join-Path (Join-Path $audit.Dir "Audit") "request.log"
     Assert-True -Condition (Test-Path -LiteralPath $auditLog) -Message "I16 request.log exists"
+    $auditText = [System.Text.Encoding]::UTF8.GetString(
+        [System.IO.File]::ReadAllBytes($auditLog))
+    Assert-True -Condition ($auditText -match '"scope":"request"') -Message "I16 request.log scope"
+    Assert-True -Condition ($auditText -match '"seq":1,') -Message "I16 request.log seq #1"
+    Assert-True -Condition ($auditText -match '"seq":2,') -Message "I16 request.log seq #2"
+    Assert-True -Condition ($auditText -match '"request_id":"[0-9a-f]{32}"') -Message "I16 request.log request_id"
+    Assert-True -Condition ($auditText -match '"session_id":"[0-9a-f]{32}"') -Message "I16 request.log session_id"
+    Assert-True -Condition ($auditText -match '"object_hash":"[0-9a-f]{64}"') -Message "I16 request.log object_hash"
     Stop-TestService -Scenario $audit
 
     Remove-Item -LiteralPath $auditLog -Force

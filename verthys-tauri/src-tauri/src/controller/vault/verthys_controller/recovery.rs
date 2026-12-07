@@ -104,13 +104,40 @@ pub(crate) async fn verthys_unlock_recovery(
     }
 
     log::info!("[verthys_unlock_recovery] 恢复解锁成功");
-    write_verthys_audit(
-        &app,
-        AuditEventType::VerthysUnlock,
-        &verthys_path,
-        AuditResult::Success,
-        Some("恢复码解锁成功".into()),
+
+    let session_id = format!(
+        "pid-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
     );
+
+    /* 服务请求日志会签：紧跟 worker 解锁成功，位于生命周期与文件锁
+     * 副作用之前。失败时销毁 worker，避免留下“状态已推进但无会话”的
+     * 半完成状态。 */
+    let request_id = match crate::security::audit_sign::append_unlock(&verthys_path, &session_id) {
+        Ok(request_id) => request_id,
+        Err(e) => {
+            log::error!("[verthys_unlock_recovery] 服务请求日志写入失败: {}", e);
+            *state.lock_verthys_session() = None;
+            state.set_session(None);
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::VerthysUnlock,
+                &verthys_path,
+                AuditResult::Failure,
+                Some(format!("服务请求日志写入失败: {}", e)),
+                &session_id,
+                None,
+            );
+            return Ok(VerthysResponse::err(
+                "v4_unlock_recovery",
+                "安全审计不可用，恢复解锁已终止",
+            ));
+        }
+    };
 
     /* 与口令解锁一致：产品层 global-key 记录决定
      * 初始化/验证视图。恢复会话先复位，再按 worker 进程内探测结果推进，
@@ -131,35 +158,21 @@ pub(crate) async fn verthys_unlock_recovery(
     }
 
     drop(_read_lock);
-    let session_id = format!(
-        "pid-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-    );
-    match VerthysSessionGuard::new(&verthys_path, &session_id) {
-        Ok(guard) => {
-            let mut session_guard = state.lock_verthys_session();
-            *session_guard = Some(guard);
-            crate::security::gateway::on_unlock_success(&app);
-            log::info!(
-                "[verthys_unlock_recovery] VerthysSessionGuard 已创建（session={}）",
-                session_id
-            );
-        }
+    let guard = match VerthysSessionGuard::new(&verthys_path, &session_id) {
+        Ok(guard) => guard,
         Err(e) => {
             log::error!(
                 "[verthys_unlock_recovery] VerthysSessionGuard 创建失败: {}",
                 e
             );
-            write_verthys_audit(
+            write_verthys_audit_signed(
                 &app,
                 AuditEventType::VerthysUnlock,
                 &verthys_path,
                 AuditResult::Failure,
                 Some(format!("VerthysSessionGuard 创建失败: {}", e)),
+                &session_id,
+                Some(&request_id),
             );
             state.set_session(None);
             return Ok(VerthysResponse::err(
@@ -167,7 +180,26 @@ pub(crate) async fn verthys_unlock_recovery(
                 "恢复会话建立失败，请重试",
             ));
         }
+    };
+
+    {
+        let mut session_guard = state.lock_verthys_session();
+        *session_guard = Some(guard);
     }
+    crate::security::gateway::on_unlock_success(&app);
+    log::info!(
+        "[verthys_unlock_recovery] VerthysSessionGuard 已创建（session={}）",
+        session_id
+    );
+    write_verthys_audit_signed(
+        &app,
+        AuditEventType::VerthysUnlock,
+        &verthys_path,
+        AuditResult::Success,
+        Some("恢复码解锁成功".into()),
+        &session_id,
+        Some(&request_id),
+    );
 
     match read_state_file(&app) {
         Ok(Some(existing_state)) => {

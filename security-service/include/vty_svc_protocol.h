@@ -1,9 +1,10 @@
 /*
- * vty_svc_protocol.h — 安全服务 IPC 协议 v1 契约（服务端与 core 客户端共享）
+ * vty_svc_protocol.h — 安全服务 IPC 协议 v2 契约（服务端与 core 客户端共享）
  *
  * 设计约束：
  *   - 全定长、小端、无字符串、无变长字段，避免解析器成为攻击面。
- *   - 请求 64 字节、响应 128 字节；响应前 64 字节为签名覆盖范围。
+ *   - 固定命令请求 64 字节、响应 128 字节；AUDIT_APPEND 使用独立
+ *     96 字节请求与 192 字节响应（前 128 字节为签名覆盖范围）。
  *   - 协议版本、魔法数、命令与状态码只在本头定义，其它模块只引用。
  *
  * 该头同时被 core/src/security/state/vty_machine_limiter.c 包含，
@@ -90,6 +91,10 @@ typedef enum VtySvcCommand {
 /* AUDIT_APPEND 事件类型；数值是协议契约。 */
 #define VTY_SVC_AUDIT_KIND_UNLOCK 1u
 #define VTY_SVC_AUDIT_KIND_EXPORT 2u
+
+/* AUDIT_APPEND result 字段（host 语义；服务只记录不解释）。 */
+#define VTY_SVC_AUDIT_RESULT_FAILURE 0u
+#define VTY_SVC_AUDIT_RESULT_SUCCESS 1u
 
 /* 响应状态。客户端只对 OK 放行，其余一律 fail-closed。 */
 typedef enum VtySvcStatus {
@@ -220,7 +225,12 @@ typedef struct VtySvcKernelPayload {
     uint64_t target_creation;
 } VtySvcKernelPayload;
 
-/* AUDIT_APPEND 请求字段（主机序）。 */
+/*
+ * AUDIT_APPEND 请求字段（主机序）。
+ *
+ * session_id 为宿主会话标识 UTF-8 的 SHA-256 前 16 字节；object_hash 为
+ * 资源字符串的完整 SHA-256。服务只记录，不解释两者语义。
+ */
 typedef struct VtySvcAuditAppend {
     uint8_t request_id[16];
     uint16_t kind;

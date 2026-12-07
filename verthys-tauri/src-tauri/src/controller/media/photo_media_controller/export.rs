@@ -8,8 +8,9 @@
  */
 
 use crate::controller::files::file_controller::audit_export_event;
-use crate::controller::vault::verthys_controller::require_unlocked;
+use crate::controller::vault::verthys_controller::{require_unlocked, write_verthys_audit_signed};
 use crate::state::AppState;
+use crate::util::audit_log::{AuditEventType, AuditResult};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -230,12 +231,65 @@ pub async fn photo_export_start(
         });
     }
 
-    let result = run_export(
+    let audit_resource = dest.clone();
+    let mut result = run_export(
         &app, &job_id, cancel, ids, format, dest, token, catalog, on_progress, started,
     )
     .await;
     state.finish_data_plane_job(&job_id);
     crate::security::gateway::revoke_stream_grant(&app, &job_id);
+
+    /* 服务请求日志会签：成功、部分失败与取消都在动作结束后提交；会签
+     * 失败时成功结果必须降级为失败，禁止把未留痕的导出报告为成功。 */
+    let session_id = state.verthys_session_id();
+    let audit = match session_id.as_deref() {
+        Some(session_id) => crate::security::audit_sign::append_export(
+            &audit_resource,
+            total as u32,
+            session_id,
+            result.ok,
+        ),
+        None => Err("容器会话已失效".to_string()),
+    };
+    let local_session = session_id.unwrap_or_else(|| format!("pid-{}", std::process::id()));
+    match audit {
+        Ok(request_id) => {
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::FileWrite,
+                &audit_resource,
+                if result.ok {
+                    AuditResult::Success
+                } else {
+                    AuditResult::Failure
+                },
+                Some(format!(
+                    "照片导出结束: exported={}, failed={}, cancelled={}",
+                    result.exported,
+                    result.failed.len(),
+                    result.cancelled
+                )),
+                &local_session,
+                Some(&request_id),
+            );
+        }
+        Err(e) => {
+            log::error!("[photo_export] 服务请求日志写入失败: {}", e);
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::FileWrite,
+                &audit_resource,
+                AuditResult::Failure,
+                Some(format!("服务请求日志写入失败: {}", e)),
+                &local_session,
+                None,
+            );
+            if result.ok {
+                result.ok = false;
+                result.error = Some("安全审计不可用，导出结果未确认".to_string());
+            }
+        }
+    }
     Ok(result)
 }
 
