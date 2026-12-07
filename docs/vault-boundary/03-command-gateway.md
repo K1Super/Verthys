@@ -296,6 +296,7 @@ args = { path = "optional", stream_id = "optional" }
 | `confirm_when` | 否 | 参数条件触发确认；当前用于 `unlock` 的 `recovery_or_rebind` 与 `create` 的 `overwrite` |
 | `quota` | 否 | kind/unit/amount/scope；没有配额就不填 |
 | `reduces_protection` | 是 | 是否能降低保护；用于 GATE-11 |
+| `allowed_when_locked` | 否 | 锁定态可调用的恢复类命令；默认 false（仅显式声明才绕过解锁前置） |
 | `args` | 否 | 需要绑定 grant 的参数名与类型 |
 
 分类规则：
@@ -380,7 +381,7 @@ args = { path = "optional", stream_id = "optional" }
 - `path_grant` 不由前端直接签发；前端只能传路径，由 host 在原生对话框回调里登记
 - `read_user_file`、`write_user_file`、`read_file_bytes`、`write_file_bytes` 必须匹配 `path_grant` 的 op 集合
 - `write_user_file_stream`、`append_user_file_chunk`、`finalize_user_file_stream`、`abort_user_file_stream` 必须匹配同一 `stream_grant` 的 stream id 与目标路径
-- `photo_full_next`、`photo_export_*`、`video_stream_*`、`photo_restore_*` 必须匹配 `stream_grant`；关闭/取消后 grant 失效
+- `photo_full_next`、`photo_export_cancel`、`photo_restore_cancel`、`video_stream_close` 是 stream_grant 消费端，必须匹配既有 grant；`photo_export_start`、`photo_restore_start`、`video_stream_open` 是 stream_grant 签发点，不要求既有 grant；关闭/取消后 grant 失效
 - 路径规范化失败、相对路径、重解析点、UNC、设备路径一律拒绝；不允许用 `..` 逃逸
 - 授权凭证不写日志，只记录路径哈希前 8 字节与 stream id 哈希
 

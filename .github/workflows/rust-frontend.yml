@@ -186,6 +186,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "worker clippy failed" }
         shell: pwsh
 
+      - name: Command gateway policy gates (GATE-04/05/11/12)
+        shell: pwsh
+        run: |
+          & ".\ci\gates\run_gates.ps1" -Enforce -Only GATE-04,GATE-05,GATE-11,GATE-12
+          if ($LASTEXITCODE -ne 0) { throw "command gateway policy gates failed" }
+
       - name: Install frontend dependencies
         run: npm ci
         working-directory: verthys-tauri

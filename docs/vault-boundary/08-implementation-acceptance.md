@@ -126,7 +126,7 @@ P1 阶段门禁：W-01 至 W-14、B-01/02/07/08/09/10、P1-R1/R2/R4、全量回�
 | P2a-1 网关核心 | `src-tauri/src/security/gateway/{policy,authorize,args,grant,quota}.rs` | 单元测试覆盖策略、参数、grant、配额 |
 | P2a-2 全量策略登记 | `policy.toml` | 与 `generate_handler!` 完全一致 |
 | P2a-3 分类台账定稿 | `classification.md` | 每条 S/W 有理由；降级命令全部 S/I + confirm |
-| P2a-4 Tauri ACL 生成 | `src-tauri/build.rs`、`capabilities/app.json` | G-17、B-12、B-14 通过；未 allow 命令被框架拒绝 |
+| P2a-4 Tauri ACL 校验 | `src-tauri/build.rs`、`permissions/app.toml` | 保留 03 §9.5 单应用权限集；`build.rs` 校验 policy↔app.toml 集合一致；G-17、B-12、B-14 通过；未 allow 命令由框架拒绝 |
 | P2a-5 门禁 04/05/11 | `ci/gates/` | B-04/05/11 通过 |
 
 ### 4.2 P2b 授权、确认与配额

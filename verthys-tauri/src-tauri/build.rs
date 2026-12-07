@@ -1,8 +1,12 @@
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+include!("src/security/gateway/policy_parse.rs");
+
 fn main() {
+    validate_gateway_policy();
     tauri_build::build();
 
     let out_dir = std::env::var("OUT_DIR").unwrap();
@@ -398,4 +402,140 @@ fn generate_empty_hashes(out_dir: &str) {
         "pub static RESOURCE_HASHES: &[(&str, &str)] = &[];\n",
     )
     .expect("写入 resource_hashes.rs 失败");
+}
+
+fn require_arg_requirement(value: Option<&str>, command: &str, key: &str) -> &'static str {
+    match value {
+        None => "none",
+        Some("required") => "required",
+        Some("optional") => "optional",
+        Some(other) => panic!("命令 {command} 的 args.{key} 非法: {other}"),
+    }
+}
+
+/// 命令网关策略表构建期校验。
+///
+/// policy.toml 是命令清单唯一真相；此处校验字段枚举、降级不变式与
+/// permissions/app.toml 集合一致，避免把漂移留到运行期或 CI 才暴露。
+fn validate_gateway_policy() {
+    let manifest_dir = PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR 缺失"),
+    );
+    let policy_path = manifest_dir.join("src/security/gateway/policy.toml");
+    println!("cargo:rerun-if-changed={}", policy_path.display());
+    let text = fs::read_to_string(&policy_path).unwrap_or_else(|error| {
+        panic!(
+            "无法读取命令网关策略表 {}: {error}",
+            policy_path.display()
+        )
+    });
+    let entries = parse_policy_toml(&text)
+        .unwrap_or_else(|error| panic!("命令网关策略表解析失败: {error}"));
+    if entries.is_empty() {
+        panic!("命令网关策略表为空: {}", policy_path.display());
+    }
+
+    let mut names = HashSet::new();
+    for entry in &entries {
+        if !names.insert(entry.name.clone()) {
+            panic!("命令网关策略表命令重复: {}", entry.name);
+        }
+        if !matches!(
+            entry.class.as_str(),
+            "metadata" | "read" | "write" | "sensitive" | "file" | "update" | "internal" | "dev"
+        ) {
+            panic!("命令 {} 的 class 非法: {}", entry.name, entry.class);
+        }
+        if !matches!(entry.grant.as_str(), "none" | "dialog" | "path" | "stream") {
+            panic!("命令 {} 的 grant 非法: {}", entry.name, entry.grant);
+        }
+        if let Some(confirm_when) = &entry.confirm_when {
+            if !matches!(confirm_when.as_str(), "recovery_or_rebind" | "overwrite") {
+                panic!("命令 {} 的 confirm_when 非法: {}", entry.name, confirm_when);
+            }
+        }
+        if entry.reduces_protection && (entry.class != "sensitive" || !entry.confirm) {
+            panic!(
+                "命令 {} 标记 reduces_protection 但不是 sensitive+confirm",
+                entry.name
+            );
+        }
+        let path_req = require_arg_requirement(
+            entry.args.as_ref().and_then(|args| args.path.as_deref()),
+            &entry.name,
+            "path",
+        );
+        let stream_req = require_arg_requirement(
+            entry
+                .args
+                .as_ref()
+                .and_then(|args| args.stream_id.as_deref()),
+            &entry.name,
+            "stream_id",
+        );
+        match entry.grant.as_str() {
+            "dialog" | "path" if path_req != "required" => {
+                panic!("命令 {} 的 grant 需要 args.path = required", entry.name);
+            }
+            "stream" if stream_req != "required" => {
+                panic!(
+                    "命令 {} 的 stream grant 需要 args.stream_id = required",
+                    entry.name
+                );
+            }
+            _ => {}
+        }
+        if let Some(quota) = &entry.quota {
+            if !matches!(
+                quota.kind.as_str(),
+                "session_read_records"
+                    | "export_starts"
+                    | "import_starts"
+                    | "unlock_failures"
+                    | "file_write_ops"
+                    | "stream_bytes"
+            ) {
+                panic!("命令 {} 的 quota.kind 非法: {}", entry.name, quota.kind);
+            }
+            if !matches!(quota.scope.as_str(), "session" | "user_hour" | "user_minute") {
+                panic!("命令 {} 的 quota.scope 非法: {}", entry.name, quota.scope);
+            }
+            if quota.amount == 0 {
+                panic!("命令 {} 的 quota.amount 必须大于 0", entry.name);
+            }
+            if quota.unit.is_empty() {
+                panic!("命令 {} 的 quota.unit 为空", entry.name);
+            }
+        }
+    }
+
+    let app_path = manifest_dir.join("permissions/app.toml");
+    println!("cargo:rerun-if-changed={}", app_path.display());
+    let app_text = fs::read_to_string(&app_path).unwrap_or_else(|error| {
+        panic!("无法读取 permissions/app.toml {}: {error}", app_path.display())
+    });
+    let marker = "commands.allow = [";
+    let start = app_text
+        .find(marker)
+        .unwrap_or_else(|| panic!("permissions/app.toml 缺少 commands.allow"));
+    let rest = &app_text[start + marker.len()..];
+    let end = rest
+        .find(']')
+        .unwrap_or_else(|| panic!("permissions/app.toml 的 commands.allow 未闭合"));
+    let mut app_names = HashSet::new();
+    for part in rest[..end].split(',') {
+        let name = part.trim().trim_matches('"');
+        if !name.is_empty() {
+            app_names.insert(name.to_string());
+        }
+    }
+    if app_names != names {
+        let mut missing_in_app: Vec<_> = names.difference(&app_names).cloned().collect();
+        let mut extra_in_app: Vec<_> = app_names.difference(&names).cloned().collect();
+        missing_in_app.sort();
+        extra_in_app.sort();
+        panic!(
+            "permissions/app.toml 与 policy.toml 不一致: 缺少 allow {missing_in_app:?}; 多余 allow {extra_in_app:?}"
+        );
+    }
 }

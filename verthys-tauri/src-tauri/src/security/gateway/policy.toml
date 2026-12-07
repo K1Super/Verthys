@@ -1,8 +1,6 @@
-# Gateway 策略表（P0 基线）
-#
-# policy.toml 是网关授权策略的唯一真相。
-# 本文件由 P0 基线生成，后续新增命令必须手工登记并经 P2a 分类评审。
-# 字段语义见 docs/vault-boundary/03-command-gateway.md 第 3.9 节。
+# 命令网关策略表（唯一真相）。
+# 每条命令的 class/grant/confirm/reduces_protection 由 P2a 分类台账锁定；
+# 新增命令必须先在此登记，否则 GATE-05 与 Tauri ACL 默认拒绝共同阻断。
 
 [[command]]
 name = "log_fatal"
@@ -91,7 +89,7 @@ name = "verthys_pcr_disable"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "verthys_pcr_reseal"
@@ -119,7 +117,7 @@ name = "verthys_keyfile_disable"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "verthys_reseal_device"
@@ -154,7 +152,7 @@ name = "verthys_module_disable"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "verthys_module_bind_recovery"
@@ -175,7 +173,7 @@ name = "verthys_module_delete"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "verthys_rotate_begin"
@@ -340,6 +338,7 @@ class = "sensitive"
 grant = "none"
 confirm = true
 reduces_protection = false
+allowed_when_locked = true
 
 [[command]]
 name = "verthys_forget_import_keys"
@@ -373,10 +372,10 @@ reduces_protection = false
 name = "photo_import_start"
 class = "write"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
-args = { path = "required" }
+args = { path = "optional" }
 
 [[command]]
 name = "photo_import_cancel"
@@ -389,9 +388,10 @@ reduces_protection = false
 name = "file_import_start"
 class = "write"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
+args = { path = "optional" }
 
 [[command]]
 name = "file_import_cancel"
@@ -413,12 +413,11 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
-args = { stream_id = "required" }
 
 [[command]]
 name = "photo_full_next"
 class = "read"
-grant = "none"
+grant = "stream"
 confirm = false
 reduces_protection = false
 args = { stream_id = "required" }
@@ -426,7 +425,7 @@ args = { stream_id = "required" }
 [[command]]
 name = "photo_full_cancel"
 class = "read"
-grant = "none"
+grant = "stream"
 confirm = false
 reduces_protection = false
 args = { stream_id = "required" }
@@ -438,30 +437,32 @@ grant = "none"
 confirm = true
 reduces_protection = false
 quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
-args = { path = "required" }
+args = { path = "optional" }
 
 [[command]]
 name = "photo_export_cancel"
 class = "sensitive"
-grant = "none"
+grant = "stream"
 confirm = false
 reduces_protection = false
+args = { stream_id = "required" }
 
 [[command]]
 name = "photo_restore_start"
 class = "write"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
-args = { path = "required" }
+args = { path = "optional" }
 
 [[command]]
 name = "photo_restore_cancel"
 class = "write"
-grant = "none"
+grant = "stream"
 confirm = false
 reduces_protection = false
+args = { stream_id = "required" }
 
 [[command]]
 name = "video_stream_open"
@@ -469,12 +470,11 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
-args = { stream_id = "required" }
 
 [[command]]
 name = "video_stream_close"
 class = "read"
-grant = "none"
+grant = "stream"
 confirm = false
 reduces_protection = false
 args = { stream_id = "required" }
@@ -572,7 +572,6 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
-quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
 
 [[command]]
 name = "verthys_has_record_by_type"
@@ -580,7 +579,6 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
-quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
 
 [[command]]
 name = "verthys_export"
@@ -589,7 +587,7 @@ grant = "none"
 confirm = true
 reduces_protection = false
 quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
-args = { path = "required" }
+args = { path = "optional" }
 
 [[command]]
 name = "verthys_import"
@@ -598,7 +596,7 @@ grant = "none"
 confirm = true
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
-args = { path = "required" }
+args = { path = "optional" }
 
 [[command]]
 name = "verthys_security_status"
@@ -780,7 +778,7 @@ args = { path = "required" }
 name = "write_file_bytes"
 class = "file"
 grant = "path"
-confirm = false
+confirm = true
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { path = "required" }
@@ -811,7 +809,7 @@ reduces_protection = false
 name = "write_user_file"
 class = "file"
 grant = "path"
-confirm = false
+confirm = true
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { path = "required" }
@@ -819,37 +817,36 @@ args = { path = "required" }
 [[command]]
 name = "write_user_file_stream"
 class = "file"
-grant = "path"
-confirm = false
+grant = "stream"
+confirm = true
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
-args = { path = "required", stream_id = "required" }
+args = { stream_id = "required", path = "optional" }
 
 [[command]]
 name = "append_user_file_chunk"
 class = "file"
-grant = "path"
+grant = "stream"
 confirm = false
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
-args = { path = "required", stream_id = "required" }
+args = { stream_id = "required", path = "optional" }
 
 [[command]]
 name = "finalize_user_file_stream"
 class = "file"
-grant = "path"
+grant = "stream"
 confirm = false
 reduces_protection = false
-quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
-args = { path = "required", stream_id = "required" }
+args = { stream_id = "required", path = "optional" }
 
 [[command]]
 name = "abort_user_file_stream"
 class = "file"
-grant = "path"
+grant = "stream"
 confirm = false
 reduces_protection = false
-args = { path = "required", stream_id = "required" }
+args = { stream_id = "required", path = "optional" }
 
 [[command]]
 name = "get_device_fingerprint"
@@ -947,7 +944,7 @@ name = "security_secure_delete"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "security_cleanup_crash_residue"
@@ -974,7 +971,7 @@ reduces_protection = false
 name = "security_usb_register_device"
 class = "sensitive"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 
 [[command]]
@@ -995,7 +992,7 @@ reduces_protection = false
 name = "security_usb_register_current"
 class = "sensitive"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 
 [[command]]
@@ -1016,7 +1013,7 @@ reduces_protection = true
 name = "security_usb_try_recover"
 class = "sensitive"
 grant = "none"
-confirm = false
+confirm = true
 reduces_protection = false
 
 [[command]]
@@ -1024,7 +1021,7 @@ name = "security_usb_purge"
 class = "sensitive"
 grant = "none"
 confirm = true
-reduces_protection = false
+reduces_protection = true
 
 [[command]]
 name = "security_usb_shadow_status"

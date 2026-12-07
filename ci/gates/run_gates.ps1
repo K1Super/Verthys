@@ -10,10 +10,20 @@
 #>
 param(
     [switch]$Enforce,
-    [string]$RepoRoot
+    [string]$RepoRoot,
+    [string[]]$Only = @()
 )
 
 $ErrorActionPreference = 'Stop'
+# -Only 允许逗号分隔（CI 以 -File 传参时会被绑定为单个字符串）。
+$normalizedOnly = New-Object System.Collections.Generic.List[string]
+foreach ($item in $Only) {
+    foreach ($part in ($item -split ',')) {
+        $trimmed = $part.Trim()
+        if ($trimmed) { $normalizedOnly.Add($trimmed) }
+    }
+}
+$Only = $normalizedOnly.ToArray()
 if (-not $RepoRoot) {
     $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 }
@@ -108,6 +118,21 @@ function Get-ClassificationLedgerNames {
         }
     }
     return $names
+}
+
+function Get-ClassificationLedgerRows {
+    $rows = @{}
+    if (-not (Test-Path -LiteralPath $classificationPath)) { return $rows }
+    foreach ($line in (Get-Content -LiteralPath $classificationPath -Encoding UTF8)) {
+        if ($line -match '^\|\s*([A-Za-z0-9_]+)\s*\|\s*([a-z]+)\s*\|\s*([^|]+?)\s*\|\s*(true|false)\s*\|') {
+            $rows[$matches[1]] = [pscustomobject]@{
+                class   = $matches[2]
+                confirm = $matches[3].Trim()
+                reduces = $matches[4]
+            }
+        }
+    }
+    return $rows
 }
 
 function Get-CapabilityAllowNames {
@@ -306,8 +331,8 @@ try {
     if ($missingCap.Count -eq 0 -and $extraCap.Count -eq 0) {
         Add-Result 'GATE-04' 'policy 与 capability 覆盖' 'PASS' '集合一致'
     } else {
-        $detail = "policy 无 allow: $($missingCap.Count); capability 无 policy: $($extraCap.Count)"
-        Add-Result 'GATE-04' 'policy 与 capability 覆盖' 'WARN' $detail
+        $detail = "policy 无 allow: $($missingCap.Count) [$($missingCap -join ', ')]; capability 无 policy: $($extraCap.Count) [$($extraCap -join ', ')]"
+        Add-Result 'GATE-04' 'policy 与 capability 覆盖' 'FAIL' $detail
     }
 
     # GATE-05 注册 -> policy 双向
@@ -494,13 +519,41 @@ try {
     })
     $sw = @($policy | Where-Object { $_.class -in @('sensitive','write') })
     $ledgerNames = Get-ClassificationLedgerNames
+    $ledgerRows = Get-ClassificationLedgerRows
     $missingLedger = @($sw | Where-Object { -not $ledgerNames.Contains($_.name) })
+    $ledgerMismatches = New-Object System.Collections.Generic.List[string]
+    foreach ($row in $sw) {
+        if (-not $ledgerRows.ContainsKey($row.name)) { continue }
+        $ledger = $ledgerRows[$row.name]
+        if ($ledger.class -ne $row.class) {
+            $ledgerMismatches.Add("$($row.name): class $($ledger.class) != $($row.class)")
+        }
+        $policyReduces = if ($row.reduces_protection -eq $true) { 'true' } else { 'false' }
+        if ($ledger.reduces -ne $policyReduces) {
+            $ledgerMismatches.Add("$($row.name): reduces $($ledger.reduces) != $policyReduces")
+        }
+        if ($row.confirm -eq $true) {
+            if ($ledger.confirm -ne 'true') {
+                $ledgerMismatches.Add("$($row.name): confirm $($ledger.confirm) != true")
+            }
+        } elseif ($ledger.confirm -eq 'false') {
+            # 与策略一致
+        } elseif ($ledger.confirm -like 'conditional*') {
+            if ([string]::IsNullOrEmpty([string]$row.confirm_when)) {
+                $ledgerMismatches.Add("$($row.name): 台账为条件确认但策略无 confirm_when")
+            }
+        } else {
+            $ledgerMismatches.Add("$($row.name): confirm $($ledger.confirm) != false")
+        }
+    }
     if ($violations.Count -gt 0) {
         Add-Result 'GATE-11' '安全降级分类台账' 'FAIL' "reduces_protection 但未 S+confirm: $($violations.Count)"
     } elseif ($missingLedger.Count -gt 0) {
         Add-Result 'GATE-11' '安全降级分类台账' 'FAIL' "台账缺少 S/W 命令: $($missingLedger.Count)"
+    } elseif ($ledgerMismatches.Count -gt 0) {
+        Add-Result 'GATE-11' '安全降级分类台账' 'FAIL' "台账字段漂移: $($ledgerMismatches -join '; ')"
     } else {
-        Add-Result 'GATE-11' '安全降级分类台账' 'PASS' "$($sw.Count) 条 S/W 命令已登记且降级命令合规"
+        Add-Result 'GATE-11' '安全降级分类台账' 'PASS' "$($sw.Count) 条 S/W 命令已登记且字段一致"
     }
 
     # GATE-12 capability 生成一致性
@@ -532,6 +585,14 @@ try {
         Add-Result 'GATE-12' 'capability 生成一致性' 'FAIL' "acl allow=$aclAllowCount 与 app.toml=$($appPermissionCommands.Count) 不一致"
     } else {
         Add-Result 'GATE-12' 'capability 生成一致性' 'PASS' "allow-app-commands 覆盖 $($appPermissionCommands.Count) 条命令"
+    }
+
+    if ($Only.Count -gt 0) {
+        $filtered = @($results | Where-Object { $Only -contains $_.Id })
+        if ($filtered.Count -eq 0) {
+            throw "未匹配任何门禁: $($Only -join ', ')"
+        }
+        $results = $filtered
     }
 
     $failed = @($results | Where-Object {
