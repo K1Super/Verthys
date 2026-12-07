@@ -510,17 +510,16 @@ fn finish(app: &AppHandle, prepared: Prepared, confirmed: bool) -> Result<(), Ga
             "{}: allowed session={} {} classified={:?}",
             prepared.command, prepared.session_id, prepared.grant_note, prepared.policy.class
         );
-        if let Err(error) = write_gateway_audit(
-            app,
-            crate::util::audit_log::AuditEventType::GatewayCommand,
-            &prepared.command,
-            prepared.resource.as_deref(),
-            AuditResult::Success,
-            Some(detail),
-        ) {
-            log::error!("[gateway] 放行审计写入失败，按 fail-closed 拒绝执行: {error}");
-            return Err(GatewayError::Denied);
-        }
+        super::audit::enforce_allowed_audit(|| {
+            write_gateway_audit(
+                app,
+                crate::util::audit_log::AuditEventType::GatewayCommand,
+                &prepared.command,
+                prepared.resource.as_deref(),
+                AuditResult::Success,
+                Some(detail),
+            )
+        })?;
     }
 
     log::debug!(

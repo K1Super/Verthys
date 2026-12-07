@@ -164,7 +164,8 @@ signature: [u8;64]
 - 服务按 `prev_hash` 链式写入，序号单调递增
 - 写入失败返回错误，host 不得静默丢弃；unlock/export 的日志失败按敏感操作失败处理
 - 请求不包含路径明文、口令、密钥
-- `QUOTA_TAKE` 在执行前记录，`AUDIT_APPEND` 在执行后记录；两者用同一 `request_id` 关联
+- `QUOTA_TAKE` 在执行前扣减并持久化到服务配额状态，host 本地链记录配额结论；`AUDIT_APPEND` 在执行后写服务请求日志；两者使用同一 `request_id`，在 host 侧关联
+- Batch 2 的 `request.log` 只承载 `AUDIT_APPEND` 的请求/响应记录，不新增 quota scope；若后续需要服务侧独立关联配额决定，另立协议版本
 - 协议版本 +1；旧客户端未知命令返回 `UNSUPPORTED`；host 与服务必须同版本发布
 
 ### 2.4 服务请求日志存储
@@ -236,7 +237,7 @@ retry_after_sec: u32
 - 服务重启后计数保留
 - host 在调用敏感命令前 `QUOTA_TAKE`，拒绝则不执行
 - `QUOTA_TAKE` 本身不计入配额，防止自增死循环
-- `QUOTA_TAKE` 与 `AUDIT_APPEND` 使用同一 `request_id`；服务日志只证明请求/响应，不证明动作
+- `QUOTA_TAKE` 与 `AUDIT_APPEND` 使用同一 `request_id`；配额扣减由服务持久状态记录，服务请求日志只证明 `AUDIT_APPEND` 的请求/响应，不证明动作
 
 ### 3.4 超限行为
 
@@ -250,7 +251,7 @@ retry_after_sec: u32
 | 场景 | 行为 |
 | --- | --- |
 | worker 读取 DPAPI 失败（Batch 3） | 返回 `E_KEY_MATERIAL_MISSING`，不生成新口令 |
-| 审计本地链写失败 | 返回错误，不静默丢弃；敏感操作必须失败 |
+| 审计本地链写失败 | 返回错误，不静默丢弃；敏感操作必须失败。网关放行审计失败即拒绝执行；unlock/export 的成功记录写入失败时，解锁销毁会话、导出结果降级为未确认 |
 | 服务请求日志写失败（Batch 2） | unlock/export 失败；普通读取只写本地链并继续 |
 | 配额服务不可用（Batch 2） | export/unlock 失败关闭；普通读取继续并记录 |
 | 服务请求日志被删除 | 启动校验失败，事件日志 3010，安全面板显示异常 |

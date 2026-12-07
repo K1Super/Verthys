@@ -8,7 +8,9 @@
  */
 
 use crate::controller::files::file_controller::audit_export_event;
-use crate::controller::vault::verthys_controller::{require_unlocked, write_verthys_audit_signed};
+use crate::controller::vault::verthys_controller::{
+    require_unlocked, try_write_verthys_audit_signed, write_verthys_audit_signed,
+};
 use crate::state::AppState;
 use crate::util::audit_log::{AuditEventType, AuditResult};
 use serde::Serialize;
@@ -307,7 +309,9 @@ pub async fn photo_export_start(
     let local_session = session_id.unwrap_or_else(|| format!("pid-{}", std::process::id()));
     match audit {
         Ok(request_id) => {
-            write_verthys_audit_signed(
+            /* 本地链成功记录失败按敏感操作失败处理（K-10）：服务请求
+             * 日志已记录结果，但本地链无法留痕时不得把导出报告为成功。 */
+            if let Err(e) = try_write_verthys_audit_signed(
                 &app,
                 AuditEventType::FileWrite,
                 &audit_resource,
@@ -324,7 +328,22 @@ pub async fn photo_export_start(
                 )),
                 &local_session,
                 Some(&request_id),
-            );
+            ) {
+                log::error!("[photo_export] 本地审计链写入失败: {}", e);
+                write_verthys_audit_signed(
+                    &app,
+                    AuditEventType::FileWrite,
+                    &audit_resource,
+                    AuditResult::Failure,
+                    Some(format!("本地审计链写入失败: {}", e)),
+                    &local_session,
+                    Some(&request_id),
+                );
+                if result.ok {
+                    result.ok = false;
+                    result.error = Some("安全审计不可用，导出结果未确认".to_string());
+                }
+            }
         }
         Err(e) => {
             log::error!("[photo_export] 服务请求日志写入失败: {}", e);

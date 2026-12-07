@@ -294,12 +294,13 @@ pub async fn verthys_unlock(
                  * kill 子进程），确保下次操作从全新 worker 进程开始。 */
                 log::warn!("[verthys_unlock] 销毁 worker 子进程（超时/通信失败后清除脏状态）");
                 state.set_session(None);
-                write_verthys_audit(
+                /* 请求已提交但未收到响应：服务侧按失败会签，本地链用同一
+                 * request_id 记录；会签不可用不改变已经确定的失败结果。 */
+                record_unlock_unconfirmed(
                     &app,
-                    AuditEventType::VerthysUnlock,
+                    &audit_ticket,
                     &verthys_path,
-                    AuditResult::Failure,
-                    Some(format!("worker 通信失败: {}", e)),
+                    format!("worker 通信失败: {}", e),
                 );
                 return Err("打开加密库失败".to_string());
             }
@@ -316,12 +317,14 @@ pub async fn verthys_unlock(
             e,
             crate::util::log_sanitizer::json_log_summary(&resp_json, &["op"])
         );
-        write_verthys_audit(
+        /* 响应不可解析时 worker 可能已完成解密：销毁以清除未知状态，
+         * 避免留下未审计的已解锁 worker。 */
+        state.set_session(None);
+        record_unlock_unconfirmed(
             &app,
-            AuditEventType::VerthysUnlock,
+            &audit_ticket,
             &verthys_path,
-            AuditResult::Failure,
-            Some(format!("响应解析失败: {}", e)),
+            format!("响应解析失败: {}", e),
         );
         "打开加密库失败".to_string()
     })?;
@@ -486,7 +489,10 @@ pub async fn verthys_unlock(
             session_id
         );
 
-        write_verthys_audit_signed(
+        /* 本地链成功记录失败按敏感操作失败处理（K-10）：服务请求日志
+         * 已记录成功，但本地链无法留痕时不得把解锁报告为成功；销毁
+         * 会话并补写失败记录（best-effort）。 */
+        if let Err(e) = try_write_verthys_audit_signed(
             &app,
             AuditEventType::VerthysUnlock,
             &verthys_path,
@@ -494,7 +500,26 @@ pub async fn verthys_unlock(
             None,
             &session_id,
             Some(&request_id),
-        );
+        ) {
+            log::error!("[verthys_unlock] 本地审计链写入失败，解锁按失败处理: {}", e);
+            write_verthys_audit_signed(
+                &app,
+                AuditEventType::VerthysUnlock,
+                &verthys_path,
+                AuditResult::Failure,
+                Some(format!("本地审计链写入失败: {}", e)),
+                &session_id,
+                Some(&request_id),
+            );
+            *state.lock_verthys_session() = None;
+            state.set_session(None);
+            state.key_lifecycle.reset_to_no_key();
+            crate::security::gateway::on_lock(&app);
+            return Ok(VerthysResponse::err(
+                "unlock",
+                "安全审计不可用，解锁已终止",
+            ));
+        }
 
         match read_state_file(&app) {
             Ok(Some(existing_state)) => {

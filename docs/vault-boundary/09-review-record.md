@@ -1971,4 +1971,79 @@ request_id 已用于 host 会签与 `AUDIT_APPEND`，06 §2.3“QUOTA_TAKE 在
 下一步与 P5-5 审计失败姿态一并定义；责任人：作者）；在安装协议 v2
 服务的环境补跑真实 E2E。
 
+### 12.34 P5-5 审计失败姿态（2026-12-07）
+
+范围：K-10（审计写入失败时敏感操作失败）与 06 §4 失败模式在网关、
+解锁/恢复、导出、worker/service 路径的落地；不改服务代码与协议。
+
+实现：
+
+- 网关：`security/gateway/audit.rs` 拆出路径/密钥显式的
+  `write_gateway_audit_at`，新增 `enforce_allowed_audit`；
+  `guard.rs::finish` 对 W/S/F/U 放行审计失败返回
+  `GatewayError::Denied`。拒绝与凭证审计保持 best-effort（不改变已经
+  确定的拒绝结果）。
+- 本地链成功记录：`verthys_controller/audit.rs` 新增
+  `try_write_verthys_audit_signed`（返回 Result），原
+  `write_verthys_audit_signed` 保留为告警包装。口令解锁与恢复码解锁
+  在 `on_unlock_success` 后写成功记录，失败则销毁 session guard、
+  `set_session(None)`、`key_lifecycle.reset_to_no_key()`、
+  `gateway::on_lock`，返回“安全审计不可用，解锁已终止”；整库导出
+  成功后本地链失败且 `resp.ok` 时返回“导出结果未确认”；照片导出
+  成功后本地链失败且 `result.ok` 时降级为失败。
+- 未确认路径：新增 `record_unlock_unconfirmed`（口令/恢复解锁）与
+  `record_export_unconfirmed`（整库导出），在 worker 通信或响应解析
+  失败时提交服务失败会签（`append_unlock_failure_with` /
+  `append_export_with(..., false)`）并写本地链失败记录，两链同一
+  request_id；会签失败只告警，不改变原失败结果。解锁/恢复在通信或
+  解析失败时销毁 worker，避免留下未审计的已解锁进程。
+- 服务/配额：服务 `AUDIT_APPEND` 失败返回 UNAVAILABLE/INTERNAL、
+  `QUOTA_TAKE` 在状态损坏或不可用时失败关闭，host 侧均按敏感操作
+  失败处理（P5-3/P5-4 已实测）；本轮无服务代码变更。
+- 文档：06 §2.3 明确 `QUOTA_TAKE` 在执行前持久化到服务配额状态，
+  host 本地链记录配额结论；Batch 2 的 `request.log` 只承载
+  `AUDIT_APPEND`，两者以同一 request_id 在 host 侧关联，不新增
+  quota scope（若需服务侧独立关联另立协议版本）。§4 补充本地链失败
+  的具体降级行为。
+
+验证（已执行）：
+
+- host：`cargo test --lib` 775 passed / 0 failed / 2 ignored；
+  `cargo test --all-targets` 通过；`cargo clippy --all-targets
+  -- -D warnings` 通过；`cargo clippy --all-targets --features
+  e2e_gateway -- -D warnings` 通过；`cargo build --release` 通过
+  （5m39s）。新增 2 个网关单测：`allowed_audit_failure_denies_command`、
+  `audit_write_to_unwritable_target_fails`。
+- 服务：Debug `ctest` 1/1 通过；`tests/service/integration.ps1`
+  140 passed / 0 failed（服务代码未改，复跑确认无回归）。
+- 结构：`security/gateway/guard.rs` 有效行约 1000（预警区），本次为
+  网关放行路径内同职责接线，未新增职责；`photo_media_controller/
+  export.rs` 有效行约 944（预警区），本次为导出职责内失败姿态；
+  其余触及文件均低于 800 行；未新增文件、未新增桶文件或转发壳。
+  行数统计排除空行与以 `//`、`/*`、`*` 开头的行。
+- 独立复审：初裁「修改后复审」，列出的 3 条“严重”均为实现描述，
+  未给出可达缺陷路径。逐条核对：`enforce_allowed_audit` 拒绝映射由
+  单测覆盖；`finish` 仅对 W/S/F/U 生效；`try_write_verthys_audit_signed`
+  错误由调用方处理。2 条建议不成立：整库导出本地链失败且 `resp.ok`
+  时已返回失败（transfer.rs L194-199）；照片导出本地链失败且
+  `result.ok` 时已置 `ok=false`（export.rs L342-345）。1 条一般成立
+  并修复：worker 通信/响应解析失败路径未清理可能已解锁的 worker，
+  已在口令解锁与恢复码路径补 `set_session(None)`。最终裁决
+  「可合并（附建议）」，无有效阻断/严重。
+
+K 项状态：
+
+- K-10：网关放行审计失败 → 拒绝执行（单测）；unlock/export 成功
+  记录失败 → 操作失败（代码路径审查 + 本地链错误上抛单测）；服务
+  请求日志/配额失败关闭沿用 I16–I19。真实磁盘故障注入的桌面 E2E
+  未执行。
+
+未覆盖：真实应用 unlock/export 端到端与磁盘/权限故障注入（本机安装
+服务为协议 v1 且当前令牌非管理员）；服务侧未新增独立 quota
+request.log scope（已在上文定义为 host 侧关联，若需服务侧关联需协议
+版本升级）。
+
+待决：无（QUOTA_TAKE 记录语义已定义）；在安装协议 v2 服务的环境补跑
+真实 E2E 归 P5-6/P6。
+
 

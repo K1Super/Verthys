@@ -11,6 +11,46 @@ use crate::state::AppState;
 use crate::util::audit_log::{AuditEventType, AuditResult};
 use tauri::State;
 use zeroize::Zeroizing;
+
+/// 记录导出的未确认结果：worker 通信或响应解析失败时，请求可能已提交
+/// 但结果未知。服务失败会签与本地链失败记录均为 best-effort，
+/// 不改变已经确定的失败结果。
+fn record_export_unconfirmed(
+    app: &tauri::AppHandle,
+    ticket: &crate::security::audit_sign::AuditTicket,
+    resource: &str,
+    session_id: Option<&str>,
+    detail: String,
+) {
+    let local_session = session_id
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("pid-{}", std::process::id()));
+    let request_id = match session_id {
+        Some(session_id) => match crate::security::audit_sign::append_export_with(
+            ticket, resource, 1, session_id, false,
+        ) {
+            Ok(request_id) => Some(request_id),
+            Err(error) => {
+                log::warn!(
+                    "[verthys_export] 失败会签写入失败（不改变失败结果）: {}",
+                    error
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    write_verthys_audit_signed(
+        app,
+        AuditEventType::FileWrite,
+        resource,
+        AuditResult::Failure,
+        Some(detail),
+        &local_session,
+        request_id.as_deref(),
+    );
+}
+
 /// export / import 请求体（共用 path + password 两字段结构）
 #[derive(serde::Serialize)]
 struct PathPasswordReq<'a> {
@@ -74,10 +114,35 @@ pub async fn verthys_export(
     // 序列化完成即销毁口令原件，仅保留 Zeroizing 序列化副本直至发送
     drop(password);
 
-    let resp_json = state.send(req_str.as_str())?;
+    let resp_json = match state.send(req_str.as_str()) {
+        Ok(json) => json,
+        Err(e) => {
+            log::error!("[verthys_export] worker 通信失败: {}", e);
+            record_export_unconfirmed(
+                &app,
+                &audit_ticket,
+                &export_path,
+                state.verthys_session_id().as_deref(),
+                format!("导出通信失败: {}", e),
+            );
+            return Err(e);
+        }
+    };
     drop(req_str);
-    let resp: VerthysResponse =
-        serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
+    let resp: VerthysResponse = match serde_json::from_str(&resp_json) {
+        Ok(resp) => resp,
+        Err(e) => {
+            log::error!("[verthys_export] 解析响应失败: {}", e);
+            record_export_unconfirmed(
+                &app,
+                &audit_ticket,
+                &export_path,
+                state.verthys_session_id().as_deref(),
+                format!("导出响应解析失败: {}", e),
+            );
+            return Err(format!("parse response: {}", e));
+        }
+    };
 
     /* 服务请求日志会签：导出动作完成后提交，失败按敏感操作失败处理。
      * 本地链写入同一 request_id，服务日志 session_id 由本地会话标识哈希派生。 */
@@ -95,7 +160,10 @@ pub async fn verthys_export(
     let local_session = session_id.unwrap_or_else(|| format!("pid-{}", std::process::id()));
     match audit {
         Ok(request_id) => {
-            write_verthys_audit_signed(
+            /* 本地链成功记录失败按敏感操作失败处理（K-10）：服务请求
+             * 日志已记录结果，但本地链无法留痕时不得把导出报告为成功；
+             * 补写失败记录为 best-effort。 */
+            let local_audit = try_write_verthys_audit_signed(
                 &app,
                 AuditEventType::FileWrite,
                 &export_path,
@@ -112,6 +180,24 @@ pub async fn verthys_export(
                 &local_session,
                 Some(&request_id),
             );
+            if let Err(e) = local_audit {
+                log::error!("[verthys_export] 本地审计链写入失败: {}", e);
+                write_verthys_audit_signed(
+                    &app,
+                    AuditEventType::FileWrite,
+                    &export_path,
+                    AuditResult::Failure,
+                    Some(format!("本地审计链写入失败: {}", e)),
+                    &local_session,
+                    Some(&request_id),
+                );
+                if resp.ok {
+                    return Ok(VerthysResponse::err(
+                        "export",
+                        "安全审计不可用，导出结果未确认",
+                    ));
+                }
+            }
         }
         Err(e) => {
             log::error!("[verthys_export] 服务请求日志写入失败: {}", e);

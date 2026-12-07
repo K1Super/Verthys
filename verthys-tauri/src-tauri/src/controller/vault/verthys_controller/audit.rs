@@ -47,7 +47,11 @@ pub(crate) fn write_verthys_audit(
 ///
 /// 用于 unlock/export 会签路径：本地链 session_id 与服务请求日志按
 /// `SHA-256(session_id)` 前 16 字节关联，request_id 两链同值。
-pub(crate) fn write_verthys_audit_signed(
+///
+/// 返回 Err 表示审计链不可用；敏感操作的成功记录必须调用本函数并由
+/// 调用方失败关闭（K-10）。失败路径的补充记录可用
+/// `write_verthys_audit_signed`（best-effort）。
+pub(crate) fn try_write_verthys_audit_signed(
     app: &tauri::AppHandle,
     event_type: AuditEventType,
     verthys_path: &str,
@@ -55,16 +59,9 @@ pub(crate) fn write_verthys_audit_signed(
     detail: Option<String>,
     session_id: &str,
     request_id: Option<&str>,
-) {
-    let log_path = match get_audit_log_path(app) {
-        Some(p) => p,
-        None => return,
-    };
-
-    let hmac_key = match get_audit_hmac_key() {
-        Some(k) => k,
-        None => return,
-    };
+) -> Result<(), String> {
+    let log_path = get_audit_log_path(app).ok_or_else(|| "审计日志路径不可用".to_string())?;
+    let hmac_key = get_audit_hmac_key().ok_or_else(|| "审计 HMAC 密钥不可用".to_string())?;
 
     let mut event =
         AuditEvent::new(event_type, session_id, "user", result).with_resource(verthys_path);
@@ -75,9 +72,62 @@ pub(crate) fn write_verthys_audit_signed(
         event = event.with_detail(d);
     }
 
-    if let Err(e) = append_audit(&log_path, &hmac_key, event) {
+    append_audit(&log_path, &hmac_key, event)
+}
+
+/// 写入带显式会话与 request_id 的 verthys 审计事件（best-effort）。
+pub(crate) fn write_verthys_audit_signed(
+    app: &tauri::AppHandle,
+    event_type: AuditEventType,
+    verthys_path: &str,
+    result: AuditResult,
+    detail: Option<String>,
+    session_id: &str,
+    request_id: Option<&str>,
+) {
+    if let Err(e) = try_write_verthys_audit_signed(
+        app,
+        event_type,
+        verthys_path,
+        result,
+        detail,
+        session_id,
+        request_id,
+    ) {
         log::warn!("[audit] 写入审计事件失败（不阻塞业务）: {}", e);
     }
+}
+
+/// 记录 unlock 的未确认结果：worker 通信或响应解析失败时，请求可能已
+/// 提交但结果未知。服务失败会签与本地链失败记录均为 best-effort，
+/// 不改变已经确定的失败响应。
+pub(crate) fn record_unlock_unconfirmed(
+    app: &tauri::AppHandle,
+    ticket: &crate::security::audit_sign::AuditTicket,
+    verthys_path: &str,
+    detail: String,
+) {
+    let session_id = format!("pid-{}", std::process::id());
+    let request_id = match crate::security::audit_sign::append_unlock_failure_with(
+        ticket,
+        verthys_path,
+        &session_id,
+    ) {
+        Ok(request_id) => Some(request_id),
+        Err(error) => {
+            log::warn!("[audit] 解锁失败会签写入失败（不改变失败结果）: {}", error);
+            None
+        }
+    };
+    write_verthys_audit_signed(
+        app,
+        AuditEventType::VerthysUnlock,
+        verthys_path,
+        AuditResult::Failure,
+        Some(detail),
+        &session_id,
+        request_id.as_deref(),
+    );
 }
 
 /// 数据域统一容器会话闸门

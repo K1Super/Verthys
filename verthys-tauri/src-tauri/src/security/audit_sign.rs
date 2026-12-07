@@ -58,6 +58,23 @@ pub(crate) fn append_unlock_with(
     )
 }
 
+/// 使用既有票据提交 unlock 失败会签：worker 通信或响应解析失败时，
+/// 请求已提交但结果未确认，按失败记录而不是静默丢弃。
+pub(crate) fn append_unlock_failure_with(
+    ticket: &AuditTicket,
+    verthys_path: &str,
+    session_id: &str,
+) -> Result<String, String> {
+    append(
+        ticket,
+        AuditKind::Unlock,
+        verthys_path,
+        0,
+        session_id,
+        false,
+    )
+}
+
 /// 使用既有票据提交 export 会签，复用配额请求的 request_id。
 pub(crate) fn append_export_with(
     ticket: &AuditTicket,
