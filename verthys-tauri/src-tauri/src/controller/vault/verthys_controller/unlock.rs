@@ -148,6 +148,25 @@ pub async fn verthys_unlock(
     // 网关失败配额预检：窗口内失败次数达上限后不再执行口令校验。
     crate::security::gateway::ensure_unlock_failure_budget(&app)?;
 
+    /* 服务持久配额预检：跨重启保留失败窗口；服务不可用或应答异常时
+     * 失败关闭。票据用于成功会签与失败扣减，保证 request_id 同源。 */
+    let audit_ticket = crate::security::audit_sign::AuditTicket::new()
+        .map_err(|e| format!("安全审计票据生成失败: {}", e))?;
+    if let Err(denied) = crate::security::quota::take(
+        &audit_ticket,
+        crate::infrastructure::security_service_client::QuotaKind::UnlockFailures,
+        0,
+    ) {
+        log::warn!("[verthys_unlock] 服务配额预检拒绝: {:?}", denied);
+        crate::security::gateway::audit::audit_quota(
+            &app,
+            "verthys_unlock",
+            Some(&verthys_path),
+            denied.audit_detail(),
+        );
+        return Err(denied.message());
+    }
+
     // 口令在文件存在性确认之后才读取：空路径/误选路径不应触发口令生成。
     // 普通解锁只接受既有密钥材料：缺失时 fail-closed，绝不生成新密钥；
     // 该失败不属于口令认证失败，不进入熔断计数。
@@ -318,6 +337,15 @@ pub async fn verthys_unlock(
         if resp.error.as_deref() == Some(crate::service::unlock_gate::AUTH_DOMAIN_ERROR) {
             crate::service::unlock_gate::record_auth_failure(&app);
             crate::security::gateway::charge_unlock_failure(&app);
+            /* 服务持久失败计数：失败本身已确定，扣减失败只记录，
+             * 不改变响应；下一次预检会按服务窗口拒绝。 */
+            if let Err(denied) = crate::security::quota::take(
+                &audit_ticket,
+                crate::infrastructure::security_service_client::QuotaKind::UnlockFailures,
+                1,
+            ) {
+                log::warn!("[verthys_unlock] 服务失败配额扣减异常: {:?}", denied);
+            }
         }
 
         write_verthys_audit(
@@ -371,7 +399,8 @@ pub async fn verthys_unlock(
         /* 服务请求日志会签：紧跟 worker 解锁成功，位于介质绑定、生命周期
          * 与文件锁副作用之前。失败时销毁 worker，避免留下“已登记绑定/
          * 已推进状态但无会话”的半完成状态。 */
-        let request_id = match crate::security::audit_sign::append_unlock(
+        let request_id = match crate::security::audit_sign::append_unlock_with(
+            &audit_ticket,
             &verthys_path,
             &session_id,
         ) {

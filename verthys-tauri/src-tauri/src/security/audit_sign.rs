@@ -21,19 +21,53 @@ const AUDIT_RESULT_SUCCESS: u16 = 1;
 const SESSION_BYTES: usize = 16;
 const OBJECT_HASH_BYTES: usize = 32;
 
-/// 提交 unlock 会签。仅在 worker 解锁成功后、宿主会话对外暴露前调用。
-pub(crate) fn append_unlock(verthys_path: &str, session_id: &str) -> Result<String, String> {
-    append(AuditKind::Unlock, verthys_path, 0, session_id, true)
+/// 会签票据：配额扣减与服务会签共用同一 request_id，形成跨链关联。
+pub(crate) struct AuditTicket {
+    request_id: [u8; 16],
 }
 
-/// 提交 export 会签。`success` 表示导出动作结果，仅影响日志字段。
-pub(crate) fn append_export(
+impl AuditTicket {
+    pub(crate) fn new() -> Result<Self, String> {
+        Ok(Self {
+            request_id: new_request_id()?,
+        })
+    }
+
+    pub(crate) fn request_id(&self) -> &[u8; 16] {
+        &self.request_id
+    }
+
+    pub(crate) fn request_id_hex(&self) -> String {
+        request_id_hex(&self.request_id)
+    }
+}
+
+/// 使用既有票据提交 unlock 会签，复用配额请求的 request_id。
+pub(crate) fn append_unlock_with(
+    ticket: &AuditTicket,
+    verthys_path: &str,
+    session_id: &str,
+) -> Result<String, String> {
+    append(
+        ticket,
+        AuditKind::Unlock,
+        verthys_path,
+        0,
+        session_id,
+        true,
+    )
+}
+
+/// 使用既有票据提交 export 会签，复用配额请求的 request_id。
+pub(crate) fn append_export_with(
+    ticket: &AuditTicket,
     resource: &str,
     object_count: u32,
     session_id: &str,
     success: bool,
 ) -> Result<String, String> {
     append(
+        ticket,
         AuditKind::Export,
         resource,
         object_count,
@@ -43,6 +77,7 @@ pub(crate) fn append_export(
 }
 
 fn append(
+    ticket: &AuditTicket,
     kind: AuditKind,
     resource: &str,
     object_count: u32,
@@ -52,7 +87,6 @@ fn append(
     if session_id.is_empty() {
         return Err("会签会话标识为空".to_string());
     }
-    let request_id = new_request_id()?;
     let object_hash = object_hash(resource);
     let session = session_bytes(session_id);
     audit_append(&AuditAppend {
@@ -62,13 +96,13 @@ fn append(
         } else {
             AUDIT_RESULT_FAILURE
         },
-        request_id: &request_id,
+        request_id: ticket.request_id(),
         object_hash: &object_hash,
         object_count,
         session_id: &session,
         timestamp: unix_seconds()?,
     })?;
-    Ok(request_id_hex(&request_id))
+    Ok(ticket.request_id_hex())
 }
 
 /// 会话标识的 16 字节表示：SHA-256 前 16 字节，与本地链 session_id 字符串
@@ -128,7 +162,9 @@ mod tests {
 
     #[test]
     fn empty_session_is_rejected_before_service_call() {
-        let error = append_export("resource", 1, "", true).expect_err("空会话必须拒绝");
+        let ticket = AuditTicket::new().expect("票据生成");
+        let error =
+            append_export_with(&ticket, "resource", 1, "", true).expect_err("空会话必须拒绝");
         assert!(error.contains("会话标识"));
     }
 }

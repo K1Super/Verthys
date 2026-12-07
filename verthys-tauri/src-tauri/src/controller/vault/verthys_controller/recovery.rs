@@ -52,6 +52,28 @@ pub(crate) async fn verthys_unlock_recovery(
         ));
     }
 
+    /* 服务持久配额预检：恢复通道同样受解锁失败窗口约束，避免改用
+     * 恢复码绕过已触顶的口令失败配额；服务不可用时失败关闭。 */
+    let audit_ticket = crate::security::audit_sign::AuditTicket::new()
+        .map_err(|e| format!("安全审计票据生成失败: {}", e))?;
+    if let Err(denied) = crate::security::quota::take(
+        &audit_ticket,
+        crate::infrastructure::security_service_client::QuotaKind::UnlockFailures,
+        0,
+    ) {
+        log::warn!("[verthys_unlock_recovery] 服务配额预检拒绝: {:?}", denied);
+        crate::security::gateway::audit::audit_quota(
+            &app,
+            "v4_unlock_recovery",
+            Some(&verthys_path),
+            denied.audit_detail(),
+        );
+        return Ok(VerthysResponse::err(
+            "v4_unlock_recovery",
+            &denied.message(),
+        ));
+    }
+
     let _read_lock = VerthysFileLock::lock_shared(&verthys_path).map_err(|e| {
         log::warn!("[verthys_unlock_recovery] 文件锁失败: {}", e);
         "加密库正在被另一个程序使用".to_string()
@@ -117,7 +139,11 @@ pub(crate) async fn verthys_unlock_recovery(
     /* 服务请求日志会签：紧跟 worker 解锁成功，位于生命周期与文件锁
      * 副作用之前。失败时销毁 worker，避免留下“状态已推进但无会话”的
      * 半完成状态。 */
-    let request_id = match crate::security::audit_sign::append_unlock(&verthys_path, &session_id) {
+    let request_id = match crate::security::audit_sign::append_unlock_with(
+        &audit_ticket,
+        &verthys_path,
+        &session_id,
+    ) {
         Ok(request_id) => request_id,
         Err(e) => {
             log::error!("[verthys_unlock_recovery] 服务请求日志写入失败: {}", e);

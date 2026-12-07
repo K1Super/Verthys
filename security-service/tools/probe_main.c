@@ -135,7 +135,9 @@ int wmain(int argc, wchar_t **argv)
     wchar_t pubkey_file[VTY_PATH_MAX];
     wchar_t registry_root[VTY_REGISTRY_TEXT_MAX];
     wchar_t command_name[32];
+    wchar_t quota_kind_name[32];
     wchar_t module_path[VTY_PATH_MAX];
+    unsigned long quota_amount = 1;
     int expect_status = -1;
     int expect_sequence = -1;
     int repeat = 1;
@@ -144,6 +146,7 @@ int wmain(int argc, wchar_t **argv)
     int i;
     int attempt;
     int is_audit = 0;
+    int is_quota = 0;
     unsigned __int64 request_id;
     uint64_t nonce_lo;
     uint64_t nonce_hi;
@@ -155,6 +158,7 @@ int wmain(int argc, wchar_t **argv)
     (void)vty_wide_copy(pipe_name, 128,
                         L"\\\\.\\pipe\\VerthysSecuritySvcTest");
     (void)vty_wide_copy(command_name, 32, L"ping");
+    (void)vty_wide_copy(quota_kind_name, 32, L"export");
     pubkey_file[0] = L'\0';
     registry_root[0] = L'\0';
     module_path[0] = L'\0';
@@ -171,6 +175,10 @@ int wmain(int argc, wchar_t **argv)
             (void)vty_wide_copy(module_path, VTY_PATH_MAX, argv[++i]);
         } else if (wcscmp(argv[i], L"--command") == 0 && i + 1 < argc) {
             (void)vty_wide_copy(command_name, 32, argv[++i]);
+        } else if (wcscmp(argv[i], L"--quota-kind") == 0 && i + 1 < argc) {
+            (void)vty_wide_copy(quota_kind_name, 32, argv[++i]);
+        } else if (wcscmp(argv[i], L"--quota-amount") == 0 && i + 1 < argc) {
+            quota_amount = (unsigned long)wcstoul(argv[++i], NULL, 10);
         } else if (wcscmp(argv[i], L"--expect-status") == 0 && i + 1 < argc) {
             expect_status = (int)wcstol(argv[++i], NULL, 10);
         } else if (wcscmp(argv[i], L"--expect-sequence") == 0 &&
@@ -210,6 +218,7 @@ int wmain(int argc, wchar_t **argv)
     }
 
     is_audit = wcscmp(command_name, L"audit") == 0;
+    is_quota = wcscmp(command_name, L"quota") == 0;
 
     for (attempt = 0; attempt < repeat; attempt++) {
         HANDLE pipe;
@@ -262,6 +271,36 @@ int wmain(int argc, wchar_t **argv)
             vty_svc_audit_request_encode(audit_raw, &audit_request);
             payload = audit_raw;
             payload_len = (DWORD)sizeof(audit_raw);
+        } else if (is_quota) {
+            VtySvcQuotaRequest quota_request;
+            uint16_t quota_kind;
+
+            if (BCryptGenRandom(NULL, audit_id, sizeof(audit_id),
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+                memset(audit_id, 0xA5, sizeof(audit_id));
+            }
+            if (audit_id[0] == 0u && audit_id[1] == 0u && audit_id[2] == 0u &&
+                audit_id[3] == 0u) {
+                audit_id[0] = 1u;
+            }
+            if (wcscmp(quota_kind_name, L"unlock") == 0 ||
+                wcscmp(quota_kind_name, L"unlock_failures") == 0) {
+                quota_kind = (uint16_t)VTY_SVC_QUOTA_KIND_UNLOCK_FAILURES;
+            } else if (wcscmp(quota_kind_name, L"export") == 0 ||
+                       wcscmp(quota_kind_name, L"export_starts") == 0) {
+                quota_kind = (uint16_t)VTY_SVC_QUOTA_KIND_EXPORT_STARTS;
+            } else {
+                quota_kind = (uint16_t)wcstoul(quota_kind_name, NULL, 10);
+            }
+            memset(&quota_request, 0, sizeof(quota_request));
+            memcpy(quota_request.request_id, audit_id, sizeof(audit_id));
+            quota_request.kind = quota_kind;
+            quota_request.amount = (uint32_t)quota_amount;
+            quota_request.timestamp = (uint64_t)time(NULL);
+            vty_svc_quota_request_encode(request, &quota_request);
+            request_id = (unsigned __int64)vty_svc_get_u32le(audit_id);
+            nonce_lo = 0;
+            nonce_hi = 0;
         }
         pipe = CreateFileW(pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
                            OPEN_EXISTING, 0, NULL);

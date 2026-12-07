@@ -464,6 +464,8 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
     VtySvcRequestFields empty_request;
     VtySvcKernelPayload kernel_payload;
     VtySvcAuditAppend audit_request;
+    VtySvcQuotaRequest quota_request;
+    VtyQuotaDecision quota_decision;
     VtyAuditResult audit_result;
     VtyMachineDecision decision;
     VtyMachineStateFields fields;
@@ -485,6 +487,8 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
     memset(&empty_request, 0, sizeof(empty_request));
     memset(&kernel_payload, 0, sizeof(kernel_payload));
     memset(&audit_request, 0, sizeof(audit_request));
+    memset(&quota_request, 0, sizeof(quota_request));
+    memset(&quota_decision, 0, sizeof(quota_decision));
     memset(&audit_result, 0, sizeof(audit_result));
     memset(&decision, 0, sizeof(decision));
 
@@ -565,6 +569,9 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
             peek_command == (uint16_t)VTY_SVC_CMD_KERNEL_DISARM) {
             decode_status = vty_svc_request_decode_kernel(
                 raw, raw_len, &request, &kernel_payload);
+        } else if (peek_command == (uint16_t)VTY_SVC_CMD_QUOTA_TAKE) {
+            decode_status = vty_svc_quota_request_decode(
+                raw, raw_len, &request, &quota_request);
         } else {
             decode_status = vty_svc_request_decode(raw, raw_len, &request);
         }
@@ -678,6 +685,18 @@ static void handle_connection(VtyServiceContext *ctx, HANDLE pipe,
             decision.status = (uint16_t)VTY_SVC_STATUS_INTERNAL;
             decision.retry_after_sec = 0;
             decision.remaining_tokens = 0;
+        }
+    } else if (request.command == (uint16_t)VTY_SVC_CMD_QUOTA_TAKE) {
+        if (vty_quota_state_take(&ctx->quota, quota_request.kind,
+                                 quota_request.amount, identity.sid_hash,
+                                 &quota_decision) != 0) {
+            decision.status = (uint16_t)VTY_SVC_STATUS_INTERNAL;
+            decision.retry_after_sec = 0;
+            decision.remaining_tokens = 0;
+        } else {
+            decision.status = quota_decision.status;
+            decision.retry_after_sec = quota_decision.retry_after_sec;
+            decision.remaining_tokens = quota_decision.remaining;
         }
     } else {
         decision.status = (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;

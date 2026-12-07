@@ -129,6 +129,7 @@ set(VERTHYS_SERVICE_SOURCES
     src/util_eventlog.c
     src/state_crypto.c
     src/machine_state.c
+    src/quota_state.c
     src/audit_chain.c
     src/protocol.c
     src/service_state.c

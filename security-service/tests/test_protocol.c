@@ -267,6 +267,106 @@ static void test_audit_request(void)
                  VTY_SVC_STATUS_BAD_REQUEST);
 }
 
+static void test_quota_request(void)
+{
+    uint8_t raw[VTY_SVC_REQUEST_BYTES];
+    uint8_t copy[VTY_SVC_REQUEST_BYTES];
+    VtySvcRequestFields fields;
+    VtySvcQuotaRequest request;
+    VtySvcQuotaRequest decoded;
+    size_t i;
+
+    printf("[ U1 ] quota request encode/decode\n");
+    memset(&request, 0, sizeof(request));
+    memset(&fields, 0, sizeof(fields));
+    for (i = 0; i < 16u; i++) {
+        request.request_id[i] = (uint8_t)(0x20u + i);
+    }
+    request.kind = (uint16_t)VTY_SVC_QUOTA_KIND_EXPORT_STARTS;
+    request.amount = 1u;
+    request.timestamp = 1700000456ULL;
+
+    vty_svc_quota_request_encode(raw, &request);
+    CHECK_EQ_INT(vty_svc_get_u16le(raw + 6u), VTY_SVC_CMD_QUOTA_TAKE);
+    CHECK_EQ_U64(vty_svc_get_u32le(raw + 8u),
+                 (uint32_t)(0x20u | (0x21u << 8u) | (0x22u << 16u) |
+                            (0x23u << 24u)));
+    CHECK(vty_svc_reserved_zero(raw + 12u, 20u));
+    CHECK(memcmp(raw + VTY_SVC_QUOTA_REQ_REQUEST_ID_OFF,
+                 request.request_id, 16u) == 0);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(raw, sizeof(raw), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_OK);
+    CHECK_EQ_INT(fields.command, VTY_SVC_CMD_QUOTA_TAKE);
+    CHECK_EQ_U64(fields.request_id, vty_svc_get_u32le(raw + 8u));
+    CHECK(memcmp(decoded.request_id, request.request_id, 16u) == 0);
+    CHECK_EQ_INT(decoded.kind, VTY_SVC_QUOTA_KIND_EXPORT_STARTS);
+    CHECK_EQ_U64(decoded.amount, 1u);
+    CHECK_EQ_U64(decoded.timestamp, 1700000456ULL);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + 4u, 1u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + 6u, 1u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    copy[12] = 1u;
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u16le(copy + VTY_SVC_QUOTA_REQ_KIND_OFF, 9u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    copy[VTY_SVC_QUOTA_REQ_RESERVED_OFF] = 1u;
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u32le(copy + VTY_SVC_QUOTA_REQ_AMOUNT_OFF,
+                      VTY_SVC_QUOTA_MAX_AMOUNT + 1u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u64le(copy + VTY_SVC_QUOTA_REQ_TIMESTAMP_OFF, 0u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    vty_svc_put_u32le(copy + 8u, vty_svc_get_u32le(raw + 8u) ^ 1u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    memcpy(copy, raw, sizeof(copy));
+    memset(copy + VTY_SVC_QUOTA_REQ_REQUEST_ID_OFF, 0, 16u);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(copy, sizeof(copy), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+
+    CHECK_EQ_INT(vty_svc_quota_request_decode(raw, sizeof(raw) - 1u, &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+    CHECK_EQ_INT(vty_svc_quota_request_decode(NULL, sizeof(raw), &fields,
+                                               &decoded),
+                 VTY_SVC_STATUS_BAD_REQUEST);
+}
+
 static void test_audit_response(void)
 {
     uint8_t raw[VTY_SVC_AUDIT_RESPONSE_BYTES];
@@ -431,6 +531,7 @@ int test_protocol_run(void)
     test_invalid_requests();
     test_kernel_request_payload();
     test_audit_request();
+    test_quota_request();
     test_audit_response();
     test_valid_response();
     test_kernel_response();

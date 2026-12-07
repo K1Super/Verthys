@@ -85,7 +85,13 @@ typedef enum VtySvcCommand {
      * 服务请求日志追加。仅接受 96B 长度前缀消息，不进入 64B 解码路径；
      * 该命令只记录 host 提交过请求与收到响应，不证明动作已发生。
      */
-    VTY_SVC_CMD_AUDIT_APPEND = 9
+    VTY_SVC_CMD_AUDIT_APPEND = 9,
+    /*
+     * 持久配额扣减/查询。使用 64B 固定请求 + 32B 载荷：
+     * amount=0 为只读查询，不消耗配额；amount>0 计入并持久化。
+     * 内存中的 64B 通用解码不接受该命令，必须走专用解码器。
+     */
+    VTY_SVC_CMD_QUOTA_TAKE = 10
 } VtySvcCommand;
 
 /* AUDIT_APPEND 事件类型；数值是协议契约。 */
@@ -95,6 +101,11 @@ typedef enum VtySvcCommand {
 /* AUDIT_APPEND result 字段（host 语义；服务只记录不解释）。 */
 #define VTY_SVC_AUDIT_RESULT_FAILURE 0u
 #define VTY_SVC_AUDIT_RESULT_SUCCESS 1u
+
+/* QUOTA_TAKE 配额类型；数值是协议契约。 */
+#define VTY_SVC_QUOTA_KIND_EXPORT_STARTS 1u
+#define VTY_SVC_QUOTA_KIND_UNLOCK_FAILURES 2u
+#define VTY_SVC_QUOTA_MAX_AMOUNT 256u
 
 /* 响应状态。客户端只对 OK 放行，其余一律 fail-closed。 */
 typedef enum VtySvcStatus {
@@ -474,6 +485,96 @@ static inline uint16_t vty_svc_audit_response_decode(
         vty_svc_get_u64le(raw + VTY_SVC_AUDIT_RESP_SERVER_TIME_OFF);
     memcpy(out->prev_hash, raw + VTY_SVC_AUDIT_RESP_PREV_HASH_OFF, 32u);
     memcpy(out->hmac, raw + VTY_SVC_AUDIT_RESP_HMAC_OFF, 32u);
+    return (uint16_t)VTY_SVC_STATUS_OK;
+}
+
+/*
+ * QUOTA_TAKE 请求载荷（32..63）。request_id 与 AUDIT_APPEND 同值，
+ * 用于 host 侧把配额扣减与服务会签关联；timestamp 仅作审计线索，
+ * 窗口计算使用服务端时钟。
+ */
+#define VTY_SVC_QUOTA_REQ_REQUEST_ID_OFF 32u
+#define VTY_SVC_QUOTA_REQ_KIND_OFF 48u
+#define VTY_SVC_QUOTA_REQ_RESERVED_OFF 50u
+#define VTY_SVC_QUOTA_REQ_AMOUNT_OFF 52u
+#define VTY_SVC_QUOTA_REQ_TIMESTAMP_OFF 56u
+
+typedef struct VtySvcQuotaRequest {
+    uint8_t request_id[16];
+    uint16_t kind;
+    uint32_t amount;
+    uint64_t timestamp;
+} VtySvcQuotaRequest;
+
+/* 构造 64 字节 QUOTA_TAKE 请求；响应复用标准 128B 签名格式。 */
+static inline void vty_svc_quota_request_encode(
+    uint8_t raw[VTY_SVC_REQUEST_BYTES], const VtySvcQuotaRequest *request)
+{
+    memset(raw, 0, VTY_SVC_REQUEST_BYTES);
+    vty_svc_put_u32le(raw, VTY_SVC_REQUEST_MAGIC);
+    vty_svc_put_u16le(raw + 4u, (uint16_t)VTY_SVC_PROTOCOL_VERSION);
+    vty_svc_put_u16le(raw + 6u, (uint16_t)VTY_SVC_CMD_QUOTA_TAKE);
+    if (request != NULL) {
+        vty_svc_put_u32le(raw + 8u,
+                          vty_svc_get_u32le(request->request_id));
+        memcpy(raw + VTY_SVC_QUOTA_REQ_REQUEST_ID_OFF, request->request_id,
+               16u);
+        vty_svc_put_u16le(raw + VTY_SVC_QUOTA_REQ_KIND_OFF, request->kind);
+        vty_svc_put_u32le(raw + VTY_SVC_QUOTA_REQ_AMOUNT_OFF,
+                          request->amount);
+        vty_svc_put_u64le(raw + VTY_SVC_QUOTA_REQ_TIMESTAMP_OFF,
+                          request->timestamp);
+    }
+}
+
+/* 解析并校验 QUOTA_TAKE 请求；同时回填标准请求字段用于响应回显。 */
+static inline uint16_t vty_svc_quota_request_decode(
+    const uint8_t *raw, size_t len, VtySvcRequestFields *out,
+    VtySvcQuotaRequest *quota)
+{
+    static const uint8_t zero_id[16] = {0};
+    uint16_t kind;
+
+    if (raw == NULL || out == NULL || quota == NULL ||
+        len != VTY_SVC_REQUEST_BYTES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw) != VTY_SVC_REQUEST_MAGIC ||
+        vty_svc_get_u16le(raw + 4u) != (uint16_t)VTY_SVC_PROTOCOL_VERSION ||
+        vty_svc_get_u16le(raw + 6u) != (uint16_t)VTY_SVC_CMD_QUOTA_TAKE) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (!vty_svc_reserved_zero(raw + 12u, 20u)) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    kind = vty_svc_get_u16le(raw + VTY_SVC_QUOTA_REQ_KIND_OFF);
+    if (kind != VTY_SVC_QUOTA_KIND_EXPORT_STARTS &&
+        kind != VTY_SVC_QUOTA_KIND_UNLOCK_FAILURES) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (!vty_svc_reserved_zero(raw + VTY_SVC_QUOTA_REQ_RESERVED_OFF, 2u)) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+
+    memset(out, 0, sizeof(*out));
+    memset(quota, 0, sizeof(*quota));
+    out->command = (uint16_t)VTY_SVC_CMD_QUOTA_TAKE;
+    out->request_id = vty_svc_get_u32le(raw + 8u);
+    memcpy(quota->request_id, raw + VTY_SVC_QUOTA_REQ_REQUEST_ID_OFF, 16u);
+    quota->kind = kind;
+    quota->amount = vty_svc_get_u32le(raw + VTY_SVC_QUOTA_REQ_AMOUNT_OFF);
+    quota->timestamp =
+        vty_svc_get_u64le(raw + VTY_SVC_QUOTA_REQ_TIMESTAMP_OFF);
+
+    if (memcmp(quota->request_id, zero_id, 16u) == 0 ||
+        quota->amount > VTY_SVC_QUOTA_MAX_AMOUNT ||
+        quota->timestamp == 0u) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
+    if (vty_svc_get_u32le(raw + 8u) !=
+        vty_svc_get_u32le(quota->request_id)) {
+        return (uint16_t)VTY_SVC_STATUS_BAD_REQUEST;
+    }
     return (uint16_t)VTY_SVC_STATUS_OK;
 }
 

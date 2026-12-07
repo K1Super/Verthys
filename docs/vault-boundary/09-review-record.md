@@ -1887,4 +1887,88 @@ K-10）；`state.send` 失败或响应解析失败路径的服务日志；前端
 待决：在安装协议 v2 服务的环境补跑真实 unlock/export 会签；同类失败姿态
 统一到 P5-5 处理（责任人：作者）。
 
+### 12.33 P5-4 export/unlock 持久配额（2026-12-07）
+
+范围：`QUOTA_TAKE` 协议、服务端持久配额状态、host 预检/扣减与会签
+request_id 复用；判据 K-08/K-09/K-16。
+
+实现：
+
+- 协议：`VTY_SVC_CMD_QUOTA_TAKE=10`，64B 固定请求（magic、version、
+  command、request_id u32 前缀、12..31 保留区、request_id[16]、kind、
+  reserved、amount、timestamp）；响应复用标准 128B 签名格式，retry 在
+  12、remaining 在 32，nonce 回显 0。decode 校验 magic/version/command、
+  保留区、kind 白名单、request_id 非零且前后缀一致、amount≤256、
+  timestamp 非零；非法请求返回 BAD_REQUEST。
+- 服务状态：新建 `quota_state.c/h`，独立 `quota_state.bin`
+  （HMAC-SHA256），16 槽 × (kind, sid_hash) × 256 时间戳；export_starts
+  3/3600s、unlock_failures 5/60s；文件缺失为空；损坏 fail-closed 并写
+  事件 3001；成功扣减原子替换，写盘失败回滚并返回 INTERNAL；amount=0
+  只读查询不落盘；时钟回拨不清除窗口；槽位耗尽 INTERNAL。选择独立文件
+  而非扩展 `machine_rate.bin`：保持既有 96B 固定格式与已验证状态链路
+  不变，配额可独立轮转/清除；与 06 §3.3 的字面差异在此记录。
+- 服务接线：`service_state` 初始化、加载与清理 quota；`pipe_server`
+  在客户端认证、模块授权与 fail-closed 检查之后分发 QUOTA。修复集成
+  首跑暴露的首启缺口：`first_initialize` 原先只初始化 machine state，
+  导致首次启动后所有配额命令 INTERNAL；现在同 key 初始化 quota 并注入
+  测试时钟偏移。
+- host 客户端：`security_service_client::quota_take` 构造 64B 请求、
+  校验响应结构（request_id/nonce/reserved/48..63 全 0）、ECDSA P-256
+  验签；仅 OK/LOCKED 为明确应答，其余状态返回错误。`security/quota.rs`
+  将 Exhausted 映射为 E_GATEWAY_QUOTA 文案与 retry 秒数，将服务不可用/
+  协议异常映射为失败关闭文案；拒绝详情写本地 `GatewayQuota` 事件。
+- 票据与接线：`security/audit_sign.rs` 以 CSPRNG request_id 建立
+  `AuditTicket`，配额请求与会签共用同一 request_id。口令解锁与恢复码
+  解锁在 worker 与口令材料之前 QUOTA_TAKE(unlock_failures, 0) 预检；
+  口令域认证失败后 QUOTA_TAKE(..., 1) 计入服务窗口（扣减异常只记日志，
+  不改变已确定的失败响应）；`verthys_export` 在 `state.send` 前扣减；
+  `photo_export_start` 在 stream grant 成功后、`run_export` 前扣减，
+  拒绝时撤销 grant、结束 job 并返回失败，不留下半完成状态。
+
+验证（已执行）：
+
+- 服务：Debug/Release 构建通过；ctest 1/1，879 checks / 0 failed /
+  1 skipped（Q1-Q9 覆盖窗口、第 4/6 次 LOCKED、查询不消耗、多扣原子、
+  重启保留、损坏失败关闭、SID 隔离、时钟回拨、非法请求、槽位耗尽；
+  U1 覆盖 QUOTA 编解码与全部非法字段）。
+- 集成：140 passed / 0 failed；I19 实测 3 次 export 后第 4 次 LOCKED
+  （retry>0）、5 次 unlock 后第 6 次 LOCKED、重启后两类配额仍 LOCKED、
+  服务时钟前移 3601s 后 export 恢复、篡改 quota_state.bin 后配额
+  INTERNAL 且非配额命令继续服务。
+- host：`cargo test` 773 passed / 0 failed / 2 ignored；`cargo clippy
+  --all-targets -- -D warnings` 通过；`cargo build --release` 通过。
+- 结构：`security_service_client.rs` 仍为单一“安全服务 IPC 客户端”
+  职责，本次为同职责协议扩展；`photo_media_controller/export.rs` 处于
+  800 行预警区，本次仅导出职责内接线；新增 `quota_state.c`（约 490 行）
+  与 `security/quota.rs`（约 90 行），职责分别为持久配额状态与配额
+  错误映射，未引入桶文件或转发壳。
+- 独立复审：初裁「修改后复审」列出的 4 条“阻断”均为需确认点，未给出
+  可达缺陷路径。逐条核对不成立：QUOTA 在认证、模块授权与 fail-closed
+  之后分发（未认证 DENIED、fail-closed UNAVAILABLE，均为失败关闭，
+  `take` 不可达）；`init_fail_closed_state` 不初始化 quota 安全，原因
+  同上；64B 布局由两端常量、host 单测与 I19 实测共同证明；amount=0
+  在已耗尽时返回 LOCKED 由 Q1 覆盖。最终裁决「可合并（附建议）」，无
+  有效阻断/严重。
+
+K 项状态：
+
+- K-08：export_starts 3/3600s，第 4 次 LOCKED；host 映射
+  E_GATEWAY_QUOTA。服务单测 Q1/Q3、集成 I19 通过。
+- K-09：配额写入独立 HMAC 状态文件，服务重启后计数保留；Q4 与 I19
+  重启段通过。
+- K-16：host 在 unlock/export 前调用 QUOTA_TAKE，服务不可用、签名失败
+  或非 OK/LOCKED 状态一律拒绝；配额拒绝写本地链。host 单测覆盖响应
+  解码/篡改拒绝，接线审查确认调用顺序。普通读取不经过配额路径，I19
+  确认损坏配额下 PING 仍成功。真实应用进程端到端未执行。
+
+未覆盖：真实应用 unlock/export 端到端（本机安装服务为协议 v1 且当前
+令牌非管理员）；`QUOTA_TAKE` 自身写入服务 request.log 未实现——同一
+request_id 已用于 host 会签与 `AUDIT_APPEND`，06 §2.3“QUOTA_TAKE 在
+执行前记录”的日志字段未定义，未擅自扩展；配额独立关闭开关未实现，
+当前通过停止服务实现失败关闭，无“无配额继续”路径。
+
+待决：是否要求 QUOTA_TAKE 独立 request.log scope 及字段（默认判断：
+下一步与 P5-5 审计失败姿态一并定义；责任人：作者）；在安装协议 v2
+服务的环境补跑真实 E2E。
+
 

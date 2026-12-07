@@ -29,6 +29,9 @@ pub mod app_feature_gate;
 /// unlock/export 服务请求日志会签（AUDIT_APPEND 客户端接线）
 #[path = "audit_sign.rs"]
 pub mod audit_sign;
+/// 敏感操作前的服务持久配额（QUOTA_TAKE 客户端接线）
+#[path = "quota.rs"]
+pub mod quota;
 pub mod gateway;
 #[path = "hardening/process.rs"]
 pub mod hardening;

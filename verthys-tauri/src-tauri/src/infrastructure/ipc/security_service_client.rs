@@ -57,6 +57,7 @@ mod imp {
     const CMD_KERNEL_REGISTER: u16 = 7;
     const CMD_KERNEL_DISARM: u16 = 8;
     const CMD_AUDIT_APPEND: u16 = 9;
+    const CMD_QUOTA_TAKE: u16 = 10;
 
     /* AUDIT_APPEND 独立长度前缀消息，不复用 64B 固定请求。 */
     const AUDIT_REQUEST_BYTES: usize = 96;
@@ -69,7 +70,13 @@ mod imp {
     const AUDIT_KIND_UNLOCK: u16 = 1;
     const AUDIT_KIND_EXPORT: u16 = 2;
 
+    /* QUOTA_TAKE 复用 64B 固定请求与标准 128B 响应；amount=0 为只读查询。 */
+    const QUOTA_KIND_EXPORT_STARTS: u16 = 1;
+    const QUOTA_KIND_UNLOCK_FAILURES: u16 = 2;
+    const QUOTA_MAX_AMOUNT: u32 = 256;
+
     const STATUS_OK: u16 = 0;
+    const STATUS_LOCKED: u16 = 1;
     const STATUS_MAX: u16 = 5;
 
     const ARM_MODE_HOST_PREARM: u32 = 1;
@@ -120,6 +127,38 @@ mod imp {
         pub object_count: u32,
         pub session_id: &'a [u8; 16],
         pub timestamp: u64,
+    }
+
+    /// 服务持久配额类型，数值是协议契约。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QuotaKind {
+        ExportStarts,
+        UnlockFailures,
+    }
+
+    impl QuotaKind {
+        fn wire(self) -> u16 {
+            match self {
+                QuotaKind::ExportStarts => QUOTA_KIND_EXPORT_STARTS,
+                QuotaKind::UnlockFailures => QUOTA_KIND_UNLOCK_FAILURES,
+            }
+        }
+    }
+
+    /// QUOTA_TAKE 请求字段。request_id 与服务会签同值，用于跨链关联；
+    /// amount=0 表示只读查询，不消耗配额。
+    pub struct QuotaTake<'a> {
+        pub kind: QuotaKind,
+        pub amount: u32,
+        pub request_id: &'a [u8; 16],
+        pub timestamp: u64,
+    }
+
+    /// 服务明确应答的配额结果；其余状态一律按错误返回，由调用方失败关闭。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QuotaOutcome {
+        Allowed { remaining: u32 },
+        Exhausted { retry_after_sec: u32 },
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -245,6 +284,44 @@ mod imp {
             return Err("安全服务会签响应状态无效");
         }
         Ok((status, get_u64(raw, 28)))
+    }
+
+    /// 构造 64 字节 QUOTA_TAKE 请求。request_id 同时写入 8..12 的
+    /// 匹配前缀与 32..47 的完整标识，供服务响应回显校验。
+    fn build_quota_request(request: &QuotaTake<'_>) -> [u8; REQUEST_BYTES] {
+        let mut raw = [0u8; REQUEST_BYTES];
+        put_u32(&mut raw, 0, REQUEST_MAGIC);
+        put_u16(&mut raw, 4, PROTOCOL_VERSION);
+        put_u16(&mut raw, 6, CMD_QUOTA_TAKE);
+        put_u32(&mut raw, 8, get_u32(request.request_id, 0));
+        raw[32..48].copy_from_slice(request.request_id);
+        put_u16(&mut raw, 48, request.kind.wire());
+        put_u32(&mut raw, 52, request.amount);
+        put_u64(&mut raw, 56, request.timestamp);
+        raw
+    }
+
+    /// 校验 QUOTA_TAKE 响应头（签名之前的结构校验）。
+    /// 返回 (status, retry_after_sec, remaining)。
+    fn decode_quota_response(
+        raw: &[u8; RESPONSE_BYTES],
+        expected_request_id: u32,
+    ) -> Result<(u16, u32, u32), &'static str> {
+        if get_u32(raw, 0) != RESPONSE_MAGIC
+            || get_u16(raw, 4) != PROTOCOL_VERSION
+            || get_u32(raw, 8) != expected_request_id
+            || get_u64(raw, 16) != 0
+            || get_u64(raw, 24) != 0
+            || get_u32(raw, 36) != 0
+            || raw[48..].iter().any(|byte| *byte != 0)
+        {
+            return Err("安全服务配额响应格式无效");
+        }
+        let status = get_u16(raw, 6);
+        if status > STATUS_MAX {
+            return Err("安全服务配额响应状态无效");
+        }
+        Ok((status, get_u32(raw, 12), get_u32(raw, 32)))
     }
 
     fn random_bytes(buf: &mut [u8]) -> Result<(), String> {
@@ -545,6 +622,35 @@ mod imp {
         Ok(sequence)
     }
 
+    /// 扣减或查询服务持久配额。仅 OK/LOCKED 是明确应答，其余状态按错误
+    /// 返回，由调用方失败关闭。amount=0 为只读查询。
+    pub fn quota_take(request: &QuotaTake<'_>) -> Result<QuotaOutcome, String> {
+        if request.amount > QUOTA_MAX_AMOUNT {
+            return Err("安全服务配额数量无效".to_string());
+        }
+        let pubkey = service_ready()?;
+        let pipe = connect_pipe()?;
+
+        let mut raw = build_quota_request(request);
+        if overlapped_io(pipe.0, true, &mut raw)? != REQUEST_BYTES {
+            return Err("安全服务配额请求写入不完整".to_string());
+        }
+
+        let mut response = [0u8; RESPONSE_BYTES];
+        if overlapped_io(pipe.0, false, &mut response)? != RESPONSE_BYTES {
+            return Err("安全服务配额响应长度无效".to_string());
+        }
+        let expected_id = get_u32(request.request_id, 0);
+        let (status, retry_after_sec, remaining) =
+            decode_quota_response(&response, expected_id)?;
+        verify_signature(&pubkey, &response)?;
+        match status {
+            STATUS_OK => Ok(QuotaOutcome::Allowed { remaining }),
+            STATUS_LOCKED => Ok(QuotaOutcome::Exhausted { retry_after_sec }),
+            _ => Err(format!("安全服务拒绝配额请求（状态 {}）", status)),
+        }
+    }
+
     pub fn kernel_arm_host(image: WorkerImage) -> Result<(), String> {
         request_kernel(
             CMD_KERNEL_ARM,
@@ -716,6 +822,62 @@ mod imp {
         }
 
         #[test]
+        fn quota_request_layout() {
+            let request_id = [0x5Au8; 16];
+            let raw = build_quota_request(&QuotaTake {
+                kind: QuotaKind::ExportStarts,
+                amount: 1,
+                request_id: &request_id,
+                timestamp: 0x0102030405060708,
+            });
+            assert_eq!(get_u32(&raw, 0), REQUEST_MAGIC);
+            assert_eq!(get_u16(&raw, 4), PROTOCOL_VERSION);
+            assert_eq!(get_u16(&raw, 6), CMD_QUOTA_TAKE);
+            assert_eq!(get_u32(&raw, 8), get_u32(&request_id, 0));
+            assert!(raw[12..32].iter().all(|byte| *byte == 0));
+            assert_eq!(&raw[32..48], &request_id[..]);
+            assert_eq!(get_u16(&raw, 48), QUOTA_KIND_EXPORT_STARTS);
+            assert_eq!(get_u16(&raw, 50), 0);
+            assert_eq!(get_u32(&raw, 52), 1);
+            assert_eq!(get_u64(&raw, 56), 0x0102030405060708);
+        }
+
+        #[test]
+        fn quota_response_decode_reads_retry_and_remaining() {
+            let request_id = 0x11223344u32;
+            let mut raw = [0u8; RESPONSE_BYTES];
+            put_u32(&mut raw, 0, RESPONSE_MAGIC);
+            put_u16(&mut raw, 4, PROTOCOL_VERSION);
+            put_u16(&mut raw, 6, STATUS_LOCKED);
+            put_u32(&mut raw, 8, request_id);
+            put_u32(&mut raw, 12, 3600);
+            put_u32(&mut raw, 32, 0);
+            assert_eq!(decode_quota_response(&raw, request_id), Ok((1, 3600, 0)));
+
+            let mut ok = raw;
+            put_u16(&mut ok, 6, STATUS_OK);
+            put_u32(&mut ok, 12, 0);
+            put_u32(&mut ok, 32, 2);
+            assert_eq!(decode_quota_response(&ok, request_id), Ok((0, 0, 2)));
+
+            let mut bad = raw;
+            put_u32(&mut bad, 8, request_id ^ 1);
+            assert!(decode_quota_response(&bad, request_id).is_err());
+
+            let mut bad = raw;
+            put_u64(&mut bad, 16, 1);
+            assert!(decode_quota_response(&bad, request_id).is_err());
+
+            let mut bad = raw;
+            bad[48] = 1;
+            assert!(decode_quota_response(&bad, request_id).is_err());
+
+            let mut bad = raw;
+            put_u16(&mut bad, 6, STATUS_MAX + 1);
+            assert!(decode_quota_response(&bad, request_id).is_err());
+        }
+
+        #[test]
         fn audit_response_header_rejects_tampering() {
             let request_id = [0x44u8; 16];
             let mut raw = [0u8; AUDIT_RESPONSE_BYTES];
@@ -818,8 +980,8 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 pub use imp::{
-    audit_append, kernel_arm_host, kernel_disarm, kernel_register, AuditAppend, AuditKind,
-    WorkerImage,
+    audit_append, kernel_arm_host, kernel_disarm, kernel_register, quota_take, AuditAppend,
+    AuditKind, QuotaKind, QuotaOutcome, QuotaTake, WorkerImage,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -846,6 +1008,29 @@ mod imp {
         pub timestamp: u64,
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QuotaKind {
+        ExportStarts,
+        UnlockFailures,
+    }
+
+    pub struct QuotaTake<'a> {
+        pub kind: QuotaKind,
+        pub amount: u32,
+        pub request_id: &'a [u8; 16],
+        pub timestamp: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum QuotaOutcome {
+        Allowed { remaining: u32 },
+        Exhausted { retry_after_sec: u32 },
+    }
+
+    pub fn quota_take(_request: &QuotaTake<'_>) -> Result<QuotaOutcome, String> {
+        Err("非 Windows 平台不支持服务持久配额".to_string())
+    }
+
     pub fn kernel_arm_host(_image: WorkerImage) -> Result<(), String> {
         Err("非 Windows 平台不支持内核防护".to_string())
     }
@@ -865,6 +1050,6 @@ mod imp {
 
 #[cfg(not(target_os = "windows"))]
 pub use imp::{
-    audit_append, kernel_arm_host, kernel_disarm, kernel_register, AuditAppend, AuditKind,
-    WorkerImage,
+    audit_append, kernel_arm_host, kernel_disarm, kernel_register, quota_take, AuditAppend,
+    AuditKind, QuotaKind, QuotaOutcome, QuotaTake, WorkerImage,
 };

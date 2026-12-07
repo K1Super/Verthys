@@ -174,14 +174,22 @@ function Invoke-Probe {
         [Parameter(Mandatory=$true)][string]$Command,
         [int]$ExpectStatus = -1,
         [int]$ExpectSequence = -1,
-        [int]$Repeat = 1,
+        [long]$Repeat = 1,
         [int]$DelayMs = 0,
         [string]$PipeOverride = "",
         [string]$PubKeyFile = "",
+        [string]$QuotaKind = "",
+        [long]$QuotaAmount = -1,
         [switch]$SkipVerify
     )
     $pipe = if ([string]::IsNullOrEmpty($PipeOverride)) { $Scenario.Pipe } else { $PipeOverride }
     $arguments = @("--pipe", $pipe, "--command", $Command)
+    if (-not [string]::IsNullOrEmpty($QuotaKind)) {
+        $arguments += @("--quota-kind", $QuotaKind)
+    }
+    if ($QuotaAmount -ge 0) {
+        $arguments += @("--quota-amount", "$QuotaAmount")
+    }
     if (-not [string]::IsNullOrEmpty($PubKeyFile)) {
         $arguments += @("--pubkey-file", $PubKeyFile)
     } elseif (-not [string]::IsNullOrEmpty($Scenario.Root)) {
@@ -516,6 +524,54 @@ try {
     $runtimeReg2 = Get-ItemProperty -LiteralPath "HKCU:\$($auditRuntime.Root)"
     Assert-Equal -Actual $runtimeReg2.AuditAnomaly -Expected 0 -Message "I18 AuditAnomaly cleared on restart"
     Stop-TestService -Scenario $auditRuntime
+
+    Write-Host "[ I19 ] persistent export/unlock quotas (K-08/K-09/K-16)" -ForegroundColor Cyan
+    $quota = New-Scenario "quota"
+    $scenarios.Add($quota)
+    Start-TestService -Scenario $quota -IgnoreAuth | Out-Null
+    $q0 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 0 -ExpectStatus 0
+    Assert-Probe -Result $q0 -ExpectedStatus 0 -Label "I19 export query initial"
+    Assert-Equal -Actual $q0.Remaining -Expected 3 -Message "I19 export initial remaining"
+    for ($i = 1; $i -le 3; $i++) {
+        $q = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 1 -ExpectStatus 0
+        Assert-Probe -Result $q -ExpectedStatus 0 -Label "I19 export take #$i"
+        Assert-Equal -Actual $q.Remaining -Expected (3 - $i) -Message "I19 export remaining #$i"
+    }
+    $q4 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 1 -ExpectStatus 1
+    Assert-Probe -Result $q4 -ExpectedStatus 1 -Label "I19 export 4th LOCKED"
+    Assert-True -Condition ($q4.Retry -gt 0) -Message "I19 export retry_after"
+    for ($i = 1; $i -le 5; $i++) {
+        $u = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "unlock" -QuotaAmount 1 -ExpectStatus 0
+        Assert-Probe -Result $u -ExpectedStatus 0 -Label "I19 unlock failure #$i"
+    }
+    $u6 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "unlock" -QuotaAmount 1 -ExpectStatus 1
+    Assert-Probe -Result $u6 -ExpectedStatus 1 -Label "I19 unlock 6th LOCKED"
+    Stop-TestService -Scenario $quota
+
+    Start-TestService -Scenario $quota -IgnoreAuth | Out-Null
+    $q5 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 1 -ExpectStatus 1
+    Assert-Probe -Result $q5 -ExpectedStatus 1 -Label "I19 export quota survives restart"
+    $u7 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "unlock" -QuotaAmount 1 -ExpectStatus 1
+    Assert-Probe -Result $u7 -ExpectedStatus 1 -Label "I19 unlock quota survives restart"
+    Stop-TestService -Scenario $quota
+
+    Start-TestService -Scenario $quota -IgnoreAuth -ClockOffsetSec 3601 | Out-Null
+    $q6 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 1 -ExpectStatus 0
+    Assert-Probe -Result $q6 -ExpectedStatus 0 -Label "I19 export recovers after window"
+    Stop-TestService -Scenario $quota
+
+    $quotaFile = Join-Path $quota.Dir "quota_state.bin"
+    Assert-True -Condition (Test-Path -LiteralPath $quotaFile) -Message "I19 quota_state.bin exists"
+    $quotaBlob = [System.IO.File]::ReadAllBytes($quotaFile)
+    $quotaBlob[$quotaBlob.Length - 1] =
+        [byte]($quotaBlob[$quotaBlob.Length - 1] -bxor 0x01)
+    [System.IO.File]::WriteAllBytes($quotaFile, $quotaBlob)
+    Start-TestService -Scenario $quota -IgnoreAuth | Out-Null
+    $q7 = Invoke-Probe -Scenario $quota -Command "quota" -QuotaKind "export" -QuotaAmount 1 -ExpectStatus 4
+    Assert-Probe -Result $q7 -ExpectedStatus 4 -Label "I19 corrupted quota fails closed"
+    $q8 = Invoke-Probe -Scenario $quota -Command "ping" -ExpectStatus 0
+    Assert-Probe -Result $q8 -ExpectedStatus 0 -Label "I19 non-quota commands still served"
+    Stop-TestService -Scenario $quota
 
     Write-Host "[ I13 ] service Tier-1 mitigation readback (H-03)" -ForegroundColor Cyan
     $mitigation = New-Scenario "mitigation"

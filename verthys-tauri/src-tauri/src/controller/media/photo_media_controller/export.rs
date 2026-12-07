@@ -231,6 +231,58 @@ pub async fn photo_export_start(
         });
     }
 
+    /* 服务持久配额：所有校验与流授权完成后、真正导出前扣减
+     * export_starts；拒绝时撤销已发放的写授权，不留下半完成状态。 */
+    let audit_ticket = match crate::security::audit_sign::AuditTicket::new() {
+        Ok(ticket) => ticket,
+        Err(e) => {
+            log::error!("[photo_export] 安全审计票据生成失败: {}", e);
+            crate::security::gateway::revoke_stream_grant(&app, &job_id);
+            state.finish_data_plane_job(&job_id);
+            return Ok(PhotoExportResult {
+                ok: false,
+                exported: 0,
+                failed: Vec::new(),
+                total,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                cancelled: false,
+                error: Some("安全审计不可用，导出已终止".to_string()),
+                error_code: None,
+            });
+        }
+    };
+    if let Err(denied) = crate::security::quota::take(
+        &audit_ticket,
+        crate::infrastructure::security_service_client::QuotaKind::ExportStarts,
+        1,
+    ) {
+        log::warn!("[photo_export] 服务配额拒绝: {:?}", denied);
+        crate::security::gateway::audit::audit_quota(
+            &app,
+            "photo_export_start",
+            Some(&dest),
+            denied.audit_detail(),
+        );
+        crate::security::gateway::revoke_stream_grant(&app, &job_id);
+        state.finish_data_plane_job(&job_id);
+        let error_code = match &denied {
+            crate::security::quota::QuotaDenied::Exhausted { .. } => {
+                Some(String::from("E_GATEWAY_QUOTA"))
+            }
+            _ => None,
+        };
+        return Ok(PhotoExportResult {
+            ok: false,
+            exported: 0,
+            failed: Vec::new(),
+            total,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            cancelled: false,
+            error: Some(denied.message()),
+            error_code,
+        });
+    }
+
     let audit_resource = dest.clone();
     let mut result = run_export(
         &app, &job_id, cancel, ids, format, dest, token, catalog, on_progress, started,
@@ -243,7 +295,8 @@ pub async fn photo_export_start(
      * 失败时成功结果必须降级为失败，禁止把未留痕的导出报告为成功。 */
     let session_id = state.verthys_session_id();
     let audit = match session_id.as_deref() {
-        Some(session_id) => crate::security::audit_sign::append_export(
+        Some(session_id) => crate::security::audit_sign::append_export_with(
+            &audit_ticket,
             &audit_resource,
             total as u32,
             session_id,

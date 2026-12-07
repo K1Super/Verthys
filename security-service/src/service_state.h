@@ -16,6 +16,7 @@
 
 #include "audit_chain.h"
 #include "machine_state.h"
+#include "quota_state.h"
 #include "service_util.h"
 #include "state_crypto.h"
 #include "vty_svc_protocol.h"
@@ -90,6 +91,7 @@ typedef struct VtyServiceContext {
     VtyRegistryLocation registry;
     VtyServiceAnchors anchors;
     VtyMachineState state;
+    VtyQuotaState quota;
     VtyAuditChain audit;
     BCRYPT_KEY_HANDLE signing_key;
     uint8_t signing_pub_blob[VTY_ECC_BLOB_MAX];

@@ -43,6 +43,25 @@ pub async fn verthys_export(
         .authorize_worker_path("export", "write", &export_path)
         .map_err(|e| format!("导出路径未授权: {}", e))?;
 
+    /* 服务持久配额：动作开始前扣减 export_starts，拒绝则导出不执行。
+     * 票据用于结果会签，保证 request_id 同源。 */
+    let audit_ticket = crate::security::audit_sign::AuditTicket::new()
+        .map_err(|e| format!("安全审计票据生成失败: {}", e))?;
+    if let Err(denied) = crate::security::quota::take(
+        &audit_ticket,
+        crate::infrastructure::security_service_client::QuotaKind::ExportStarts,
+        1,
+    ) {
+        log::warn!("[verthys_export] 服务配额拒绝: {:?}", denied);
+        crate::security::gateway::audit::audit_quota(
+            &app,
+            "verthys_export",
+            Some(&export_path),
+            denied.audit_detail(),
+        );
+        return Ok(VerthysResponse::err("export", &denied.message()));
+    }
+
     let req_str = Zeroizing::new(
         serde_json::to_string(&PathPasswordReq {
             op: "export",
@@ -64,7 +83,8 @@ pub async fn verthys_export(
      * 本地链写入同一 request_id，服务日志 session_id 由本地会话标识哈希派生。 */
     let session_id = state.verthys_session_id();
     let audit = match session_id.as_deref() {
-        Some(session_id) => crate::security::audit_sign::append_export(
+        Some(session_id) => crate::security::audit_sign::append_export_with(
+            &audit_ticket,
             &export_path,
             1,
             session_id,

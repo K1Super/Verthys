@@ -380,8 +380,18 @@ static int load_machine_state(VtyServiceContext *ctx)
         vty_secure_zero(key, sizeof(key));
         return -1;
     }
+    if (vty_quota_state_init(&ctx->quota, ctx->paths.security_dir, key,
+                             1) != 0) {
+        vty_secure_zero(key, sizeof(key));
+        return -1;
+    }
+    vty_quota_state_set_test_offset(&ctx->quota,
+                                    ctx->cfg.test_utc_offset_100ns);
     vty_secure_zero(key, sizeof(key));
     if (vty_machine_state_load(&ctx->state) != 0) {
+        return -1;
+    }
+    if (vty_quota_state_load(&ctx->quota) != 0) {
         return -1;
     }
     return 0;
@@ -589,6 +599,13 @@ static int first_initialize(VtyServiceContext *ctx, HKEY registry)
         vty_secure_zero(key, sizeof(key));
         return -1;
     }
+    if (vty_quota_state_init(&ctx->quota, ctx->paths.security_dir, key,
+                             1) != 0) {
+        vty_secure_zero(key, sizeof(key));
+        return -1;
+    }
+    vty_quota_state_set_test_offset(&ctx->quota,
+                                    ctx->cfg.test_utc_offset_100ns);
     vty_secure_zero(key, sizeof(key));
     if (vty_machine_state_create_new(&ctx->state) != 0) {
         return -1;
@@ -744,6 +761,7 @@ void vty_service_context_cleanup(VtyServiceContext *ctx)
     vty_ecc_free_key(&ctx->signing_key);
     ctx->signing_pub_len = 0;
     vty_machine_state_destroy(&ctx->state);
+    vty_quota_state_destroy(&ctx->quota);
     vty_audit_chain_destroy(&ctx->audit);
     vty_secure_zero(ctx->signing_pub_blob, sizeof(ctx->signing_pub_blob));
     if (ctx->stop_event != NULL) {
