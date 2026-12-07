@@ -1,7 +1,7 @@
 # 08 — 实施与验收
 
 > 本文件把前七份设计转化为可执行的任务分解、依赖顺序、回滚方案与端到端验收矩阵
-> Last updated: 2026-12-06 · 维护人：K1Super
+> Last updated: 2026-12-07 · 维护人：K1Super
 
 ---
 
@@ -83,7 +83,7 @@ P0-7 覆盖 `perf_vault_unlock_latency`、`perf_import_commit_path`、`perf_chun
 | P1-5 Rust 静态链接 | `verthys-worker/build.rs`、`runtime/worker/{core_api.rs,init.rs}` | worker 不再加载 DLL；map 15/15、无 `verthys.dll` 导入、TLS 加载标记测试通过（证据见 `09-review-record.md` §12.8） |
 | P1-6 `.vsec/.rhat` 重建 | `build_production.ps1`、`scripts/lib/vsec.ps1` | W-09/W-10/W-11、B-13 通过；GATE-09 通过；worker map 必须在 bin 链接后立即生成，打补丁前校验含全部 X 符号且不含测试 harness 符号。进展：`.rhat`/`.vsec`/签名顺序与 GATE-09 已落地（§12.10），W-11 运行期 KILL 待 host E2E |
 | P1-7 删除 DLL 交付 | `tauri.conf.json`、构建脚本 | 发布包无 `verthys.dll`。已完成：Tauri resources、staging、bundle manifest（schema 2 worker-only）与 build.rs 移除 DLL；GATE-02/07/09 通过；CI 临时签名/静态库/完整性链与门禁扫描已收敛（§12.12.4）。完整安装包、CI 实跑与 host E2E 归 P1-8 |
-| P1-8 门禁 01/02/07/08/09/10 | `ci/gates/`、构建/安装链 | B-01/02/07/08/09/10 通过。已完成：5.1.5 全量 Tauri/NSIS 构建、覆盖升级（清理旧 DLL）、安装后 W-03/W-11/W-14 worker 启动/篡改拒绝验证、`e2e_rotate` host 级创建/写记录/锁库/恢复码解锁/轮换 E2E、CI 本地等价门禁；真实 GitHub Actions 未执行（本机无 gh/act 权限，§12.14）。W-14 未设正式性能预算、未做 UI 点击级 E2E |
+| P1-8 门禁 01/02/07/08/09/10 | `ci/gates/`、构建/安装链 | B-01/02/07/08/09/10 通过。已完成：5.1.5 全量 Tauri/NSIS 构建、覆盖升级（清理旧 DLL）、安装后 W-03/W-11/W-14 worker 启动/篡改拒绝验证、`e2e_rotate` host 级创建/写记录/锁库/恢复码解锁/轮换 E2E；真实 GitHub Actions 已实跑并全绿（core `ecdc7dc`、rust-frontend `71544f4`、docs/security-service `d68facf`，§12.15）。W-14 未设正式性能预算、未做 UI 点击级 E2E；kernel guard 未 armed |
 | P1-9 worker_init 参数收敛 | `src-tauri/src/lib.rs`、`src/lib/ipc/worker.ts` | 不再传递 DLL 路径，现有流程无回归。进展：命令与前端参数已移除；host 预检/启动/测试链路已改为 worker-only（§12.11） |
 | P1-10 worker/core 配对记录 | `worker.artifacts.json`（构建目录）、构建脚本 | 记录静态库与 worker 哈希，不再绑定 DLL。已完成：schema 2 记录三库与 worker 哈希；`-SkipWorker` 对当前源库、`build/worker-libs` 暂存副本与记录三方比对，旧 schema/缺字段/任一哈希不符均拒绝（§12.13） |
 

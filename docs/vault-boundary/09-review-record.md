@@ -1,7 +1,7 @@
 # 09 — 评审记录与复审结论
 
 > 本文件记录方案的评审输入、R1–R5 修订、实施前复审清单与未决项。评审结论只对已声明范围负责
-> Last updated: 2026-12-06 · 维护人：K1Super
+> Last updated: 2026-12-07 · 维护人：K1Super
 
 ---
 
@@ -813,3 +813,41 @@ S-1 至 S-6 全部通过，P1 全量迁移可以启动。但 12.3 的 `.vsec` �
 独立复审首轮裁决「拒绝合并」：阻断为 npm 更新后 `dep-versions.txt` 未再刷新（fast-uri 3.1.8→3.1.9、ws 8.22.0→8.23.1），已运行 `ci/refresh_dep_versions.ps1` 并核对。严重项为 W-14 证据不足；补跑 `e2e_rotate` 宿主级解锁 E2E 后，暴露并修复服务端仍强制 `verthys.dll` 模块认证的阻断缺陷（静态 worker 创建/解锁被 `module-auth` 拒绝），重新构建/安装服务后 W-14 连续两次 `PASS`。二次复审裁决「可合并（附建议）」：确认无认证绕过；已把动态客户端 `verthys.dll` 路径读取失败改为 fail-closed，并同步 `client_auth.h`、`SECURITY_DESIGN.md`、`05-service-boundary.md` 的认证描述；W-14 两次结果与 kernel guard 未 armed 限制已归档。一般项已处置：安装器清理改 `/REBOOTOK` + 复核警告；chrono ignore 理由改为「直接依赖、unmaintained、无补丁、已用于 updater/log/audit」；E2E 状态恢复风险记录为临时探针限制。
 
 **裁决**：P1-8 的构建、覆盖升级、worker 启动/篡改拒绝、host 级创建/解锁/轮换功能链与 CI 本地等价门禁通过；W-14 未设正式性能预算且未做 UI 点击级 E2E，真实 GitHub Actions 未运行。P1 阶段发布门禁仍需在具备 CI 凭据的环境中补齐真实 Actions 后最终签署。
+
+### 12.15 P1-8 真实 GitHub Actions 闭环（2026-12-07 补记）
+
+远端 Actions 已在 `p1/vault-boundary-5.1.5` 实跑并全绿：
+
+| 工作流 | 运行 | 提交 | 结果 |
+| --- | --- | --- | --- |
+| `core-build-test` | 47775839972 | `ecdc7dc` | success：`ast-redline` / `build-and-test` / `clang-tidy` |
+| `rust-frontend-check` | 47775769328 | `71544f4` | success：`rust-and-frontend` / `local-script-smoke` |
+| `docs` | 47698041444 | `d68facf` | success |
+| `security-service` | 47698041438 | `d68facf` | success |
+
+`rust-frontend-check` 的最后一个影响其路径的提交是 `71544f4`；`ecdc7dc` 只修改 `core.yml` 触发路径，不改变该流水线输入。`docs` 与 `security-service` 在 `d68facf` 通过后，后续提交只触及 CI 脚本、core 测试与攻击门禁，不改变两条流水线的执行语义。
+
+#### 12.15.1 远端实跑暴露并修复的阻断
+
+| # | 阻断 | 根因与修复 |
+| --- | --- | --- |
+| 1 | updater 错误码门禁 ENOENT | 门禁仍指向目录重构前的路径；`1e16bab` 改为 `src/updater/infra/error.rs` 与 `src/lib/util/updater_error.ts`，本地 31 个错误码对齐通过 |
+| 2 | clang-tidy 隐式声明与测试夹具泄漏 | `1e16bab` 轮换入口补 `vty_repo.h`；`e30a28d` 性能测试补单调时钟声明并在失败路径释放夹具；`0b40afb` 容器测试统一清理出口 |
+| 3 | 攻击门禁 A17/A20B 路径漂移 | `44a22d8` 将加密信封 allowlist 改为 `src/lib/crypto/` 目录前缀；A20B 改指拆分后的 `tests.rs`；禁用项扫描范围不缩小 |
+| 4 | 无交互 runner 的 Root 信任写入阻塞 | `[ci-sign]` 标记定位到 `X509Store.Add(CurrentUser\Root)` 阻塞 59 分钟；`4b43323` 取消系统信任库写入，CI 临时签名仅在 `VERTHYS_CI_EPHEMERAL_SIGNING=1` 且签名者 SHA-256 等于注入 pin 时接受 `UnknownError/NotTrusted`；生产路径仍要求 `Status=Valid`。本地验证：临时分支签名/验签通过、篡改被拒，生产严格路径拒绝不受信根 |
+| 5 | 冷构建超时 | `d10c3ea`：`ast-redline` 15→60 分钟并缓存 worker；`rust-frontend` 50→90 分钟 |
+| 6 | `tauri-build` 资源 glob 无匹配 | `service-payload/driver/.keep` 被 `.gitignore` 整体忽略、未入库；`71544f4` 放行并跟踪该占位，干净 checkout 可编译 |
+| 7 | 常量生成物漂移 | 手工把生成物中的 `%` 改成 `is_multiple_of` 造成漂移；`71544f4` 对齐生成器模板，`--check` 通过；`ecdc7dc` 把常量生成器/生成物纳入 core 触发路径 |
+
+#### 12.15.2 远端覆盖
+
+Rust 测试（src-tauri 与 worker 全量）、`clippy -D warnings`、前端 vitest/vue-tsc/vite build、npm audit、依赖快照漂移、cargo-deny、vendor hash、导出面白名单、攻击回归（vault standard 与 baseline 正控）、clang-tidy、AST 红线、静态 worker staging/签名/完整性链、SBOM 与 `local-script-smoke`。
+
+#### 12.15.3 仍未覆盖
+
+- W-14 未设正式性能预算；kernel guard 未 armed（状态 5）；W-14 未做 UI 点击级 E2E。
+- 卸载 E2E 未执行；`Delete /REBOOTOK` 未在真实占用场景实测。
+- `release-materials` 未手动 dispatch。
+- 上述均为范围外或后续阶段事项，不改变 P1-8 的通过结论。
+
+**P1-8 签署**：在声明的构建、安装、host E2E 与远端 CI 覆盖范围内通过；P1 阶段发布门禁的真实 Actions 条件已闭环。签署日期 2026-12-07，维护人 K1Super。
