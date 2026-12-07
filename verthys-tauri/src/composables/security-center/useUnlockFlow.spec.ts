@@ -45,9 +45,12 @@ vi.mock("../../lib/verthys", () => ({
   preloadWorker: mocks.preloadWorker,
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
+vi.mock("../../lib/ipc/dialog", () => ({
   open: vi.fn(),
   save: vi.fn(),
+  openForUnlock: vi.fn(),
+  saveForCreate: vi.fn(),
+  renewDialogGrant: vi.fn(async () => 1),
 }));
 
 import { useUnlockFlow } from "./useUnlockFlow";
@@ -174,7 +177,7 @@ describe("useUnlockFlow 介质绑定确认", () => {
 describe("useUnlockFlow keyfile 因子（D3）", () => {
   /** 动态取到被 mock 的 open，避免顶部静态 import 与 hoist 冲突 */
   async function openMock() {
-    const mod = await import("@tauri-apps/plugin-dialog");
+    const mod = await import("../../lib/ipc/dialog");
     return mod.open as unknown as ReturnType<typeof vi.fn>;
   }
 
@@ -216,6 +219,76 @@ describe("useUnlockFlow keyfile 因子（D3）", () => {
     expect(options.showError).toHaveBeenCalled();
   });
 
+});
+
+describe("useUnlockFlow 创建命中已存在文件", () => {
+  /** 动态取到被 mock 的 dialog 模块，避免顶部静态 import 与 hoist 冲突 */
+  async function dialogMocks() {
+    const mod = await import("../../lib/ipc/dialog");
+    return {
+      renew: mod.renewDialogGrant as unknown as ReturnType<typeof vi.fn>,
+      openForUnlock: mod.openForUnlock as unknown as ReturnType<typeof vi.fn>,
+    };
+  }
+
+  function pathExistsResult() {
+    return {
+      ok: false as const,
+      code: VerthysErrorCode.E_PATH_EXISTS,
+      message: "目标文件已存在",
+    };
+  }
+
+  it("无法续期 unlock 时重开打开对话框，并用新 grant 解锁", async () => {
+    mocks.initCreate.mockResolvedValueOnce(pathExistsResult());
+    mocks.verthysPreflight.mockResolvedValueOnce({ file_exists: true });
+    mocks.initUnlock.mockResolvedValueOnce(okResult());
+    const { renew, openForUnlock } = await dialogMocks();
+    renew
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error("缺少 select_unlock 选择记录"));
+    openForUnlock.mockResolvedValueOnce({
+      path: "/tmp/existing.verthys",
+      grantId: 7,
+    });
+
+    const options = stubOptions();
+    const api = useUnlockFlow(options);
+    api.pendingIsCreate.value = true;
+    api.keyfilePath.value = "C:\\keys\\new.vkf";
+    api.keyfileCreateEnabled.value = true;
+
+    await api.doUnlock("/tmp/new.verthys", true);
+
+    expect(openForUnlock).toHaveBeenCalledTimes(1);
+    expect(mocks.initUnlock).toHaveBeenCalledTimes(1);
+    expect(mocks.initUnlock.mock.calls[0][0]).toBe("/tmp/existing.verthys");
+    expect(mocks.initUnlock.mock.calls[0][5]).toBeUndefined();
+    expect(mocks.initUnlock.mock.calls[0][6]).toBe(7);
+    expect(api.pendingIsCreate.value).toBe(false);
+    expect(api.keyfilePath.value).toBe("");
+    expect(api.keyfileCreateEnabled.value).toBe(false);
+    expect(options.showError).not.toHaveBeenCalled();
+  });
+
+  it("重选被取消时保留原错误，不调用 initUnlock", async () => {
+    mocks.initCreate.mockResolvedValueOnce(pathExistsResult());
+    mocks.verthysPreflight.mockResolvedValueOnce({ file_exists: true });
+    const { renew, openForUnlock } = await dialogMocks();
+    renew
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error("缺少 select_unlock 选择记录"));
+    openForUnlock.mockResolvedValueOnce(null);
+
+    const options = stubOptions();
+    const api = useUnlockFlow(options);
+
+    await api.doUnlock("/tmp/new.verthys", true);
+
+    expect(openForUnlock).toHaveBeenCalledTimes(1);
+    expect(mocks.initUnlock).not.toHaveBeenCalled();
+    expect(options.showError).toHaveBeenCalled();
+  });
 });
 
 describe("useUnlockFlow 进度感知层集成", () => {

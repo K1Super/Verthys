@@ -1,7 +1,7 @@
 # 04 — 进程加固
 
 > 本文件对应 ADR-05 与 ADR-16。目标：所有安全进程在启动早期应用分层 mitigation；worker/service 关键策略失败即拒绝启动，host 失败进入受限模式并拒绝敏感操作，且不破坏 WebView2
-> Last updated: 2026-12-06 · 维护人：K1Super
+> Last updated: 2026-12-07 · 维护人：K1Super
 
 ---
 
@@ -93,10 +93,14 @@ PROCESS_MITIGATION_IMAGE_LOAD_POLICY {
 }
 PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY { EnforceRedirectionTrust: 1 }
 PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY {
-    RaiseExceptionOnInvalidHandleReference: 1, HandleExceptionsPermanentlyEnabled: 0
+    RaiseExceptionOnInvalidHandleReference: 1, HandleExceptionsPermanentlyEnabled: 1
 }
 PROCESS_MITIGATION_SIGNATURE_POLICY { AuditMicrosoftSignedOnly: 1 }  // 第一阶段
 ```
+
+StrictHandle 的两个位必须同时置位；只置 `RaiseExceptionOnInvalidHandleReference` 时 `SetProcessMitigationPolicy` 返回 `ERROR_INVALID_PARAMETER`。永久启用后不允许运行时关闭，符合 Tier-1 只增不减。
+
+DEP 的 `Permanent` 是独立的 `BOOLEAN` 字段；`Flags` bit1 是 `DisableAtlThunkEmulation`，不参与永久性判定。读回以 `Enable` 与 `Permanent` 两个字段为准。
 
 ### 4.4 SignaturePolicy 分阶段
 

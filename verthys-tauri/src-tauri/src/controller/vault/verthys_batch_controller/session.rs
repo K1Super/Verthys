@@ -41,6 +41,7 @@ pub async fn verthys_import_begin(
     verthys_path: Option<String>,
     with_ids: Option<bool>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_import_begin").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::IMPORT_BEGIN) {
         return Ok(VerthysResponse::err_code(
@@ -209,6 +210,7 @@ pub async fn verthys_import_end(
     state: State<'_, AppState>,
     success: bool,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_import_end").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::IMPORT_END) {
         return Ok(VerthysResponse::err(cmd::IMPORT_END, &msg));
@@ -290,6 +292,7 @@ pub async fn verthys_import_checkpoint(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_import_checkpoint").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::IMPORT_CHECKPOINT) {
         return Ok(VerthysResponse::err(cmd::IMPORT_CHECKPOINT, &msg));

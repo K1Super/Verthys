@@ -220,7 +220,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import ActionButton from "../../components/common/verthys-ui/ActionButton.vue";
 import { MODULE_LABELS } from "../../constants/key_manager_const";
 import { useToastCenter } from "../../composables/ui/useToastCenter";

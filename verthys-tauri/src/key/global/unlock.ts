@@ -13,7 +13,7 @@ import { withTimeout, withGradedTimeout } from "../../utils/ipc/promise_utils";
 import { ensureSummaryScan } from "../../cache/composition/verthys-cache";
 import { startBackgroundTasks } from "../../core/background-tasks";
 import {
-  ok, err, errFromUnknown, gateErrorResult,
+  ok, err, errFromUnknown, gateErrorResult, gatewayErrorCodeFromMessage,
   VerthysErrorCode, type VerthysResult,
 } from "../../lib/util/verthys_error";
 import { resetSessionTimer, checkBruteForceGate, awaitLockAllIfInProgress } from "../../session/security-session";
@@ -44,6 +44,7 @@ export async function initUnlock(
   usbRebindConfirmed?: boolean,
   recoveryCode?: string,
   keyfilePath?: string,
+  dialogGrant?: number,
 ): Promise<VerthysResult<void>> {
   // 全流程进度反馈：前端各阶段直接调用 onProgress 推送进度。
   // verthys_unlock 为单次 IPC（内部无子阶段回调），阶段之间的连续推进
@@ -160,7 +161,13 @@ export async function initUnlock(
     let unlockResp;
     try {
       unlockResp = await withGradedTimeout(
-        verthysUnlock(verthysPath, usbRebindConfirmed, recoveryCode, keyfilePath),
+        verthysUnlock(
+          verthysPath,
+          usbRebindConfirmed,
+          recoveryCode,
+          keyfilePath,
+          dialogGrant,
+        ),
         UNLOCK_SOFT_TIMEOUT_MS,
         UNLOCK_HARD_TIMEOUT_MS,
         "verthys_unlock",
@@ -175,6 +182,10 @@ export async function initUnlock(
       // 介质克隆嫌疑：保留可识别错误码，供上层触发"确认更换介质"流程
       //（后端以 E_USB_CLONE_SUSPECTED 前缀返回，通用包装层不识别该域错误码）
       const rawMsg = e instanceof Error ? e.message : String(e);
+      const gatewayCode = gatewayErrorCodeFromMessage(rawMsg);
+      if (gatewayCode) {
+        return err(gatewayCode, rawMsg);
+      }
       if (rawMsg.includes(VerthysErrorCode.E_USB_CLONE_SUSPECTED)) {
         return err(
           VerthysErrorCode.E_USB_CLONE_SUSPECTED,

@@ -158,6 +158,7 @@ pub async fn set_device_binding(
     app: tauri::AppHandle,
     _state: State<'_, crate::state::AppState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "set_device_binding").await?;
     // 采集当前设备组件（异步 + 超时）
     let components = {
         let result = tokio::time::timeout(

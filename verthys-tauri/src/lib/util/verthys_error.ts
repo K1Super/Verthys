@@ -128,6 +128,22 @@ export enum VerthysErrorCode {
   E_CNG_UNAVAILABLE = "E_CNG_UNAVAILABLE",
   /** 安全状态目录预检失败（目录 ACL/位置不可用） */
   E_SECURITY_STATE = "E_SECURITY_STATE",
+  /** 命令网关：命令未登记，默认拒绝 */
+  E_GATEWAY_UNREGISTERED = "E_GATEWAY_UNREGISTERED",
+  /** 命令网关：通用拒绝（网关状态缺失或放行审计失败） */
+  E_GATEWAY_DENIED = "E_GATEWAY_DENIED",
+  /** 命令网关：授权凭证缺失、过期或路径/流不匹配 */
+  E_GATEWAY_GRANT = "E_GATEWAY_GRANT",
+  /** 命令网关：原生确认被取消 */
+  E_GATEWAY_CONFIRM = "E_GATEWAY_CONFIRM",
+  /** 命令网关：配额超限 */
+  E_GATEWAY_QUOTA = "E_GATEWAY_QUOTA",
+  /** 命令网关：宿主处于受限模式 */
+  E_GATEWAY_RESTRICTED = "E_GATEWAY_RESTRICTED",
+  /** 命令网关：会话状态不允许 */
+  E_GATEWAY_STATE = "E_GATEWAY_STATE",
+  /** 命令网关：参数不符合策略 */
+  E_GATEWAY_ARG = "E_GATEWAY_ARG",
 
   // ===== 初始化 =====
   E_INIT_FAILED = "E_INIT_FAILED",
@@ -332,6 +348,46 @@ const VERTHYS_ERROR_TEXT_MAP: Record<VerthysErrorCode, VerthysUserErrorText> = {
     message: "无法加固安全状态目录，可能位于网络位置、非 NTFS 盘或权限受限目录。",
     guidance: "请将用户数据放在本地 NTFS 目录，或联系管理员完成目录 ACL 预检后重试。",
   },
+  [VerthysErrorCode.E_GATEWAY_UNREGISTERED]: {
+    title: "命令不可用",
+    message: "该命令未在安全策略中登记，已被网关默认拒绝。",
+    guidance: "请更新到受支持的版本；若问题持续，请联系技术支持。",
+  },
+  [VerthysErrorCode.E_GATEWAY_DENIED]: {
+    title: "操作被拒绝",
+    message: "安全网关拒绝了本次操作，或放行审计未能写入。",
+    guidance: "请重启应用后重试；若仍失败，请检查安全审计日志。",
+  },
+  [VerthysErrorCode.E_GATEWAY_GRANT]: {
+    title: "授权已失效",
+    message: "所选文件或路径的授权已过期、已使用或与本次操作不匹配。",
+    guidance: "请重新选择文件或保存位置后重试；每次敏感操作都需要新的用户选择。",
+  },
+  [VerthysErrorCode.E_GATEWAY_CONFIRM]: {
+    title: "操作已取消",
+    message: "原生安全确认被取消，本次敏感操作未执行。",
+    guidance: "如确需执行，请重新发起操作并在系统确认框中选择“继续”。",
+  },
+  [VerthysErrorCode.E_GATEWAY_QUOTA]: {
+    title: "操作次数已达上限",
+    message: "本次会话的安全操作次数已达到配额上限。",
+    guidance: "请稍后再试或重新解锁容器；导出/导入配额按小时窗口重置。",
+  },
+  [VerthysErrorCode.E_GATEWAY_RESTRICTED]: {
+    title: "受限模式",
+    message: "部分安全策略不可用，应用已进入受限模式，敏感操作被阻止。",
+    guidance: "请重启应用以重新应用安全策略；受限模式不会自动恢复。",
+  },
+  [VerthysErrorCode.E_GATEWAY_STATE]: {
+    title: "当前状态不可执行",
+    message: "容器尚未解锁或已锁定，当前命令不允许执行。",
+    guidance: "请先解锁加密库后重试。",
+  },
+  [VerthysErrorCode.E_GATEWAY_ARG]: {
+    title: "参数无效",
+    message: "命令参数不符合安全策略要求（路径或流标识缺失/非法）。",
+    guidance: "请重新选择文件或重启操作流程。",
+  },
 
   // ===== 初始化 =====
   [VerthysErrorCode.E_INIT_FAILED]: {
@@ -526,6 +582,30 @@ export function translateVerthysError(
       ? `错误详情（供技术支持参考）：${originalMessage}`
       : "若问题持续，请联系技术支持并提供操作截图。",
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * 网关拒绝错误码提取                                                   *
+ *                                                                    *
+ * 网关拒绝以 IPC Err 返回，错误消息前缀为 E_GATEWAY_*。调用方需要把    *
+ * 字符串还原为结构化错误码，避免折叠成通用“解锁失败”。                *
+ * ------------------------------------------------------------------ */
+const GATEWAY_ERROR_CODES: VerthysErrorCode[] = [
+  VerthysErrorCode.E_GATEWAY_UNREGISTERED,
+  VerthysErrorCode.E_GATEWAY_DENIED,
+  VerthysErrorCode.E_GATEWAY_GRANT,
+  VerthysErrorCode.E_GATEWAY_CONFIRM,
+  VerthysErrorCode.E_GATEWAY_QUOTA,
+  VerthysErrorCode.E_GATEWAY_RESTRICTED,
+  VerthysErrorCode.E_GATEWAY_STATE,
+  VerthysErrorCode.E_GATEWAY_ARG,
+];
+
+export function gatewayErrorCodeFromMessage(message: string): VerthysErrorCode | null {
+  for (const code of GATEWAY_ERROR_CODES) {
+    if (message.includes(code)) return code;
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ *

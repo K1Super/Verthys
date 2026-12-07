@@ -119,10 +119,18 @@ pub enum AuditEventType {
     PatrolEmergency,
     /// 巡检看门狗事件（线程重启 / 重启失败强制熔断）
     PatrolWatchdog,
-    // 程序自完整性核验（启动镜像签名核验 / 运行期模块抽检）
+    /// 程序自完整性核验（启动镜像签名核验 / 运行期模块抽检）
     IntegrityCheck,
     // 应用自身痕迹清理（系统最近记录中的本应用条目）
     TraceCleanup,
+    /// 命令网关：命令放行/拒绝记录（detail 含命令名与错误码）
+    GatewayCommand,
+    /// 命令网关：dialog/path/stream 凭证签发与消费
+    GatewayGrant,
+    /// 命令网关：配额超限
+    GatewayQuota,
+    /// host 进入受限模式（Tier-1 mitigation 失败）
+    HardeningDegraded,
 }
 
 impl AuditEventType {
@@ -173,6 +181,10 @@ impl AuditEventType {
             AuditEventType::PatrolWatchdog => "PATROL_WATCHDOG",
             AuditEventType::IntegrityCheck => "INTEGRITY_CHECK",
             AuditEventType::TraceCleanup => "TRACE_CLEANUP",
+            AuditEventType::GatewayCommand => "GATEWAY_COMMAND",
+            AuditEventType::GatewayGrant => "GATEWAY_GRANT",
+            AuditEventType::GatewayQuota => "GATEWAY_QUOTA",
+            AuditEventType::HardeningDegraded => "HARDENING_DEGRADED",
         }
     }
 }

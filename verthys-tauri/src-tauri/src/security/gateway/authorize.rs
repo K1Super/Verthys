@@ -51,6 +51,7 @@ pub enum GatewayError {
     Arg,
     Grant,
     Confirm,
+    Quota,
     State,
     Restricted,
 }
@@ -63,9 +64,34 @@ impl GatewayError {
             Self::Arg => "E_GATEWAY_ARG",
             Self::Grant => "E_GATEWAY_GRANT",
             Self::Confirm => "E_GATEWAY_CONFIRM",
+            Self::Quota => "E_GATEWAY_QUOTA",
             Self::State => "E_GATEWAY_STATE",
             Self::Restricted => "E_GATEWAY_RESTRICTED",
         }
+    }
+}
+
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::Unregistered => "命令未登记策略",
+            Self::Denied => "命令被网关拒绝",
+            Self::Arg => "参数不符合策略要求",
+            Self::Grant => "授权凭证缺失、过期或不匹配",
+            Self::Confirm => "原生确认被取消",
+            Self::Quota => "配额超限",
+            Self::State => "当前会话状态不允许该命令",
+            Self::Restricted => "宿主处于受限模式",
+        };
+        write!(f, "{}: {}", self.code(), message)
+    }
+}
+
+impl std::error::Error for GatewayError {}
+
+impl From<GatewayError> for String {
+    fn from(error: GatewayError) -> Self {
+        error.to_string()
     }
 }
 
@@ -276,6 +302,14 @@ mod tests {
                 &CommandArgs::default(),
                 &restricted
             ),
+            Err(GatewayError::Restricted)
+        );
+        assert_eq!(
+            authorize(table, "verthys_import", &CommandArgs::default(), &restricted),
+            Err(GatewayError::Restricted)
+        );
+        assert_eq!(
+            authorize(table, "verthys_export", &CommandArgs::default(), &restricted),
             Err(GatewayError::Restricted)
         );
     }

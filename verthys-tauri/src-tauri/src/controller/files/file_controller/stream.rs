@@ -531,6 +531,7 @@ pub async fn write_user_file_stream(
     state: State<'_, crate::state::AppState>,
     path: String,
 ) -> Result<String, String> {
+    crate::security::gateway::guard_stream_start(&app, "write_user_file_stream", Some(path.as_str())).await?;
     require_unlocked(&app, &state, cmd::WRITE_USER_FILE_STREAM)?;
     log::info!(
         "[write_user_file_stream] 创建流式写入会话: {}",
@@ -584,6 +585,17 @@ pub async fn write_user_file_stream(
             Err(e)
         }
         Ok(Ok(Ok((stream_id, entry)))) => {
+            /* 写入目标已由 path grant 授权；此处签发绑定该 stream 的凭证，
+             * 后端 append/finalize/abort 必须匹配同一标识。 */
+            if let Err(error) = crate::security::gateway::issue_stream_grant(
+                &app,
+                &stream_id,
+                crate::security::gateway::StreamDirection::Write,
+                Some(&path),
+            ) {
+                log::error!("[write_user_file_stream] stream grant 签发失败: {error}");
+                return Err(String::from(error));
+            }
             // 注册进会话表（短临界区，仅指针插入）
             let mut table = state.lock_file_streams();
             table.insert(stream_id.clone(), entry);
@@ -611,6 +623,8 @@ pub async fn append_user_file_chunk(
     state: State<'_, crate::state::AppState>,
     request: Request<'_>,
 ) -> Result<(), String> {
+    let __gw_stream = decode_stream_id_header(&request)?;
+    crate::security::gateway::guard_stream(&app, "append_user_file_chunk", &__gw_stream, crate::security::gateway::StreamDirection::Write).await?;
     require_unlocked(&app, &state, cmd::APPEND_USER_FILE_CHUNK)?;
 
     let stream_id = decode_stream_id_header(&request)?;
@@ -693,6 +707,7 @@ pub async fn finalize_user_file_stream(
     state: State<'_, crate::state::AppState>,
     stream_id: String,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_stream(&app, "finalize_user_file_stream", &stream_id, crate::security::gateway::StreamDirection::Write).await?;
     require_unlocked(&app, &state, cmd::FINALIZE_USER_FILE_STREAM)?;
 
     let entry = {
@@ -775,6 +790,7 @@ pub async fn finalize_user_file_stream(
                 Some(total),
                 None,
             );
+            crate::security::gateway::revoke_stream_grant(&app, &stream_id);
             Ok(())
         }
     }
@@ -790,6 +806,7 @@ pub async fn abort_user_file_stream(
     state: State<'_, crate::state::AppState>,
     stream_id: String,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_stream(&app, "abort_user_file_stream", &stream_id, crate::security::gateway::StreamDirection::Write).await?;
     require_unlocked(&app, &state, cmd::ABORT_USER_FILE_STREAM)?;
 
     let entry = {
@@ -824,6 +841,9 @@ pub async fn abort_user_file_stream(
             Err(ErrorCode::Internal.default_message().to_string())
         }
         Ok(Ok(Err(e))) => Err(e),
-        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Ok(()))) => {
+            crate::security::gateway::revoke_stream_grant(&app, &stream_id);
+            Ok(())
+        }
     }
 }

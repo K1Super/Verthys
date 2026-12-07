@@ -127,6 +127,7 @@ pub async fn verthys_add_record(
     name: String,
     data_b64: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_add_record").await?;
     let _io = state.io_guard();
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, "add_record") {
@@ -192,6 +193,7 @@ pub async fn verthys_get_record(
     state: State<'_, AppState>,
     id: u64,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_get_record").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "get_record") {
         return Ok(VerthysResponse::err("get_record", &msg));
@@ -204,6 +206,9 @@ pub async fn verthys_get_record(
     let resp_json = state.send(&req.to_string())?;
     let resp: VerthysResponse =
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
+    if resp.ok {
+        crate::security::gateway::charge_records(&app, "verthys_get_record", 1).await?;
+    }
     Ok(resp)
 }
 
@@ -219,6 +224,7 @@ pub async fn verthys_enumerate_records(
     state: State<'_, AppState>,
     start_id: u64,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_enumerate_records").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "enumerate_records") {
         return Ok(VerthysResponse::err("enumerate_records", &msg));
@@ -280,6 +286,13 @@ pub async fn verthys_enumerate_records(
         all_records.len()
     );
 
+    crate::security::gateway::charge_records(
+        &app,
+        "verthys_enumerate_records",
+        all_records.len() as u64,
+    )
+    .await?;
+
     Ok(VerthysResponse {
         records: Some(all_records),
         exhausted: Some(true),
@@ -300,6 +313,7 @@ pub async fn verthys_enumerate_records_stream(
     batch_size: u64,
     on_batch: tauri::ipc::Channel<EnumerateBatch>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_enumerate_records_stream").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "enumerate_records_stream") {
         return Ok(VerthysResponse::err("enumerate_records_stream", &msg));
@@ -350,6 +364,15 @@ pub async fn verthys_enumerate_records_stream(
         }
 
         total_pushed += count;
+
+        /* 逐批扣减会话读取配额：Channel 推送后前端即已收到数据，
+         * 不能等循环结束再计费，否则中途断链/取消可绕过配额。 */
+        crate::security::gateway::charge_records(
+            &app,
+            "verthys_enumerate_records_stream",
+            count,
+        )
+        .await?;
 
         let batch_payload = EnumerateBatch {
             records,
@@ -418,6 +441,7 @@ pub async fn verthys_delete_record(
     state: State<'_, AppState>,
     id: u64,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_delete_record").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "delete_record") {
         return Ok(VerthysResponse::err("delete_record", &msg));
@@ -497,6 +521,7 @@ pub async fn verthys_delete_records(
     state: State<'_, AppState>,
     ids: Vec<u64>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_delete_records").await?;
     let _io = state.io_guard();
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, "delete_records") {
@@ -695,6 +720,7 @@ pub async fn verthys_get_summary_count(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_get_summary_count").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "get_summary_count") {
         return Ok(VerthysResponse::err("get_summary_count", &msg));
@@ -716,6 +742,7 @@ pub async fn verthys_has_record_by_type(
     state: State<'_, AppState>,
     rtype: u32,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_has_record_by_type").await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "has_record_by_type") {
         return Ok(VerthysResponse::err("has_record_by_type", &msg));

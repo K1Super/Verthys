@@ -29,11 +29,13 @@ export async function verthysCreate(
   verthysPath: string,
   preset: VerthysPreset = VERTHYS_PRESET_BALANCED,
   keyfilePath?: string,
+  dialogGrant?: number,
 ): Promise<VerthysResponse> {
   const r = await ipc<VerthysResponse>("verthys_create", {
     verthysPath,
     preset,
     ...(keyfilePath ? { keyfilePath } : {}),
+    ...(dialogGrant !== undefined ? { dialogGrant } : {}),
   });
   return r;
 }
@@ -69,6 +71,7 @@ export async function verthysUnlock(
   usbRebindConfirmed?: boolean,
   recoveryCode?: string,
   keyfilePath?: string,
+  dialogGrant?: number,
 ): Promise<VerthysResponse> {
   /* 返回完整 VerthysResponse，含 worker 进程内探测的
    * has_global_key/global_key_id/global_key_record 三字段。
@@ -78,6 +81,7 @@ export async function verthysUnlock(
     ...(usbRebindConfirmed ? { usbRebindConfirmed: true } : {}),
     ...(recoveryCode ? { recoveryCode } : {}),
     ...(keyfilePath ? { keyfilePath } : {}),
+    ...(dialogGrant !== undefined ? { dialogGrant } : {}),
   });
   return resp;
 }

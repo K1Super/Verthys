@@ -29,12 +29,14 @@ fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub fn devfixture_status(app: tauri::AppHandle) -> Result<DevFixtureStatus, String> {
+    crate::security::gateway::guard_sync(&app, "devfixture_status")?;
     ensure_debug()?;
     Ok(status(&config_dir(&app)?))
 }
 
 #[tauri::command]
 pub fn devfixture_profile_get(app: tauri::AppHandle) -> Result<DevFixtureProfileView, String> {
+    crate::security::gateway::guard_sync(&app, "devfixture_profile_get")?;
     ensure_debug()?;
     load_profile(&config_dir(&app)?)
 }
@@ -44,12 +46,14 @@ pub fn devfixture_profile_save(
     app: tauri::AppHandle,
     profile: DevFixtureProfile,
 ) -> Result<DevFixtureSaveOutcome, String> {
+    crate::security::gateway::guard_sync(&app, "devfixture_profile_save")?;
     ensure_debug()?;
     save_profile(&config_dir(&app)?, profile)
 }
 
 #[tauri::command]
 pub fn devfixture_profile_clear(app: tauri::AppHandle) -> Result<bool, String> {
+    crate::security::gateway::guard_sync(&app, "devfixture_profile_clear")?;
     ensure_debug()?;
     clear_profile(&config_dir(&app)?)
 }

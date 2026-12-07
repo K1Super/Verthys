@@ -48,6 +48,20 @@ pub enum QuotaKind {
     StreamBytes,
 }
 
+impl QuotaKind {
+    /// 审计/提示用的稳定标识，不随本地化改变。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SessionReadRecords => "session_read_records",
+            Self::ExportStarts => "export_starts",
+            Self::ImportStarts => "import_starts",
+            Self::UnlockFailures => "unlock_failures",
+            Self::FileWriteOps => "file_write_ops",
+            Self::StreamBytes => "stream_bytes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaScope {
     Session,
@@ -298,7 +312,7 @@ mod tests {
     #[test]
     fn embedded_policy_covers_all_commands_once() {
         let table = PolicyTable::global();
-        assert_eq!(table.len(), 164);
+        assert_eq!(table.len(), 170);
         let mut names = std::collections::HashSet::new();
         for policy in table.iter() {
             assert!(names.insert(policy.name.clone()), "duplicate: {}", policy.name);

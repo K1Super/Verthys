@@ -7,7 +7,7 @@
 1. 能降低保护、解锁模块/密钥、导出数据、改变设备绑定、在用户未选择路径写入的命令，必须是 S 或 F
 2. S 类中，安全降级、不可逆、密钥变更、设备重绑、导出/导入必须 `confirm=true`
 3. 保护性操作（lock、module_seal）可以 `confirm=false`，但仍归 S
-4. F 类写入、追加、删除、覆盖必须 `path_grant + native_confirm`
+4. F 类写入开始（`write_file_bytes`、`write_user_file`、`write_user_file_stream`）必须 `path_grant`/`stream_grant` + native_confirm；同一 stream 的 append/finalize/abort 复用会话凭证，不逐块确认
 5. 流式命令必须 `stream_grant`
 6. `reduces_protection=true` 的命令必须是 S 且 `confirm=true`（GATE-11）
 
@@ -49,6 +49,7 @@
 | verthys_wal_recover | sensitive | true | false | 存储恢复/回收/压实，改写容器布局 |
 | verthys_forget_import_keys | write | false | false | 清理导入密钥缓存，影响导入会话状态 |
 | verthys_gc_orphan_chunks | sensitive | true | false | 存储恢复/回收/压实，改写容器布局 |
+| verthys_gc_orphan_chunks_auto | write | false | false | 删除/导入后的自动孤儿块回收，仅删除无引用块；手动回收入口仍确认 |
 | verthys_compact_storage | sensitive | true | false | 存储恢复/回收/压实，改写容器布局 |
 | photo_import_start | write | true | false | 原生导入/还原写入，宿主直接落盘 |
 | photo_import_cancel | write | false | false | 原生导入/还原写入，宿主直接落盘 |
@@ -69,6 +70,7 @@
 | verthys_derive_and_store_global_key | sensitive | true | false | 全局密钥变更/校验，影响跨模块访问 |
 | verthys_change_global_key | sensitive | true | false | 全局密钥变更/校验，影响跨模块访问 |
 | verthys_clear_global_key | sensitive | true | true | 全局密钥变更/校验，影响跨模块访问 |
+| verthys_clear_global_key_auto | sensitive | false | false | 初始化失败补偿的 GMK 清理，保护性锁定、幂等、不删除记录；用户可见入口仍确认 |
 | verthys_module_key_unlock | sensitive | true | true | 模块密钥生命周期操作，影响模块内容访问 |
 | verthys_module_key_lock | sensitive | false | false | 模块密钥生命周期操作，影响模块内容访问 |
 | verthys_module_seal | sensitive | false | false | 模块密钥生命周期操作，影响模块内容访问 |
@@ -76,6 +78,7 @@
 | verthys_module_probe_outer | sensitive | false | false | 模块密钥生命周期操作，影响模块内容访问 |
 | verthys_reconcile_key_presence | sensitive | false | false | 模块密钥状态操作，影响内容密钥可用性 |
 | verthys_reset_global_key_state | sensitive | true | true | 全局密钥变更/校验，影响跨模块访问 |
+| verthys_reset_global_key_state_auto | write | false | false | 初始化失败补偿的幂等复位，仅回 NoKey，不删除记录；用户可见入口仍确认 |
 | set_privacy_mode | write | false | false | 隐私状态写入，影响明文可见性 |
 | adopt_privacy_session | write | false | false | 隐私状态写入，影响明文可见性 |
 | reconcile_privacy | write | false | false | 隐私状态写入，影响明文可见性 |

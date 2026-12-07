@@ -110,6 +110,7 @@ pub async fn photo_preview_get(
     state: State<'_, AppState>,
     meta_id: u64,
 ) -> Result<PhotoPreviewResult, String> {
+    crate::security::gateway::guard(&app, "photo_preview_get").await?;
     let started = Instant::now();
     require_unlocked(&app, &state, "photo_preview_get")?;
     if meta_id == 0 {
@@ -188,6 +189,7 @@ pub async fn photo_full_begin(
     state: State<'_, AppState>,
     meta_id: u64,
 ) -> Result<PhotoFullBegin, String> {
+    crate::security::gateway::guard(&app, "photo_full_begin").await?;
     require_unlocked(&app, &state, "photo_full_begin")?;
     if meta_id == 0 {
         return Err("照片 ID 非法".to_string());
@@ -223,6 +225,16 @@ pub async fn photo_full_begin(
         return Err("原图分块数量非法".to_string());
     }
     state.set_photo_read_key(&job_id, shm_key);
+    if let Err(error) = crate::security::gateway::issue_stream_grant(
+        &app,
+        &job_id,
+        crate::security::gateway::StreamDirection::Read,
+        None,
+    ) {
+        state.remove_photo_read_key(&job_id);
+        end_read_job(&app, &job_id).await;
+        return Err(String::from(error));
+    }
     Ok(PhotoFullBegin {
         job_id,
         name: read.name.unwrap_or_default(),
@@ -244,11 +256,13 @@ pub async fn photo_full_next(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<IpcResponse, String> {
+    crate::security::gateway::guard_stream(&app, "photo_full_next", &job_id, crate::security::gateway::StreamDirection::Read).await?;
     let result = photo_full_next_inner(&app, &state, &job_id).await;
     /* 任一错误路径都必须结束 worker 读取 job：仅清宿主密钥会让 job 占满
      * 并发读取槽位直到 TTL，累计后原图查看整体不可用。 */
     if result.is_err() {
         state.remove_photo_read_key(&job_id);
+        crate::security::gateway::revoke_stream_grant(&app, &job_id);
         end_read_job(&app, &job_id).await;
     }
     result
@@ -343,6 +357,7 @@ async fn photo_full_next_inner(
     }
     if done {
         state.remove_photo_read_key(job_id);
+        crate::security::gateway::revoke_stream_grant(app, job_id);
         end_read_job(app, job_id).await;
     }
     Ok(IpcResponse::new(payload))
@@ -358,6 +373,7 @@ pub async fn photo_full_cancel(
     if job_id.is_empty() {
         return Ok(());
     }
+    crate::security::gateway::guard_stream(&app, "photo_full_cancel", &job_id, crate::security::gateway::StreamDirection::Read).await?;
     let _ = send_worker(
         &app,
         serde_json::json!({"op": "photo_read_job_cancel", "job_id": job_id}),
@@ -365,6 +381,7 @@ pub async fn photo_full_cancel(
     )
     .await;
     state.remove_photo_read_key(&job_id);
+    crate::security::gateway::revoke_stream_grant(&app, &job_id);
     end_read_job(&app, &job_id).await;
     Ok(())
 }

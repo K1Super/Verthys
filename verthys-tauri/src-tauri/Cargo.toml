@@ -102,6 +102,8 @@ portable_mode = []
 e2e_update = []
 # 仅用于宿主层全库 DEK 轮换集成验证；正式发布构建不得启用。
 e2e_rotate = []
+# 仅用于命令网关原生对话框桌面 E2E；release 构建启用会直接编译失败。
+e2e_gateway = []
 # 仅用于 S5 REGISTER 失败降级验证；正式发布构建不得启用。
 test_hooks = []
 
@@ -153,6 +155,7 @@ windows = { version = "0.58", features = [
     "Win32_Security_WinTrust",
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

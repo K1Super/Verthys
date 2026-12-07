@@ -49,6 +49,7 @@ pub async fn verthys_compact_storage(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_compact_storage").await?;
     let _io = state.io_guard();
     require_unlocked(&app, state.inner(), cmd::COMPACT_STORAGE)?;
     if state.has_import_session() {

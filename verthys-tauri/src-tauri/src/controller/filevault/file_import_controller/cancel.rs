@@ -23,6 +23,7 @@ pub async fn file_import_cancel(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "file_import_cancel").await?;
     let Some(job_id) = state.data_plane_job_id() else {
         return Ok(());
     };

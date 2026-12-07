@@ -85,6 +85,7 @@ pub async fn verthys_rotate_begin(
     new_path: String,
     flags: Option<u32>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_begin").await?;
     let new_path = new_path.trim().to_string();
     let flags_value = flags.unwrap_or(0);
     if new_path.is_empty() || !Path::new(&new_path).is_absolute() {
@@ -121,6 +122,7 @@ pub async fn verthys_rotate_unlock_module(
     password: String,
     recovery_code: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_unlock_module").await?;
     if !vault_rotate::module_id_ok(module_id) {
         return Ok(VerthysResponse::err(
             "v4_rotate_unlock_module",
@@ -160,6 +162,7 @@ pub async fn verthys_rotate_run(
     app: tauri::AppHandle,
     on_progress: tauri::ipc::Channel<RotateProgress>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_run").await?;
     let resp = forward(vault_rotate::run(&app, &|progress| {
         // 前端通道断开不影响轮换本身（进度为观测通道）。
         let _ = on_progress.send(progress.clone());
@@ -177,6 +180,7 @@ pub async fn verthys_rotate_commit(
     app: tauri::AppHandle,
     keep_old: Option<bool>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_commit").await?;
     /* 默认保留旧库：轮换涉及全库密钥重建，旧库是唯一可独立打开的
      * 兜底副本。用户显式传 false 才删除。 */
     let keep_old = keep_old.unwrap_or(true);
@@ -204,6 +208,7 @@ pub async fn verthys_rotate_attach_keyfile(
     app: tauri::AppHandle,
     keyfile_path: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_attach_keyfile").await?;
     let keyfile_path = keyfile_path.trim().to_string();
     if keyfile_path.is_empty() || !Path::new(&keyfile_path).is_absolute() {
         return Ok(VerthysResponse::err(
@@ -226,6 +231,7 @@ pub async fn verthys_rotate_attach_keyfile(
 pub async fn verthys_rotate_cancel(
     app: tauri::AppHandle,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_cancel").await?;
     let resp = forward(vault_rotate::cancel());
     audit_rotate(&app, "cancel", &resp, None);
     resp
@@ -236,6 +242,7 @@ pub async fn verthys_rotate_cancel(
 pub async fn verthys_rotate_abort(
     app: tauri::AppHandle,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rotate_abort").await?;
     let resp = forward(vault_rotate::abort(&app));
     audit_rotate(&app, "abort", &resp, None);
     resp

@@ -5,7 +5,7 @@
  * 打包为 zip。审计日志是 HMAC 链式文件，不由本入口导出。
  */
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../ipc/dialog";
 
 /** 开发工具选择保存位置并导出脱敏诊断日志；取消返回 null。 */
 export async function exportAppLogs(): Promise<string | null> {

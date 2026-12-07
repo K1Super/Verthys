@@ -39,6 +39,14 @@ const ERROR_CODE_MESSAGES: Record<VerthysErrorCode, string> = {
   [VerthysErrorCode.E_MODULE_LOCKED]: "模块已锁定，请稍后再试",
   [VerthysErrorCode.E_CNG_UNAVAILABLE]: "安全门禁暂时不可用，请重启应用后重试",
   [VerthysErrorCode.E_SECURITY_STATE]: "无法加固安全状态目录，请检查目录位置与权限",
+  [VerthysErrorCode.E_GATEWAY_UNREGISTERED]: "命令未登记，已被安全网关拒绝",
+  [VerthysErrorCode.E_GATEWAY_DENIED]: "操作被安全网关拒绝，请重启应用后重试",
+  [VerthysErrorCode.E_GATEWAY_GRANT]: "授权已失效，请重新选择文件或保存位置",
+  [VerthysErrorCode.E_GATEWAY_CONFIRM]: "操作已取消：未通过原生安全确认",
+  [VerthysErrorCode.E_GATEWAY_QUOTA]: "操作次数已达上限，请稍后再试或重新解锁",
+  [VerthysErrorCode.E_GATEWAY_RESTRICTED]: "应用处于受限模式，敏感操作已被阻止，请重启应用",
+  [VerthysErrorCode.E_GATEWAY_STATE]: "当前状态不可执行该操作，请先解锁加密库",
+  [VerthysErrorCode.E_GATEWAY_ARG]: "参数不符合安全策略要求，请重新选择文件",
 
   // ===== 初始化 =====
   [VerthysErrorCode.E_INIT_FAILED]: "初始化失败",

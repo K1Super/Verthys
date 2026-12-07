@@ -15,7 +15,7 @@ import { withTimeout } from "../../utils/ipc/promise_utils";
 import { ensureSummaryScan } from "../../cache/composition/verthys-cache";
 import { startBackgroundTasks } from "../../core/background-tasks";
 import {
-  ok, err, errFromUnknown,
+  ok, err, errFromUnknown, gatewayErrorCodeFromMessage,
   VerthysErrorCode, type VerthysResult,
 } from "../../lib/util/verthys_error";
 import { resetSessionTimer, awaitLockAllIfInProgress } from "../../session/security-session";
@@ -51,6 +51,7 @@ export async function initCreate(
   preflightResult?: PreflightResult,
   onProgress?: (progress: UnlockProgress) => void,
   keyfilePath?: string,
+  dialogGrant?: number,
 ): Promise<VerthysResult<string>> {
   // 进度反馈：与 initUnlock 一致的 emit 单调递增闸门，在各阶段推送进度。
   //   后端 verthys_create 内部 create→lock→unlock 三步为单次 IPC（无 Channel
@@ -136,7 +137,7 @@ export async function initCreate(
     let recoveryCode: string;
     try {
       const createResp = await withTimeout(
-        verthysCreate(verthysPath, undefined, keyfilePath),
+        verthysCreate(verthysPath, undefined, keyfilePath, dialogGrant),
         CREATE_TIMEOUT_MS,
         "verthys_create",
       );
@@ -158,6 +159,11 @@ export async function initCreate(
       recoveryCode = createResp.recovery_code;
     } catch (e) {
       await resetKeyManagerState();
+      const rawMsg = e instanceof Error ? e.message : String(e);
+      const gatewayCode = gatewayErrorCodeFromMessage(rawMsg);
+      if (gatewayCode) {
+        return err(gatewayCode, rawMsg);
+      }
       return errFromUnknown(e, VerthysErrorCode.E_VERTHYS_CREATE_FAILED);
     }
 
@@ -226,7 +232,10 @@ export async function initCreate(
  *
  * 返回 VerthysResult<string | void>：新建时为一次性恢复码，解锁时为 void
  */
-export async function initAndUnlock(verthysPath: string): Promise<VerthysResult<string | void>> {
+export async function initAndUnlock(
+  verthysPath: string,
+  dialogGrant?: number,
+): Promise<VerthysResult<string | void>> {
   try {
     const preflight = await withTimeout(verthysPreflight(verthysPath), 5000, "路径预检");
     if (!preflight.ok) {
@@ -234,9 +243,9 @@ export async function initAndUnlock(verthysPath: string): Promise<VerthysResult<
       return err(VerthysErrorCode.E_PATH_INVALID, "路径不可用，请检查权限或磁盘空间");
     }
     if (preflight.file_exists) {
-      return initUnlock(verthysPath, preflight);
+      return initUnlock(verthysPath, preflight, undefined, undefined, undefined, undefined, dialogGrant);
     } else {
-      return initCreate(verthysPath, preflight);
+      return initCreate(verthysPath, preflight, undefined, undefined, dialogGrant);
     }
   } catch (e) {
     log.error("initAndUnlock 路径预检异常", e);

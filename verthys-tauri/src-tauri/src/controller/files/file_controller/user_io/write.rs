@@ -129,6 +129,8 @@ pub(in super::super) fn write_user_file_blocking(
 ///   - 文件字节经请求体直传（`InvokeBody::Raw`），零 base64 编解码
 #[tauri::command]
 pub async fn write_user_file(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let __gw_path = crate::security::gateway::request_path(&request, "x-path").unwrap_or_default();
+    crate::security::gateway::guard_path(&app, "write_user_file", &__gw_path, crate::security::gateway::PathOperation::Write).await?;
     // x-path 头百分号解码（前端 encodeURIComponent 编码，兼容中文路径）
     let path = decode_x_path_header(&request)?;
     log::info!(

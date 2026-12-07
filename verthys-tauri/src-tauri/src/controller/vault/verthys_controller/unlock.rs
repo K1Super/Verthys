@@ -44,7 +44,10 @@ pub async fn verthys_unlock(
     usb_rebind_confirmed: Option<bool>,
     recovery_code: Option<String>,
     keyfile_path: Option<String>,
+    dialog_grant: Option<u64>,
 ) -> Result<VerthysResponse, String> {
+    let __gw_confirm = recovery_code.as_deref().map(|code| !code.is_empty()).unwrap_or(false) || usb_rebind_confirmed == Some(true);
+    crate::security::gateway::guard_dialog(&app, "verthys_unlock", &verthys_path, crate::security::gateway::DialogOperation::Unlock, dialog_grant, __gw_confirm).await?;
     /* 恢复码通道复用同一命令：不读取本机口令、不走口令熔断计数，
      * 直接交给恢复专用实现；其余参数不参与决定。 */
     if let Some(code) = recovery_code {
@@ -141,6 +144,9 @@ pub async fn verthys_unlock(
         );
         return Err("文件不存在，请使用创建而非打开".into());
     }
+
+    // 网关失败配额预检：窗口内失败次数达上限后不再执行口令校验。
+    crate::security::gateway::ensure_unlock_failure_budget(&app)?;
 
     // 口令在文件存在性确认之后才读取：空路径/误选路径不应触发口令生成。
     // 普通解锁只接受既有密钥材料：缺失时 fail-closed，绝不生成新密钥；
@@ -311,6 +317,7 @@ pub async fn verthys_unlock(
         // 因素（CNG 不可用、超时等）误锁正常用户。
         if resp.error.as_deref() == Some(crate::service::unlock_gate::AUTH_DOMAIN_ERROR) {
             crate::service::unlock_gate::record_auth_failure(&app);
+            crate::security::gateway::charge_unlock_failure(&app);
         }
 
         write_verthys_audit(
@@ -391,6 +398,7 @@ pub async fn verthys_unlock(
             Ok(guard) => {
                 let mut session_guard = state.lock_verthys_session();
                 *session_guard = Some(guard);
+                crate::security::gateway::on_unlock_success(&app);
                 log::info!(
                     "[verthys_unlock] VerthysSessionGuard 已创建（session={}）",
                     session_id

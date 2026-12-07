@@ -66,6 +66,13 @@ mod devfixture;
 #[cfg(feature = "e2e_rotate")]
 mod e2e_rotate;
 
+/// 命令网关原生对话框桌面 E2E（仅 e2e_gateway 特性构建启用）
+#[cfg(all(feature = "e2e_gateway", not(debug_assertions)))]
+compile_error!("e2e_gateway 特性只允许在 debug 构建中启用；正式发布不得编入测试入口");
+
+#[cfg(all(feature = "e2e_gateway", debug_assertions))]
+mod e2e_gateway;
+
 // ==== 强制分层架构 ====
 pub mod controller;
 pub mod infrastructure;
@@ -344,6 +351,14 @@ fn run_main_ui(
     _log_daemon: LogDaemon,
     app_paths: AppPaths,
 ) {
+    /* host Tier-1 必须在创建窗口、加载 WebView2 与业务 DLL 之前应用；
+     * 任一失败进入受限模式，网关状态在此处定型，不存在 Full 窗口期。 */
+    let hardening = security::hardening::apply_host_hardening();
+    let gateway_state = security::gateway::GatewayState::new();
+    if hardening.tier1_failed() {
+        gateway_state.set_restricted(hardening.restricted_code());
+    }
+
     // 构建 Tauri 应用
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -356,6 +371,9 @@ fn run_main_ui(
         .manage(app_paths)
         .manage(security_commands::SecurityState::new())
         .manage(updater::UpdaterState::default())
+        /* 命令网关状态：grant/配额/会话代际/受限模式，进程级单例；
+         * 受限位由启动期 Tier-1 结果决定，托管后不再回到 Full */
+        .manage(gateway_state)
         /* 视频播放自定义协议：Windows 映射为 http://verthys-media.localhost。
          * 异步 responder + 独立线程：worker 范围解密与 SHM 读取均为阻塞调用，
          * 不得占用 WebView 协议线程。 */
@@ -423,6 +441,22 @@ fn run_main_ui(
             move |app| {
                 let app_handle = app.handle().clone();
 
+                /* 受限模式在托管网关状态前已置位；此处补审计与原生提示。
+                 * Tier-2 降级只写审计，不阻断启动。 */
+                if hardening.tier1_failed() {
+                    security::gateway::set_restricted(
+                        &app_handle,
+                        hardening.restricted_code(),
+                        Some(hardening.audit_detail()),
+                    );
+                    security::hardening::show_restricted_warning(hardening.restricted_code());
+                } else if !hardening.is_empty() {
+                    security::gateway::record_hardening_degraded(
+                        &app_handle,
+                        hardening.audit_detail(),
+                    );
+                }
+
                 /* ===== 系统指标采样：窗口显示前启动 =====
                  * 采样节拍与 UI 生命周期解耦，命令只读最新发布值；
                  * 进入中枢时已有可用样本，非 Windows 平台为空操作。 */
@@ -467,7 +501,15 @@ fn run_main_ui(
                 #[cfg(not(feature = "e2e_rotate"))]
                 let e2e_rotate_mode = false;
 
-                if show_main_window && !e2e_rotate_mode {
+                /* 网关桌面 E2E 必须显示主窗口：文件对话框与 TaskDialog 由真实
+                 * 桌面会话承载，外部 UIAutomation 通过窗口归属定位。 */
+                #[cfg(feature = "e2e_gateway")]
+                let e2e_gateway_mode =
+                    std::env::var("VERTHYS_E2E_GATEWAY").as_deref() == Ok("1");
+                #[cfg(not(feature = "e2e_gateway"))]
+                let e2e_gateway_mode = false;
+
+                if (show_main_window || e2e_gateway_mode) && !e2e_rotate_mode {
                     match app.get_webview_window("main") {
                         Some(window) => {
                             if let Err(e) = window.show() {
@@ -548,6 +590,17 @@ fn run_main_ui(
                     });
                     return Ok(());
                 }
+
+                /* 命令网关桌面 E2E：特性 + 环境变量双重门禁。命令全部经真实
+                 * WebView IPC 派发，原生对话框由外部桌面驱动操作。 */
+                #[cfg(feature = "e2e_gateway")]
+                if std::env::var("VERTHYS_E2E_GATEWAY").as_deref() == Ok("1") {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        e2e_gateway::run_and_report(handle).await;
+                    });
+                    return Ok(());
+                }
                 let install_dir = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
@@ -591,6 +644,9 @@ fn run_main_ui(
             worker_init,
             worker_destroy,
             verthys_preheat,
+            security_commands::commands::dialog::verthys_dialog_open,
+            security_commands::commands::dialog::verthys_dialog_save,
+            security_commands::commands::dialog::verthys_dialog_renew,
             verthys_unlock,
             verthys_create,
             verthys_recovery_rotate,
@@ -639,6 +695,7 @@ fn run_main_ui(
             verthys_wal_recover,
             verthys_forget_import_keys,
             verthys_gc_orphan_chunks,
+            verthys_gc_orphan_chunks_auto,
             verthys_storage_stats,
             verthys_compact_storage,
             // 原生照片导入（worker job 拉取 + 单写者落库 + 进度推送）
@@ -693,6 +750,7 @@ fn run_main_ui(
             verthys_verify_global_key,
             verthys_change_global_key,
             verthys_clear_global_key,
+            verthys_clear_global_key_auto,
             // 内容层加密：模块密钥与记录加解密（原始密钥留在 worker）
             controller::vault::module_crypto_controller::verthys_module_key_unlock,
             controller::vault::module_crypto_controller::verthys_module_key_lock,
@@ -701,6 +759,7 @@ fn run_main_ui(
             controller::vault::module_crypto_controller::verthys_module_probe_outer,
             verthys_reconcile_key_presence,
             verthys_reset_global_key_state,
+            verthys_reset_global_key_state_auto,
             set_privacy_mode,
             get_privacy_status,
             adopt_privacy_session,

@@ -25,7 +25,7 @@ vi.mock("../../lib/util/keyManager", () => ({
   appendTypeIds: vi.fn(),
   TYPE_PHOTO_META: 1,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../../lib/ipc/dialog", () => ({ open: vi.fn() }));
 vi.mock("./utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./utils")>();
   let memId = 1000;
@@ -48,7 +48,7 @@ vi.mock("./utils", async (importOriginal) => {
 });
 
 import { usePhotoImport } from "./usePhotoImport";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import { openBrowserFileDialog } from "./utils";
 import { photoImportStart } from "../../lib/verthys";
 

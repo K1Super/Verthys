@@ -138,9 +138,9 @@ export async function verthysVerifyGlobalKey(
   return true;
 }
 
-/** 清零 worker 内存中的 GMK（lockAll 时调用） */
+/** 清零 worker 内存中的 GMK（失败补偿链调用，不弹原生确认） */
 export async function verthysClearGlobalKey(): Promise<boolean> {
-  const r = await ipc<VerthysResponse>("verthys_clear_global_key");
+  const r = await ipc<VerthysResponse>("verthys_clear_global_key_auto");
   return r.ok;
 }
 
@@ -151,7 +151,7 @@ export async function verthysClearGlobalKey(): Promise<boolean> {
  * 中间态死锁；任何状态下调用均幂等成功。
  */
 export async function verthysResetGlobalKeyState(): Promise<boolean> {
-  const r = await ipc<VerthysResponse>("verthys_reset_global_key_state");
+  const r = await ipc<VerthysResponse>("verthys_reset_global_key_state_auto");
   return r.ok;
 }
 

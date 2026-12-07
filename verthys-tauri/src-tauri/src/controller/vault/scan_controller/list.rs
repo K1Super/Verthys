@@ -29,6 +29,7 @@ pub async fn verthys_list_ids_by_type(
     after_id: u64,
     max_count: u64,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_list_ids_by_type").await?;
     const TYPE_LIST_BATCH_MAX: u64 = 4096;
 
     if let Err(msg) = require_unlocked(&app, &state, "list_ids_by_type") {
@@ -50,5 +51,10 @@ pub async fn verthys_list_ids_by_type(
     let resp_json = state.send_with_timeout(&req.to_string(), TYPE_LIST_TIMEOUT)?;
     let resp: VerthysResponse =
         serde_json::from_str(&resp_json).map_err(|e| format!("parse response: {}", e))?;
+    if resp.ok {
+        let returned = resp.ids.as_ref().map(|ids| ids.len() as u64).unwrap_or(0);
+        crate::security::gateway::charge_records(&app, "verthys_list_ids_by_type", returned)
+            .await?;
+    }
     Ok(resp)
 }

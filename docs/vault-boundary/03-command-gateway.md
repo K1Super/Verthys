@@ -334,23 +334,27 @@ args = { path = "optional", stream_id = "optional" }
 ### 4.2 生命周期
 
 ```
-用户点击“打开/保存” → tauri-plugin-dialog 原生对话框
+用户点击“打开/保存” → host 命令 verthys_dialog_open / verthys_dialog_save 调起原生对话框
 → 选择文件 → host 回调记录
 → gateway::issue_dialog_grant(normalized_path, operation) → grant_id + 30s
+   （同一路径同时登记 10 分钟选择记录，仅供失败重试续期）
 → 前端携带 grant_id 调用 verthys_unlock / verthys_create
 → gateway 校验：grant 存在、未使用、未过期、路径一致、operation 一致
 → 消费 grant，执行 unlock / create
+→ 重试/重绑：verthys_dialog_renew 在 10 分钟选择记录匹配时签发新 grant，不重开对话框
 ```
 
 ### 4.3 规则
 
 | 项 | 规则 |
 | --- | --- |
-| 签发点 | 仅原生对话框返回回调，不接受前端直接签发 |
+| 签发点 | 仅 `verthys_dialog_open` / `verthys_dialog_save` 的原生对话框返回后由 host 签发，不接受前端直接签发 |
 | 路径绑定 | 规范化（大小写、分隔符、`\\?\` 前缀、尾分隔符）后哈希绑定 |
 | 操作绑定 | `operation` 必须为 `unlock` 或 `create`；路径与操作同时匹配才消费 |
 | 一次性 | 消费即失效，无论 unlock/create 成功与否 |
 | 过期 | 30 秒 |
+| 续期 | `verthys_dialog_renew` 仅当同一路径存在 10 分钟选择记录时签发新 30 秒 grant；选择记录按 `select_unlock` / `select_create` 分域，不可跨用途续期 |
+| create 命中已存在 | 保存选择只登记 `select_create`；回退打开必须重新走打开对话框取得 unlock grant，不得复用 create grant |
 | 存储 | host 内存 `Mutex<HashMap<GrantId, Grant>>`，不落盘、不写日志 |
 | 上限 | 同时最多 8 个未消费 grant，超出淘汰最旧 |
 | 审计 | 签发与消费各记一条，含路径哈希与 grant id 前缀 |
@@ -373,12 +377,13 @@ args = { path = "optional", stream_id = "optional" }
 
 | 凭证 | 签发点 | 绑定 | 生命周期 |
 | --- | --- | --- | --- |
-| `path_grant` | host 原生打开/保存对话框 | 规范化路径哈希、允许的 op 集合（read/write/append/delete）、会话 ID | 一次性或会话级；默认 10 分钟；写满或关闭即失效 |
-| `stream_grant` | `path_grant` 派生，或导入/导出开始命令 | `(session_id, stream_id, direction, path_hash)` | 从 open 到 close/cancel；禁止换路径、换方向、换 stream id |
+| `path_grant` | host 原生打开/保存对话框 | 规范化路径哈希、允许的 op 集合（read/write/append/delete/overwrite/select_*）、会话 ID | 会话级；10 分钟；解锁成功或锁定时清除 |
+| `stream_grant` | `path_grant` 派生，或导入/导出开始命令 | `(session_id, stream_id, direction, path_hash)` | 12 小时或到 close/cancel 吊销；禁止换路径、换方向、换 stream id |
 
 规则：
 
 - `path_grant` 不由前端直接签发；前端只能传路径，由 host 在原生对话框回调里登记
+- unlock 选择记录只含 `read|select_unlock`；create 选择记录含 `read|write|append|overwrite|select_create`；`select_*` 仅用于续期校验，普通 open/save 不签发
 - `read_user_file`、`write_user_file`、`read_file_bytes`、`write_file_bytes` 必须匹配 `path_grant` 的 op 集合
 - `write_user_file_stream`、`append_user_file_chunk`、`finalize_user_file_stream`、`abort_user_file_stream` 必须匹配同一 `stream_grant` 的 stream id 与目标路径
 - `photo_full_next`、`photo_export_cancel`、`photo_restore_cancel`、`video_stream_close` 是 stream_grant 消费端，必须匹配既有 grant；`photo_export_start`、`photo_restore_start`、`video_stream_open` 是 stream_grant 签发点，不要求既有 grant；关闭/取消后 grant 失效
@@ -441,19 +446,22 @@ Locked
 
 | kind | 单位 | 窗口 | 初始阈值 | 消费者 | 超限 |
 | --- | --- | --- | --- | --- | --- |
-| `session_read_records` | 记录条数 | 解锁会话 | 50,000 | 返回记录的命令，按 `records_returned` 计数 | 原生确认后重置 |
+| `session_read_records` | 记录条数 | 解锁会话 | 50,000 | `verthys_scan_open/next`、`verthys_scan_summary_open/next`、`verthys_get_record`、`verthys_enumerate_records`、`verthys_enumerate_records_stream`（逐批）、`verthys_list_ids_by_type`，按 `records_returned` 计数 | 原生确认后重置；拒绝则命令失败 + 审计 |
 | `export_starts` | 次数 | 用户 / 小时 | 3 | `verthys_export`、`photo_export_start`；诊断/更新日志导出不消耗该配额 | 拒绝 + 审计 |
 | `import_starts` | 次数 | 用户 / 小时 | 10 | `verthys_import`、`photo_import_start`、`file_import_start`、`photo_restore_start` | 拒绝 + 审计 |
-| `unlock_failures` | 次数 | 用户 / 分钟 | 5 | `verthys_unlock` 仅失败计数 | 拒绝 + 审计 |
-| `file_write_ops` | 次数 | 会话 | 100 | F 类写入、追加、删除、覆盖 | 原生确认后继续 |
-| `stream_bytes` | 字节数 | 会话 | 仅记账 | 照片/视频/导出流 | Batch 1 不阻断，Batch 2 评估 |
+| `unlock_failures` | 次数 | 用户 / 分钟 | 5 | `verthys_unlock` 仅认证失败计数；尝试前先预检 | 拒绝 + 审计 |
+| `file_write_ops` | 次数 | 会话 | 100 | `write_file_bytes`、`write_user_file`、`write_user_file_stream`（流式写入会话只在开始时计一次，append 不重复计数） | 拒绝 + 审计 |
+| `stream_bytes` | 字节数 | 会话 | 预留 | 当前无命令标记该配额 | Batch 2 评估 |
 
 计数规则：
 
-- handler 返回 `QuotaCharge { kind, amount }`，网关统一扣减；handler 不得自行扣减或豁免
-- 返回记录的命令必须提供 `records_returned`；流式命令必须提供 `bytes_returned`
+- 配额由网关在放行阶段扣减（导出/导入/写入）与会话读取计数函数扣减（记录条数）；handler 不得自行扣减或豁免
+- 返回记录的命令必须提供 `records_returned`；启用 `stream_bytes` 后流式命令必须提供 `bytes_returned`
 - `verthys_create` 不消耗配额，使用保存对话框 grant + 覆盖确认
 - 无法提供计数的命令不得标记 `quota`；P2a 台账必须列出每条命令的计数点
+- 写入/导出/导入先预检再确认：必然超限的操作不会先让用户确认再拒绝
+- 读取配额超限经用户确认后只重置 `session_read_records`，不清空同会话的写入计数
+- 导出/导入与照片开始命令的目标可能是目录或批量多选，当前不绑定 `path_grant`；仍经 class/confirm/quota/审计网关，路径由 host 原生对话框产生
 - Batch 1 计数在 host 内存；Batch 2 只把 `export_starts` 与 `unlock_failures` 持久化到服务；Batch 3 才评估全量服务持久配额
 
 阈值是初始值，产品可在配置中调整；调整必须同步 `08-implementation-acceptance.md` 的验收用例
@@ -473,12 +481,12 @@ Locked
 
 ## 9. 前端改造
 
-- `src/lib/ipc/internal.ts` 统一在 invoke 前注入 grant 与命令上下文
-- `src/lib/ipc/dialog.ts` 统一封装原生打开/保存，由 host 签发 dialog/path grant
-- `src/lib/ipc/stream.ts` 统一封装照片/视频/导入导出流，绑定 stream grant 的 open/next/close
-- `src/lib/ipc/sensitive.ts` 统一封装敏感操作，处理原生确认取消
+- `src/lib/ipc/internal.ts` 统一包装 invoke 与错误映射；grant 由调用点显式传入，不做隐式注入
+- `src/lib/ipc/dialog.ts` 统一封装 `verthys_dialog_open/save/renew`，由 host 签发 dialog/path grant；`@tauri-apps/plugin-dialog` 不再用于业务文件选择
+- 流式调用在 `src/lib/ipc/media.ts`、`modules.ts` 与 `src/composables/file-verthys/useFileExport.ts` 等既有调用点显式携带 `stream_id` 与路径；open/next/close/cancel 共用同一 grant
+- 敏感命令的原生确认由网关按策略调起 Win32 对话框，前端不提供跳过参数；仅 host 内部的幂等恢复类调用可使用 `guard_skip_confirm`
 - 错误码映射集中在 `src/lib/util/verthys_error.ts`；`E_GATEWAY_RESTRICTED` 映射为受限模式原生提示
-- 前端不得缓存 grant、确认状态或路径授权；每次操作重新获取
+- 前端不得缓存 grant、确认状态或路径授权；每次操作重新获取（unlock/create 在重试前调用 `renewDialogGrant`）
 - 不新增任何提示文案载体；确认由原生对话框承担
 
 ### 9.5 Tauri capability 生成

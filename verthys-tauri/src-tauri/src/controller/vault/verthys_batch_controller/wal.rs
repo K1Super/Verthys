@@ -30,9 +30,11 @@ use tauri::State;
 ///   3. 用户确认后调用 verthys_import_begin（继承 committed_keys）→ 续传剩余文件
 #[tauri::command]
 pub async fn verthys_wal_recover(
+    app: tauri::AppHandle,
     verthys_path: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_wal_recover").await?;
     log::info!("[verthys_wal_recover] 扫描遗留 WAL");
 
     let vpath = match verthys_path.or_else(|| state.verthys_session_path()) {

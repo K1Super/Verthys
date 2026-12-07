@@ -110,6 +110,7 @@ pub async fn verthys_keyfile_enable(
     state: State<'_, AppState>,
     keyfile_path: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_keyfile_enable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "keyfile_enable") {
         return Ok(VerthysResponse::err("v4_keyfile_enable", &msg));
     }
@@ -157,6 +158,7 @@ pub async fn verthys_reseal_device(
     state: State<'_, AppState>,
     keyfile_path: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_reseal_device").await?;
     if let Err(msg) = require_unlocked(&app, &state, "reseal_device") {
         return Ok(VerthysResponse::err("v4_reseal_device", &msg));
     }
@@ -209,6 +211,7 @@ pub async fn verthys_keyfile_disable(
     state: State<'_, AppState>,
     keyfile_path: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_keyfile_disable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "keyfile_disable") {
         return Ok(VerthysResponse::err("v4_keyfile_disable", &msg));
     }

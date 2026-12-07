@@ -5,7 +5,7 @@
  * 不负责：还原导入、落盘提交、分类合并与导入进度。
  */
 import { ref, onScopeDispose, type Ref } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import { photoParseStart, userFileStat } from "../../lib/verthys";
 import { MIN_TOKEN_LENGTH } from "../../constants/crypto_const";
 import type { ParseSessionState } from "./types";

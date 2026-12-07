@@ -34,7 +34,7 @@
  */
 
 import { getCurrentInstance, onBeforeUnmount, ref, type Ref } from 'vue';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { open, save } from '../../lib/ipc/dialog';
 import {
   initGlobalKey,
   verifyGlobalKey,

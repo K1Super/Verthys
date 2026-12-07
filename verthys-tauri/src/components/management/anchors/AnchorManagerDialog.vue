@@ -324,7 +324,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../../lib/ipc/dialog";
 import CosmicOverlay from "../../common/cosmic/CosmicOverlay.vue";
 import SfActionNode from "../security/SfActionNode.vue";
 import { useClipToast } from "../../../composables/ui/useClipToast";

@@ -297,6 +297,37 @@ pub fn security_load_preset_state(
     })
 }
 
+/// 请求是否与受信持久化状态一致（幂等恢复，不构成保护变更）。
+///
+/// 读取失败或格式损坏时返回 false：无法证明幂等就必须走原生确认。
+fn request_matches_persisted(
+    app: &tauri::AppHandle,
+    code: u32,
+    features: Option<&PresetFeatures>,
+    custom_session_timeout_minutes: Option<u32>,
+) -> bool {
+    let persisted = match read_preset_persist(app) {
+        Ok(Some(persisted)) => persisted,
+        // 无配置文件：新建容器/首次恢复，平衡档是宿主解锁前应用的基线。
+        Ok(None) => return code == 0,
+        Err(_) => return false,
+    };
+    if persisted.code != code {
+        return false;
+    }
+    if code != 3 {
+        return true;
+    }
+    let Some(persisted_features) = persisted.custom_features else {
+        return false;
+    };
+    let Some(requested_features) = features else {
+        return false;
+    };
+    persisted_features == *requested_features
+        && persisted.custom_session_timeout_minutes == custom_session_timeout_minutes
+}
+
 /// 运行时切换安全预设并落盘受信配置
 ///
 /// 链路：会话授权检查 → code 合法域校验 → 原子落盘（受信文件，
@@ -314,6 +345,13 @@ pub async fn security_apply_preset(
     features: Option<PresetFeatures>,
     custom_session_timeout_minutes: Option<u32>,
 ) -> Result<PresetConfig, String> {
+    /* 恢复链幂等：请求与受信持久化状态完全一致时，本次调用不改变保护
+     * 级别，可跳过原生确认；用户主动变更（code/特性/时长不同）仍需确认。 */
+    if request_matches_persisted(&app, code, features.as_ref(), custom_session_timeout_minutes) {
+        crate::security::gateway::guard_skip_confirm(&app, "security_apply_preset").await?;
+    } else {
+        crate::security::gateway::guard(&app, "security_apply_preset").await?;
+    }
     // 授权检查：变更运行时防护配置需已解锁的会话
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(

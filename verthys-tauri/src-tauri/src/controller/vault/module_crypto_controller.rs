@@ -144,6 +144,7 @@ pub async fn verthys_module_key_unlock(
     module: String,
     password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_key_unlock").await?;
     if let Err(msg) = require_unlocked(&app, &state, "module_key_unlock") {
         return Ok(VerthysResponse::err("module_key_unlock", &msg));
     }
@@ -251,6 +252,7 @@ pub async fn verthys_module_key_lock(
     state: State<'_, AppState>,
     module: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_key_lock").await?;
     /* 视频属于照片模块：模块级锁定同样必须立即停播并吊销全部令牌。 */
     crate::controller::media::video_media_controller::revoke_all(&app).await;
     let module = module.unwrap_or_default();
@@ -285,6 +287,7 @@ pub async fn verthys_module_seal(
     wrapped_key: Option<String>,
     password: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_seal").await?;
     module_seal_open(
         app, state, module, kind, data, salt, file_hash, seq, total, wrapped_key, password, true,
     )
@@ -306,6 +309,7 @@ pub async fn verthys_module_open(
     wrapped_key: Option<String>,
     password: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_open").await?;
     module_seal_open(
         app, state, module, kind, data, salt, file_hash, seq, total, wrapped_key, password, false,
     )
@@ -323,6 +327,7 @@ pub async fn verthys_module_probe_outer(
     module: String,
     data: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_probe_outer").await?;
     const OP: &str = "module_probe_outer";
     if let Err(msg) = require_unlocked(&app, &state, OP) {
         return Ok(VerthysResponse::err(OP, &msg));

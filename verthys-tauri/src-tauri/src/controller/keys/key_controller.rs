@@ -66,7 +66,8 @@ const CLEAR_TIMEOUT: Duration = TIMEOUT_CONFIG.clipboard_op;
 // ===== 对外命令与共享入口 =====
 
 pub use clear::{
-    verthys_clear_global_key, verthys_reconcile_key_presence, verthys_reset_global_key_state,
+    verthys_clear_global_key, verthys_clear_global_key_auto, verthys_reconcile_key_presence,
+    verthys_reset_global_key_state, verthys_reset_global_key_state_auto,
 };
 pub use derive::verthys_derive_and_store_global_key;
 pub use verify::verthys_verify_global_key;

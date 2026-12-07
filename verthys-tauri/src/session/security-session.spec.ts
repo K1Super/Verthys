@@ -173,7 +173,6 @@ describe("外部锁定视图复位（applyExternalLock）", () => {
     // 主进程已完成销毁：前端不得再触发二次锁库命令
     expect(mocks.verthysLock).not.toHaveBeenCalled();
     expect(mocks.workerDestroy).not.toHaveBeenCalled();
-    expect(mocks.securitySessionStop).not.toHaveBeenCalled();
     expect(mocks.verthysPrepareLock).not.toHaveBeenCalled();
   });
 });
@@ -323,7 +322,6 @@ describe("lockAll 重入与代际闸门", () => {
     mocks.waitForFlush.mockResolvedValue(undefined);
     mocks.verthysClearGlobalKey.mockResolvedValue(undefined);
     mocks.verthysLockPersist.mockResolvedValue(undefined);
-    mocks.securitySessionStop.mockResolvedValue(undefined);
     mocks.verthysLock.mockResolvedValue(true);
     mocks.workerDestroy.mockResolvedValue(true);
 

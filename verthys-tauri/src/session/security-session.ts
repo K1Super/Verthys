@@ -10,9 +10,9 @@
  */
 import {
   securityBruteCheck, securityBruteStatus,
-  securitySessionStop, securitySessionSetHardening,
+  securitySessionSetHardening,
   securityApplyPreset, securityLoadPresetState,
-  verthysClearGlobalKey, verthysPrepareLock, verthysLock, verthysLockPersist, workerDestroy,
+  verthysPrepareLock, verthysLock, verthysLockPersist, workerDestroy,
   type SecurityPresetCode, type BruteForceCheckResponse, type PresetFeatures,
 } from "../lib/verthys";
 import { ref, readonly } from "vue";
@@ -503,11 +503,11 @@ export async function getBruteForceStatus() {
  *   步骤 1：取消防抖定时器（在 waitForFlush 内部完成）                *
  *   步骤 2：阻塞等待全部删除、落盘队列执行完成（waitForFlush 22s）    *
  *   步骤 3：清空所有内存缓存（模块数据+会话密钥+记录扫描缓存）        *
- *   步骤 3.5：清除 worker 内存中的 GMK（verthysClearGlobalKey）          *
  *   步骤 4+5：通知 Rust 层执行安全原子落盘 + 等待持久化回执            *
  *            （verthysLockPersist 发送 lock + 8s 等待响应）             *
- *   步骤 6：发送线程停止标记，等待 C 消息线程退出（securitySessionStop）*
  *   步骤 7：销毁 Verthys 工作线程、释放全局锁内存（verthysLock）           *
+ *            GMK 随 worker 进程终止清除；会话守卫由 verthysLock 在       *
+ *            宿主侧停止，自动锁定不弹出需用户应答的原生确认框            *
  *                                                                    *
  * 顺序不可颠倒：                                                      *
  *   - 步骤 0 必须在所有破坏性步骤之前：轮换 Run 未收敛时清 GMK/销毁     *
@@ -517,10 +517,8 @@ export async function getBruteForceStatus() {
  *     先收敛再等待落盘，才不会把可完成的落盘误判为超时并重置队列       *
  *   - waitForFlush 必须在清空缓存之前：pending delete 的 ID 复用校验   *
  *     需要读取扫描缓存，清空后校验失效                                *
- *   - verthysLockPersist 必须在 securitySessionStop 之前：lock 指令      *
- *     需要 worker 存活                                                *
- *   - securitySessionStop 必须在 verthysLock 之前：防止 C 线程在         *
- *     worker 销毁后触发重入 lockAll                                   *
+ *   - verthysLockPersist 必须在 verthysLock 之前：lock 指令需要 worker   *
+ *     存活                                                            *
  * ------------------------------------------------------------------ */
 
 /** 锁库结果：安装闸门只接受 clean=true，且 clean 由 locked / flushed / dirty / errors 共同决定。 */
@@ -731,12 +729,9 @@ async function doLockAll(
   clearSummaryCache();
   clearFullRecordCache();
 
-  // 步骤 3.5：清除 worker 内存中的 GMK
-  onProgress?.(35, "清除内存密钥");
-  try { await withStepTimeout(verthysClearGlobalKey(), 8000, "verthysClearGlobalKey"); } catch (error) {
-    errors.push(`verthysClearGlobalKey: ${String(error)}`);
-  }
-  if (!current()) return snapshot();
+  // 步骤 3.5：GMK 由 worker 销毁一并清除（进程终止强于内存擦除）；
+  // 不再单独调用 verthysClearGlobalKey，避免自动锁定弹出需用户应答的
+  // 原生确认框，导致无人值守锁定失败。
 
   // 步骤 4+5：安全原子落盘 + 等待持久化回执
   onProgress?.(50, "安全落盘");
@@ -745,11 +740,8 @@ async function doLockAll(
   }
   if (!current()) return snapshot();
 
-  // 步骤 6：停止 C 消息线程
-  try { await withStepTimeout(securitySessionStop(), 5000, "securitySessionStop"); } catch (error) {
-    errors.push(`securitySessionStop: ${String(error)}`);
-  }
-  if (!current()) return snapshot();
+  // 步骤 6：会话守卫由 verthysLock 在宿主侧停止（不弹原生确认，
+  // 且不依赖 WebView 在隐藏窗口后的调度）；此处不再单独调用 IPC。
 
   // 步骤 7：销毁 worker（verthysLock + workerDestroy 双重销毁）
   //

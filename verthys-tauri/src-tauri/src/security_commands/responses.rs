@@ -122,7 +122,7 @@ pub struct PresetConfig {
     pub features: PresetFeatures,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, TS)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "bindings/")]
 pub struct PresetFeatures {
     pub anti_debug: bool,

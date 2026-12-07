@@ -54,6 +54,7 @@ pub async fn set_privacy_mode(
     enabled: bool,
     auth_token: Option<String>,
 ) -> Result<PrivacyModeResult, String> {
+    crate::security::gateway::guard(&app, "set_privacy_mode").await?;
     let limiter = if enabled {
         &ENABLE_LIMITER
     } else {
@@ -129,8 +130,10 @@ pub fn get_privacy_status(coordinator: State<'_, Arc<PrivacyCoordinator>>) -> Pr
 /// 采纳保护会话：把启动恢复/对账后的待采纳状态转为生效并取得凭证
 #[tauri::command]
 pub fn adopt_privacy_session(
+    app: tauri::AppHandle,
     coordinator: State<'_, Arc<PrivacyCoordinator>>,
 ) -> Result<PrivacyModeResult, String> {
+    crate::security::gateway::guard_sync(&app, "adopt_privacy_session")?;
     if !take_rate_limit(&ADOPT_LIMITER)? {
         let cause = PrivacyError::RateLimited {
             max_per_minute: ADOPT_MAX_PER_MINUTE,
@@ -156,6 +159,7 @@ pub async fn reconcile_privacy(
     app: tauri::AppHandle,
     coordinator: State<'_, Arc<PrivacyCoordinator>>,
 ) -> Result<PrivacyModeResult, String> {
+    crate::security::gateway::guard(&app, "reconcile_privacy").await?;
     if !take_rate_limit(&RECONCILE_LIMITER)? {
         let cause = PrivacyError::RateLimited {
             max_per_minute: RECONCILE_MAX_PER_MINUTE,

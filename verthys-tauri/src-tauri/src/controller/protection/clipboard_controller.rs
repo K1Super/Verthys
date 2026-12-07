@@ -61,6 +61,7 @@ fn write_clipboard_audit(
 /// - 每次清空均记录审计日志。
 #[tauri::command]
 pub async fn clear_clipboard(app: tauri::AppHandle) -> Result<ClipboardResult, String> {
+    crate::security::gateway::guard(&app, "clear_clipboard").await?;
     let token = {
         let mut limiter = CLEAR_CLIPBOARD_LIMITER
             .lock()

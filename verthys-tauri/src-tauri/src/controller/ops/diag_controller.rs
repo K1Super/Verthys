@@ -50,6 +50,12 @@ pub fn diagnostics_export_logs(
     app: tauri::AppHandle,
     target_path: String,
 ) -> Result<String, String> {
+    crate::security::gateway::guard_path_sync(
+        &app,
+        "diagnostics_export_logs",
+        &target_path,
+        crate::security::gateway::PathOperation::Write,
+    )?;
     /* 该入口只服务开发悬浮球；发布态直接拒绝，避免用户侧或外部 IPC 调用。
        采用编译期常量而非条件注册，避免复制整张命令表带来的漂移风险。 */
     if !cfg!(debug_assertions) {
@@ -102,6 +108,7 @@ pub fn diagnostics_tail_logs(
     process: String,
     max_lines: usize,
 ) -> Result<DevLogTail, String> {
+    crate::security::gateway::guard_sync(&app, "diagnostics_tail_logs")?;
     /* 与导出入口同一约束：发布态直接拒绝，避免用户侧或外部 IPC 调用。 */
     if !cfg!(debug_assertions) {
         return Err("日志读取仅在开发构建可用".to_string());

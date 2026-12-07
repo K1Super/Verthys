@@ -21,9 +21,7 @@ use crate::security::module_whitelist::{
 use crate::util::audit_log::{AuditEventType, AuditResult};
 
 use super::emergency::{trigger_emergency_signal, write_patrol_audit};
-use super::os::{
-    apply_process_mitigation_policies, enumerate_loaded_module_paths, now_ms, sanitize_path,
-};
+use super::os::{enumerate_loaded_module_paths, now_ms, sanitize_path};
 use super::persistence::{compute_state_fingerprint, PatrolPersistence};
 use super::state::{HashBaselineManager, PatrolState};
 use super::watchdog::{patrol_loop, sample_random, watchdog_loop};
@@ -114,9 +112,6 @@ impl BackgroundPatrol {
 
         let state = Arc::new(Mutex::new(initial_state));
         let baseline_manager = Arc::new(HashBaselineManager::new());
-
-        // 进程完整性监控
-        apply_process_mitigation_policies();
 
         let ctx = PatrolContext {
             app: app.clone(),

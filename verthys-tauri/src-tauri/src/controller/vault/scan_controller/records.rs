@@ -49,6 +49,7 @@ pub async fn verthys_scan_open(
     project: Option<String>,
     inline_max_bytes: Option<u64>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_scan_open").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, "scan_open") {
         return Ok(VerthysResponse::err("scan_open", &msg));
@@ -175,7 +176,25 @@ pub async fn verthys_scan_open(
         });
     }
 
-    // 7. 审计日志
+    // 7. 扣减会话读取配额：先于成功审计，配额拒绝时不得留下 Success 记录
+    if let Err(e) = crate::security::gateway::charge_records(
+        &app,
+        "verthys_scan_open",
+        return_records.len() as u64,
+    )
+    .await
+    {
+        write_scan_audit(
+            &app,
+            AuditEventType::ScanOpen,
+            AuditResult::Failure,
+            Some("session_read_records 配额拒绝".into()),
+        );
+        cleanup_scan_on_failure(state.inner()).await;
+        return Err(e.to_string());
+    }
+
+    // 8. 审计日志
     write_scan_audit(
         &app,
         AuditEventType::ScanOpen,
@@ -188,7 +207,7 @@ pub async fn verthys_scan_open(
         )),
     );
 
-    // 8. 返回首批记录
+    // 9. 返回首批记录
     Ok(VerthysResponse {
         ok: true,
         op: "scan_open".into(),
@@ -221,6 +240,7 @@ pub async fn verthys_scan_next(
     state: State<'_, AppState>,
     batch_size: u64,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_scan_next").await?;
     if let Err(msg) = require_unlocked(&app, &state, "scan_next") {
         return Ok(VerthysResponse::err("scan_next", &msg));
     }
@@ -364,7 +384,25 @@ pub async fn verthys_scan_next(
     // session_state 保持 Active（除非上方已转 Failed）
     restore_scan_pipeline(state.inner(), scan);
 
-    // 9. 审计日志
+    // 9. 扣减会话读取配额：先于成功审计，配额拒绝时关闭游标
+    if let Err(e) = crate::security::gateway::charge_records(
+        &app,
+        "verthys_scan_next",
+        return_records.len() as u64,
+    )
+    .await
+    {
+        write_scan_audit(
+            &app,
+            AuditEventType::ScanNext,
+            AuditResult::Failure,
+            Some("session_read_records 配额拒绝".into()),
+        );
+        cleanup_scan_on_failure(state.inner()).await;
+        return Err(e.to_string());
+    }
+
+    // 10. 审计日志
     write_scan_audit(
         &app,
         AuditEventType::ScanNext,
@@ -376,7 +414,7 @@ pub async fn verthys_scan_next(
         )),
     );
 
-    // 10. 返回记录
+    // 11. 返回记录
     Ok(VerthysResponse {
         ok: true,
         op: "scan_next".into(),
@@ -407,6 +445,7 @@ pub async fn verthys_scan_close(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_scan_close").await?;
     if let Err(msg) = require_unlocked(&app, &state, "scan_close") {
         return Ok(VerthysResponse::err("scan_close", &msg));
     }

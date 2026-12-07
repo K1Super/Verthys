@@ -93,6 +93,7 @@ pub fn security_usb_register_device(
     volume_label: String,
     serial_hash: String,
 ) -> Result<SecurityResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_register_device")?;
     // 授权检查：注册设备需已解锁的会话
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(
@@ -163,6 +164,7 @@ pub fn security_usb_check_clone(
     volume_label: String,
     serial_hash: String,
 ) -> Result<CloneCheckResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_check_clone")?;
     // 确保注册表已从持久化加载
     ensure_usb_registry_loaded(&app, &state);
 
@@ -240,6 +242,7 @@ pub fn security_usb_register_current(
     app_state: State<'_, crate::state::AppState>,
     verthys_path: String,
 ) -> Result<SecurityResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_register_current")?;
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(
             &app,
@@ -324,6 +327,7 @@ pub fn security_usb_rebind_device(
     volume_label: String,
     serial_hash: String,
 ) -> Result<SecurityResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_rebind_device")?;
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(
             &app,
@@ -415,6 +419,7 @@ pub fn security_usb_shadow_sleep(
     txid: u64,
     timeout_min: u64,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_shadow_sleep")?;
     // 使用 base64 crate 解码
     // 解码后的数据由 ShadowSleep 内部 SecuredBuffer 保护
     let index_bytes = STANDARD
@@ -458,6 +463,7 @@ pub fn security_usb_try_recover(
     state: State<SecurityState>,
     txid: u64,
 ) -> Result<Option<String>, String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_try_recover")?;
     let result = {
         let mut guard = lock_shadow_sleep_or_recover(&state)?;
         guard.try_recover(txid)
@@ -503,6 +509,7 @@ pub fn security_usb_purge(
     app: tauri::AppHandle,
     state: State<SecurityState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_sync(&app, "security_usb_purge")?;
     {
         let mut guard = lock_shadow_sleep_or_recover(&state)?;
         guard.purge();

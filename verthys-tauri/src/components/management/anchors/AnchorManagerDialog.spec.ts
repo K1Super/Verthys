@@ -22,7 +22,7 @@ import type {
   AnchorScanRootReport,
 } from "../../../types/verthys";
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
+vi.mock("../../../lib/ipc/dialog", () => ({
   open: vi.fn(async () => ["D:\\Vaults"]),
 }));
 

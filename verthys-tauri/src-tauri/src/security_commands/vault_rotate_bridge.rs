@@ -157,6 +157,7 @@ fn refresh_session_guard(app: &AppHandle) -> Result<(), String> {
             Ok(new_guard) => {
                 let mut guard = state.lock_verthys_session();
                 *guard = Some(new_guard);
+                crate::security::gateway::on_unlock_success(app);
                 log::info!("[vault_rotate] 提交后已重建会话哨兵锁");
                 return Ok(());
             }

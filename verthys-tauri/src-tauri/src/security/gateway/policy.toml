@@ -45,6 +45,27 @@ confirm = false
 reduces_protection = false
 
 [[command]]
+name = "verthys_dialog_open"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_dialog_save"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
+name = "verthys_dialog_renew"
+class = "metadata"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
 name = "verthys_unlock"
 class = "sensitive"
 grant = "dialog"
@@ -355,6 +376,13 @@ confirm = true
 reduces_protection = false
 
 [[command]]
+name = "verthys_gc_orphan_chunks_auto"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
 name = "verthys_storage_stats"
 class = "metadata"
 grant = "none"
@@ -506,6 +534,7 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
 
 [[command]]
 name = "verthys_scan_next"
@@ -528,6 +557,7 @@ class = "read"
 grant = "none"
 confirm = false
 reduces_protection = false
+quota = { kind = "session_read_records", unit = "records", amount = 50000, scope = "session" }
 
 [[command]]
 name = "verthys_scan_summary_next"
@@ -683,6 +713,13 @@ confirm = true
 reduces_protection = true
 
 [[command]]
+name = "verthys_clear_global_key_auto"
+class = "sensitive"
+grant = "none"
+confirm = false
+reduces_protection = false
+
+[[command]]
 name = "verthys_module_key_unlock"
 class = "sensitive"
 grant = "none"
@@ -730,6 +767,13 @@ class = "sensitive"
 grant = "none"
 confirm = true
 reduces_protection = true
+
+[[command]]
+name = "verthys_reset_global_key_state_auto"
+class = "write"
+grant = "none"
+confirm = false
+reduces_protection = false
 
 [[command]]
 name = "set_privacy_mode"
@@ -829,7 +873,6 @@ class = "file"
 grant = "stream"
 confirm = false
 reduces_protection = false
-quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { stream_id = "required", path = "optional" }
 
 [[command]]

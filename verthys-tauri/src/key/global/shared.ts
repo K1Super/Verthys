@@ -9,7 +9,7 @@
 import {
   verthysListIdsByType, verthysGetRecord, verthysEnumerateRecords,
   verthysDeleteRecord,
-  securitySessionStart, securitySessionStop,
+  securitySessionStart,
 } from "../../lib/verthys";
 import { resetAllState } from "../../state/key_state";
 import { TYPE_GLOBAL_KEY } from "../../constants/key_manager_const";
@@ -193,12 +193,8 @@ export async function resolveAndConvergeGlobalKey(
  *   - stopBackgroundTasks 必须 await 到后台任务实际终止，否则任务可能访问已释放缓存。
  */
 export async function resetKeyManagerState(): Promise<void> {
-  // 1. 解除系统锁屏监听（必须在状态重置前完成，避免监听器残留）
-  try {
-    await withTimeout(securitySessionStop(), 5000, "securitySessionStop");
-  } catch (e) {
-    log.warn("securitySessionStop 失败（继续清理）", e);
-  }
+  // 1. 会话守卫由 verthysLock 在宿主锁定序列内停止；此处只做状态清理，
+  //    避免把“停止守卫”这一保护降级动作暴露到自动清理路径。
 
   // 2. 等待后台任务实际终止（stopBackgroundTasks 为 async）
   try {

@@ -50,7 +50,13 @@
  */
 
 import { getCurrentInstance, onBeforeUnmount, ref } from 'vue';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import {
+  open,
+  save,
+  openForUnlock,
+  saveForCreate,
+  renewDialogGrant,
+} from '../../lib/ipc/dialog';
 import {
   initCreate,
   initUnlock,
@@ -209,11 +215,11 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
   const openExistingVerthys = async () => {
     if (!options.isTauri || unlocking.value) return;
     try {
-      const selected = await open({
+      const picked = await openForUnlock({
         filters: [{ name: 'Verthys 文件', extensions: ['verthys'] }],
-        multiple: false,
       });
-      if (typeof selected !== 'string' || !selected) return;
+      if (!picked) return;
+      const selected = picked.path;
       verthysPath.value = selected;
       pendingIsCreate.value = false;
       void verthysPreheat(selected).catch((e) => {
@@ -237,13 +243,13 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
   const createNewVerthys = async () => {
     if (!options.isTauri || unlocking.value) return;
     try {
-      const newPath = await save({
+      const picked = await saveForCreate({
         filters: [{ name: 'Verthys 加密库', extensions: ['verthys'] }],
         defaultPath: 'Vault.verthys',
       });
-      if (!newPath) return;
-      const finalPath = newPath.toLowerCase().endsWith('.verthys') ? newPath : newPath + '.verthys';
-      verthysPath.value = finalPath;
+      if (!picked) return;
+      /* 扩展名由 host 在签发 grant 前补齐，前端不得在授权后改写路径。 */
+      verthysPath.value = picked.path;
       pendingIsCreate.value = true;
     } catch (e) {
       console.error('[createNewVerthys] 异常', e);
@@ -321,6 +327,31 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
     };
 
     try {
+      /* 文件选择发生在点击解锁之前；dialog grant 只有 30 秒。
+       * 前端不缓存 grant：每次操作都从 host 的路径选择记录续期。
+       * 选择记录已过期时重新触发原生对话框，而不是凭旧路径解锁。 */
+      let dialogGrant: number;
+      try {
+        dialogGrant = await renewDialogGrant(path, isCreate ? 'create' : 'unlock');
+      } catch {
+        const picked = isCreate
+          ? await saveForCreate({
+              filters: [{ name: 'Verthys 加密库', extensions: ['verthys'] }],
+              defaultPath: 'Vault.verthys',
+            })
+          : await openForUnlock({
+              filters: [{ name: 'Verthys 文件', extensions: ['verthys'] }],
+            });
+        if (!picked) {
+          unlocking.value = false;
+          options.rhythm.halt();
+          options.showError('未选择文件，操作已取消');
+          return;
+        }
+        path = picked.path;
+        verthysPath.value = path;
+        dialogGrant = picked.grantId;
+      }
       let result: VerthysResult<void>;
       /** 是否真正新建了文件（E_PATH_EXISTS 回退成功时为 false） */
       let createdNew = false;
@@ -341,7 +372,7 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
           kfForCreate = keyfilePath.value;
         }
         const createResult = await withFrontendTimeout(
-          initCreate(path, undefined, onUnlockProgress, kfForCreate),
+          initCreate(path, undefined, onUnlockProgress, kfForCreate, dialogGrant),
           '创建文件',
           CREATE_FRONTEND_TIMEOUT_MS,
         );
@@ -355,28 +386,89 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
           try {
             const preflight = await verthysPreflight(path);
             if (preflight.file_exists) {
-              result = await withFrontendTimeout(
-                initUnlock(
-                  path,
-                  undefined,
-                  onUnlockProgress,
-                  usbRebindConfirmed,
-                  undefined,
-                  keyfilePath.value || undefined,
-                ),
-                '打开文件',
-                UNLOCK_FRONTEND_TIMEOUT_MS,
-              );
+              /* 创建走 create grant；回退到打开必须换 unlock grant。
+               * 保存对话框只登记 create 选择，不能跨用途续期：
+               * 续期失败时重新走打开对话框，由用户在原生选择器中确认读取。 */
+              let unlockGrant: number | null = null;
+              try {
+                unlockGrant = await renewDialogGrant(path, 'unlock');
+              } catch {
+                const picked = await openForUnlock({
+                  filters: [{ name: 'Verthys 文件', extensions: ['verthys'] }],
+                });
+                if (picked) {
+                  path = picked.path;
+                  verthysPath.value = path;
+                  unlockGrant = picked.grantId;
+                }
+              }
+              if (unlockGrant !== null) {
+                /* 已确定切换为打开：清除创建态，避免解锁页仍按“创建”
+                 * 渲染、后续重绑提示与回退路径再次走 create。 */
+                isCreate = false;
+                pendingIsCreate.value = false;
+                /* 创建期的 keyfile 设置只属于新建流程；切换为打开后清除，
+                 * 避免下次解锁带入一个并非该容器因子的保存路径。 */
+                keyfilePath.value = '';
+                keyfileCreateEnabled.value = false;
+                /* 创建时选择的 keyfile 是“新文件保存位置”，不能当作
+                 * 已有容器的解锁因子；首次不传，缺少时再引导选择。 */
+                let unlockKeyfile: string | undefined;
+                let keyfileRetry = 1;
+                for (;;) {
+                  result = await withFrontendTimeout(
+                    initUnlock(
+                      path,
+                      undefined,
+                      onUnlockProgress,
+                      usbRebindConfirmed,
+                      undefined,
+                      unlockKeyfile,
+                      unlockGrant,
+                    ),
+                    '打开文件',
+                    UNLOCK_FRONTEND_TIMEOUT_MS,
+                  );
+                  if (
+                    result.ok ||
+                    result.code !== VerthysErrorCode.E_KEYFILE_REQUIRED ||
+                    keyfileRetry <= 0
+                  ) {
+                    break;
+                  }
+                  keyfileRetry -= 1;
+                  const chosen = await pickExistingKeyfile();
+                  if (!chosen) break;
+                  unlockKeyfile = chosen;
+                  keyfilePath.value = chosen;
+                  try {
+                    unlockGrant = await renewDialogGrant(path, 'unlock');
+                  } catch {
+                    /* 无法续期时保留原 grant，让后端给出明确拒绝 */
+                  }
+                }
+              }
             }
           } catch {
-            // preflight 失败，保留原错误
+            // preflight 或重选失败，保留原错误
           }
         }
       } else {
         /* keyfile 库（无 keyfile 路径时）返回 E_KEYFILE_REQUIRED；
          * 立即引导选择文件并重试一次，不让用户手点两次。 */
         let allowedRetry = 1;
+        let keyfileAttempt = 0;
         for (;;) {
+          if (keyfileAttempt > 0) {
+            /* 上一次尝试已消费 dialog grant；重试前用路径选择记录续期，
+             * 否则密钥文件补选后的重试必然 E_GATEWAY_GRANT。 */
+            try {
+              dialogGrant = await renewDialogGrant(path, 'unlock');
+            } catch {
+              /* 无法续期时保留原 grant，让后端给出明确拒绝 */
+            }
+          }
+          keyfileAttempt += 1;
           result = await withFrontendTimeout(
             initUnlock(
               path,
@@ -385,6 +477,7 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
               usbRebindConfirmed,
               undefined,
               keyfilePath.value || undefined,
+              dialogGrant,
             ),
             '打开文件',
             UNLOCK_FRONTEND_TIMEOUT_MS,
@@ -474,8 +567,25 @@ export function useUnlockFlow(options: UseUnlockFlowOptions) {
     };
 
     try {
+      let dialogGrant: number;
+      try {
+        dialogGrant = await renewDialogGrant(path, 'unlock');
+      } catch {
+        const picked = await openForUnlock({
+          filters: [{ name: 'Verthys 文件', extensions: ['verthys'] }],
+        });
+        if (!picked) {
+          unlocking.value = false;
+          options.rhythm.halt();
+          options.showError('未选择文件，恢复解锁已取消');
+          return false;
+        }
+        path = picked.path;
+        verthysPath.value = path;
+        dialogGrant = picked.grantId;
+      }
       const result = await withFrontendTimeout(
-        initUnlock(path, undefined, onUnlockProgress, false, code),
+        initUnlock(path, undefined, onUnlockProgress, false, code, undefined, dialogGrant),
         '恢复解锁',
         UNLOCK_FRONTEND_TIMEOUT_MS,
       );

@@ -287,3 +287,13 @@ impl From<UpdaterError> for String {
         value.to_string()
     }
 }
+
+impl From<crate::security::gateway::GatewayError> for UpdaterError {
+    fn from(error: crate::security::gateway::GatewayError) -> Self {
+        Self {
+            code: error.code().to_string(),
+            message: error.to_string(),
+            retryable: false,
+        }
+    }
+}

@@ -11,7 +11,7 @@
 mod finish;
 mod run;
 
-use crate::controller::vault::verthys_batch_controller::verthys_gc_orphan_chunks;
+use crate::controller::vault::verthys_batch_controller::gc_orphan_chunks_impl;
 use crate::controller::vault::verthys_controller::require_unlocked;
 use crate::state::AppState;
 use std::time::{Duration, Instant};
@@ -67,6 +67,7 @@ pub async fn photo_restore_start(
     expected_catalog_hash: Option<String>,
     on_progress: Channel<PhotoImportProgress>,
 ) -> Result<serde_json::Value, String> {
+    crate::security::gateway::guard_optional_path(&app, "photo_restore_start", Some(path.as_str()), crate::security::gateway::PathOperation::Read).await?;
     let started = Instant::now();
     let total = expected_hashes.len() as u64;
     if let Err(msg) = require_unlocked(&app, &state, "photo_restore_start") {
@@ -111,6 +112,25 @@ pub async fn photo_restore_start(
         }
     };
 
+    if let Err(error) = crate::security::gateway::issue_stream_grant(
+        &app,
+        &job_id,
+        crate::security::gateway::StreamDirection::Write,
+        Some(&path),
+    ) {
+        state.finish_data_plane_job(&job_id);
+        let code = error.code();
+        return restore_payload(
+            failure_result(
+                total,
+                started,
+                String::from(error),
+                Some(code.to_string()),
+            ),
+            RestoreExtras::default(),
+        );
+    }
+
     let mut extras = RestoreExtras::default();
     let result = run_restore(
         &app,
@@ -126,12 +146,13 @@ pub async fn photo_restore_start(
     )
     .await;
     state.finish_data_plane_job(&job_id);
+    crate::security::gateway::revoke_stream_grant(&app, &job_id);
 
     {
         let gc_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let gc_state = gc_app.state::<AppState>();
-            match verthys_gc_orphan_chunks(gc_app.clone(), gc_state).await {
+            match gc_orphan_chunks_impl(gc_app.clone(), gc_state).await {
                 Ok(resp) if !resp.ok => log::warn!(
                     "[photo_restore] 孤儿块清理失败: {}",
                     resp.error.unwrap_or_else(|| "未知错误".to_string())
@@ -165,9 +186,17 @@ pub async fn photo_restore_cancel(
     if !job_id.starts_with("photo-") {
         return Ok(());
     }
+    crate::security::gateway::guard_stream(
+        &app,
+        "photo_restore_cancel",
+        &job_id,
+        crate::security::gateway::StreamDirection::Write,
+    )
+    .await?;
     if let Some(flag) = state.data_plane_job_cancel_flag(&job_id) {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    crate::security::gateway::revoke_stream_grant(&app, &job_id);
     tauri::async_runtime::spawn(async move {
         let _ = send_worker(
             &app,

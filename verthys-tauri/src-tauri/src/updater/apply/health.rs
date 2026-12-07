@@ -113,6 +113,7 @@ pub async fn run(app: &AppHandle) -> Result<HealthReport, UpdaterError> {
     ];
     if worker_started_by_health {
         let _ = worker_controller::worker_destroy(app.state::<AppState>()).await;
+        crate::security::gateway::on_lock(app);
     }
     let failed = items.iter().any(|item| item.status == "failed");
     let detail = summarize(&items);

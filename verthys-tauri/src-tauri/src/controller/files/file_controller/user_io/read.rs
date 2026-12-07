@@ -204,6 +204,7 @@ pub async fn read_user_file(
     offset: Option<u64>,
     length: Option<u64>,
 ) -> Result<Response, String> {
+    crate::security::gateway::guard_path(&app, "read_user_file", &path, crate::security::gateway::PathOperation::Read).await?;
     let chunked = offset.is_some() || length.is_some();
     let op_timeout = if chunked {
         USER_FILE_CHUNK_OP_TIMEOUT

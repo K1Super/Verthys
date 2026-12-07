@@ -156,6 +156,7 @@ pub async fn updater_prepare(
     state: State<'_, UpdaterState>,
     update_id: String,
 ) -> Result<PreparedUpdate, UpdaterError> {
+    crate::security::gateway::guard(&app, "updater_prepare").await?;
     let _operation = state.operation.try_lock().map_err(|_| busy_error())?;
     let state_ref: &UpdaterState = &state;
     let generation = state_ref.generation.load(Ordering::SeqCst);

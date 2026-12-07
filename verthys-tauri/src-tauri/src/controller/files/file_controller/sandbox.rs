@@ -277,6 +277,7 @@ pub(super) fn write_file_blocking(path: &str, data: &[u8], whitelist: &[String])
 /// 消除 base64 编码带来的 1.33× 内存放大与编解码 CPU 开销。
 #[tauri::command]
 pub async fn read_file_bytes(app: tauri::AppHandle, path: String) -> Result<Response, String> {
+    crate::security::gateway::guard_path(&app, "read_file_bytes", &path, crate::security::gateway::PathOperation::Read).await?;
     log::info!("[read_file_bytes] 开始读取: {}", sanitize_path(&path));
 
     let whitelist = build_whitelist(&app);
@@ -429,6 +430,8 @@ pub(super) fn decode_percent_path(raw: &str) -> Result<String, String> {
 ///   - 文件字节经请求体直传（`InvokeBody::Raw`），零 base64 编解码
 #[tauri::command]
 pub async fn write_file_bytes(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let __gw_path = crate::security::gateway::request_path(&request, "x-path").unwrap_or_default();
+    crate::security::gateway::guard_path(&app, "write_file_bytes", &__gw_path, crate::security::gateway::PathOperation::Write).await?;
     // x-path 头百分号解码（前端 encodeURIComponent 编码，兼容中文路径）
     let path = decode_x_path_header(&request)?;
     log::info!("[write_file_bytes] 开始写入: {}", sanitize_path(&path));

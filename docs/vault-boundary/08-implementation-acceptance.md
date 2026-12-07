@@ -133,14 +133,14 @@ P1 阶段门禁：W-01 至 W-14、B-01/02/07/08/09/10、P1-R1/R2/R4、全量回�
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P2b-1 dialog_grant | 网关 + 文件选择封装 | G-01 至 G-04、G-14 通过 |
-| P2b-2 path_grant | 网关 + 开放/保存封装 | G-10、G-11 通过 |
-| P2b-3 stream_grant | 网关 + 流式封装 | G-12、G-15 通过 |
-| P2b-4 原生确认 | 网关 + Win32 TaskDialog | G-05、G-13 通过 |
-| P2b-5 配额单位与计数 | 网关 + handler `QuotaCharge` | G-06；K-08 在 Batch 1 用 host 计数 |
-| P2b-6 前端 IPC 封装 | `src/lib/ipc/{internal,dialog,stream,sensitive}.ts` | 现有功能无回归；不缓存 grant |
-| P2b-7 本地审计事件 | `audit_log.rs` 新增事件类型 | K-11 通过 |
-| P2b-8 受限模式拒绝 | 网关读取 `HardeningState` | G-19 通过 |
+| P2b-1 dialog_grant | 网关 + 文件选择封装 | G-01/G-02/G-03/G-04/G-14 通过。已完成：host `verthys_dialog_open/save/renew` 签发与续期，grant 一次性/30 秒/操作绑定；单测覆盖必填、一次性、操作绑定与过期；G-02/G-14 由 `tests/e2e/gateway-host.ps1` 在真实 WebView2 IPC 与原生文件对话框下验证 |
+| P2b-2 path_grant | 网关 + 开放/保存封装 | G-10、G-11 通过。已完成：路径规范化哈希、op 集合、会话绑定与 10 分钟 TTL；单测覆盖换路径拒绝 |
+| P2b-3 stream_grant | 网关 + 流式封装 | G-12、G-15 通过。已完成：stream_id/方向/路径绑定与 12 小时 TTL；open 签发、close/cancel 吊销；单测覆盖换 stream 与换方向拒绝 |
+| P2b-4 原生确认 | 网关 + Win32 TaskDialog | G-05/G-13 通过。已完成：`TaskDialogIndirect` + `MessageBoxW` 回退，`confirm`/`confirm_when` 按策略执行；桌面 E2E 经真实 TaskDialog 点击“取消”，命令返回 `E_GATEWAY_CONFIRM` 并写入 `GatewayCommand/Denied` 审计 |
+| P2b-5 配额单位与计数 | 网关放行扣减 + `charge_records` | G-06；K-08 在 Batch 1 用 host 计数。已完成：导出/导入/写入在放行阶段扣减，会话读取按实际返回条数逐批扣减；未引入独立 `QuotaCharge` 类型 |
+| P2b-6 前端 IPC 封装 | `src/lib/ipc/dialog.ts` 与既有域模块 | 现有功能无回归；不缓存 grant。已完成：`@tauri-apps/plugin-dialog` 业务调用移除，unlock/create 重试前调用 `renewDialogGrant` |
+| P2b-7 本地审计事件 | `audit_log.rs` 新增事件类型 | K-11 通过。已完成：`GatewayCommand/GatewayGrant/GatewayQuota/HardeningDegraded`；W/S/F/U 放行审计 fail-closed，路径只记 SHA-256 |
+| P2b-8 受限模式拒绝 | 网关读取 `HardeningState` | G-19 决策层通过。已完成：`runtime`/`authorize` 单测覆盖受限拒绝；生产触发点在 P3-2 接线（Tier-1 结果在网关托管前定型） |
 
 ### 4.3 回滚
 
@@ -155,8 +155,8 @@ P2 阶段门禁：G-01 至 G-19、B-04/05/11/12、全量回归、独立复审全
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | H-01、H-04 通过 |
-| P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | H-09、H-10、H-11 通过 |
+| P3-1 host 策略模块 | `src-tauri/src/security/hardening/process.rs` | 已实现：窗口创建前按序应用并读回 Tier-1；H-01 由真实启动日志验证。H-04 的 Restricted 进入、审计与不退出已由 Tier-1 失败实测；原生提示视觉验收与 E2E-20 待补 |
+| P3-2 host 受限模式 | `HardeningState` + 网关前置条件 | G-19 生产触发点已完成：Tier-1 结果在 `GatewayState` 托管前定型，失败即 Restricted；`setup` 写 `HardeningDegraded` 并弹原生提示；网关对 R/W/F/S/U 返回 `E_GATEWAY_RESTRICTED`。H-09 决策层单测覆盖，拒绝审计由 `prepare` 的 `audit_denied` 路径覆盖（已追踪、未注入 AppHandle 单测）；H-11 由 Tier-1 判定与单向置位覆盖；H-10 沿用既有退出链，Restricted 下未单独驱动 |
 | P3-3 worker 补 RedirectionTrust | `verthys-worker/src/defense.rs` | H-02、H-12 通过 |
 | P3-4 service 补 RedirectionTrust | `security-service/src/service_main.c` | H-03 通过 |
 | P3-5 CFG 构建开关 | CMake、`.cargo/config.toml` | H-07 通过 |

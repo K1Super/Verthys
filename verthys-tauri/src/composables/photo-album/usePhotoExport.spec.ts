@@ -15,7 +15,7 @@ const { exportStartMock, saveMock, openMock } = vi.hoisted(() => ({
 vi.mock("../../lib/verthys", () => ({
   photoExportStart: exportStartMock,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({
+vi.mock("../../lib/ipc/dialog", () => ({
   open: openMock,
   save: saveMock,
 }));

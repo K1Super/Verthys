@@ -40,12 +40,12 @@ vi.mock("./useUnlockFlow", () => ({
   withFrontendTimeout: <T>(promise: Promise<T>) => promise,
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
+vi.mock("../../lib/ipc/dialog", () => ({
   open: vi.fn(),
   save: vi.fn(),
 }));
 
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import * as keyManager from "../../lib/util/keyManager";
 import * as verthysLib from "../../lib/verthys";
 import { VerthysErrorCode, ok, err } from "../../lib/util/verthys_error";

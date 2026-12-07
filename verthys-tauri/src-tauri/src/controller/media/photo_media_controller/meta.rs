@@ -106,6 +106,7 @@ pub async fn photo_meta_get(
     meta_ids: Vec<u64>,
     skip_thumb: bool,
 ) -> Result<PhotoMetaBatch, String> {
+    crate::security::gateway::guard(&app, "photo_meta_get").await?;
     require_unlocked(&app, &state, "photo_meta_get")?;
     let mut items = Vec::with_capacity(meta_ids.len());
     let mut failed_ids = Vec::new();
@@ -157,6 +158,7 @@ pub async fn photo_meta_probe(
     state: State<'_, AppState>,
     meta_ids: Vec<u64>,
 ) -> Result<PhotoDamageScan, String> {
+    crate::security::gateway::guard(&app, "photo_meta_probe").await?;
     require_unlocked(&app, &state, "photo_meta_probe")?;
     let mut scan = PhotoDamageScan {
         checked: 0,
@@ -208,6 +210,7 @@ pub async fn photo_parse_start(
     token: String,
     deep: Option<bool>,
 ) -> Result<PhotoParseOutcome, String> {
+    crate::security::gateway::guard(&app, "photo_parse_start").await?;
     require_unlocked(&app, &state, "photo_parse_start")?;
     if path.trim().is_empty() {
         return Err("未选择备份文件".to_string());

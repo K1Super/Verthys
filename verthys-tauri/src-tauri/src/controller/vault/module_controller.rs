@@ -75,6 +75,7 @@ pub async fn verthys_module_enable(
     password: String,
     recovery_code: Option<String>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_enable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_enable") {
         return Ok(VerthysResponse::err("v4_module_enable", &msg));
     }
@@ -107,6 +108,7 @@ pub async fn verthys_module_rotate_password(
     old_password: String,
     new_password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_rotate_password").await?;
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_rotate_password") {
         return Ok(VerthysResponse::err("v4_module_rotate_password", &msg));
     }
@@ -142,6 +144,7 @@ pub async fn verthys_module_disable(
     module_id: u32,
     password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_disable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_disable") {
         return Ok(VerthysResponse::err("v4_module_disable", &msg));
     }
@@ -172,6 +175,7 @@ pub async fn verthys_module_bind_recovery(
     password: String,
     recovery_code: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_bind_recovery").await?;
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_bind_recovery") {
         return Ok(VerthysResponse::err("v4_module_bind_recovery", &msg));
     }
@@ -209,6 +213,7 @@ pub async fn verthys_module_reseal_device(
     module_id: u32,
     password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_reseal_device").await?;
     if let Err(msg) = require_unlocked(&app, &state, "v4_module_reseal_device") {
         return Ok(VerthysResponse::err("v4_module_reseal_device", &msg));
     }
@@ -241,6 +246,7 @@ pub async fn verthys_module_delete(
     module_id: u32,
     confirm: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_module_delete").await?;
     /* 模块销毁与其后的台账对账都属于数据面 IO：计入在途计数，锁库或
      * 退出前会等待其完成，避免 worker 在持久化中途被销毁。 */
     let _io = state.io_guard();

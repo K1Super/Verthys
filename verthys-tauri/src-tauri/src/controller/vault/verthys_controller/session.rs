@@ -18,7 +18,11 @@ use tauri::State;
 /// 配合 verthys_lock 使用，实现「先持久化→停 C 线程→销毁 worker」的完整流程。
 /// 超时 8 秒，若失败或超时仅记录警告，不阻塞后续销毁。
 #[tauri::command]
-pub async fn verthys_lock_persist(state: State<'_, AppState>) -> Result<VerthysResponse, String> {
+pub async fn verthys_lock_persist(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_lock_persist").await?;
     state.begin_io();
     let lock_req = r#"{"op":"lock"}"#;
     let lock_timeout = std::time::Duration::from_secs(8);
@@ -63,7 +67,10 @@ pub async fn verthys_lock_persist(state: State<'_, AppState>) -> Result<VerthysR
 /// 前端超时结果不能作为安全边界 —— `verthys_lock` / `worker_destroy`
 /// 内部仍保留同一闸门与代际校验作为最后防线。
 #[tauri::command]
-pub async fn verthys_prepare_lock() -> Result<VerthysResponse, String> {
+pub async fn verthys_prepare_lock(
+    app: tauri::AppHandle,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_prepare_lock").await?;
     tauri::async_runtime::spawn_blocking(|| {
         crate::service::vault_rotate::prepare_for_lock(std::time::Duration::from_secs(30))
     })
@@ -103,6 +110,7 @@ pub async fn verthys_lock(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_lock").await?;
     let session_path = state.verthys_session_path();
     let epoch = state.session_epoch();
 
@@ -136,6 +144,10 @@ pub async fn verthys_lock(
 
     /* 锁定成功：立即吊销播放令牌并结束视频流 job，杜绝锁定后继续读取明文。 */
     crate::controller::media::video_media_controller::revoke_all(&app).await;
+    /* 会话守卫由宿主在锁定序列内停止，不依赖前端 IPC；容器已锁定，
+     * 停止守卫不构成降级，下一次解锁会重新启动。 */
+    crate::security_commands::commands::session::stop_session_guard_host(&app);
+    crate::security::gateway::on_lock(&app);
 
     /* 锁库即终止照片任务：本地取消标志为权威信号，worker 已随会话销毁。
      * 残留导入会话必须在这里丢弃，否则下一次解锁后 import_begin 恒
@@ -211,6 +223,7 @@ pub async fn verthys_flush(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_flush").await?;
     if let Err(msg) = require_unlocked(&app, &state, "flush") {
         return Ok(VerthysResponse::err("flush", &msg));
     }
@@ -324,6 +337,7 @@ pub async fn verthys_force_close_import_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_force_close_import_session").await?;
     if let Err(msg) = require_unlocked(&app, &state, "verthys_force_close_import_session") {
         return Ok(VerthysResponse::err(
             "verthys_force_close_import_session",

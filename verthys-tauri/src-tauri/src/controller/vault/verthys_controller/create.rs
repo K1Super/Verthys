@@ -44,7 +44,9 @@ pub async fn verthys_create(
     verthys_path: String,
     preset: Option<u32>,
     keyfile_path: Option<String>,
+    dialog_grant: Option<u64>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard_dialog(&app, "verthys_create", &verthys_path, crate::security::gateway::DialogOperation::Create, dialog_grant, false).await?;
     let preset_val: u32 = match preset {
         Some(1) => 1,
         _ => 0,
@@ -501,6 +503,7 @@ pub async fn verthys_create(
             Ok(guard) => {
                 let mut session_guard = state.lock_verthys_session();
                 *session_guard = Some(guard);
+                crate::security::gateway::on_unlock_success(&app);
                 log::info!(
                     "[verthys_create] VerthysSessionGuard 已创建（session={}）",
                     session_id

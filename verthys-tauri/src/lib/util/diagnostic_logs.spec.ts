@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: hoisted.invoke,
   isTauri: hoisted.isTauri,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({
+vi.mock("../ipc/dialog", () => ({
   save: hoisted.save,
 }));
 

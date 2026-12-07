@@ -5,7 +5,7 @@
  */
 
 use crate::controller::files::file_controller::is_system_critical_path;
-use crate::controller::vault::verthys_batch_controller::verthys_gc_orphan_chunks;
+use crate::controller::vault::verthys_batch_controller::gc_orphan_chunks_impl;
 use crate::controller::vault::verthys_controller::require_unlocked;
 use crate::state::AppState;
 use std::time::Instant;
@@ -28,6 +28,7 @@ pub async fn file_import_start(
     allow_session_takeover: bool,
     on_progress: Channel<FileImportProgress>,
 ) -> Result<FileImportResult, String> {
+    crate::security::gateway::guard_optional_path(&app, "file_import_start", None, crate::security::gateway::PathOperation::Read).await?;
     let started = Instant::now();
     let total = files.len() as u64;
     let password = Zeroizing::new(password.unwrap_or_default());
@@ -98,7 +99,7 @@ pub async fn file_import_start(
         let gc_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let gc_state = gc_app.state::<AppState>();
-            match verthys_gc_orphan_chunks(gc_app.clone(), gc_state).await {
+            match gc_orphan_chunks_impl(gc_app.clone(), gc_state).await {
                 Ok(resp) if !resp.ok => log::warn!(
                     "[file_import] 孤儿块清理失败: {}",
                     resp.error.unwrap_or_else(|| "未知错误".to_string())

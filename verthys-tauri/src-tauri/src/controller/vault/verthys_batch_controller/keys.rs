@@ -38,6 +38,7 @@ pub async fn verthys_forget_import_keys(
     entry_keys: Vec<String>,
     record_ids: Option<Vec<u64>>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_forget_import_keys").await?;
     if let Err(msg) = require_unlocked(&app, &state, cmd::FORGET_IMPORT_KEYS) {
         return Ok(VerthysResponse::err(cmd::FORGET_IMPORT_KEYS, &msg));
     }

@@ -340,7 +340,7 @@
 
 <script setup lang="ts">
 import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from "vue";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../lib/ipc/dialog";
 import ActionButton from "../common/verthys-ui/ActionButton.vue";
 import StarlitSky from "../common/cosmic/StarlitSky.vue";
 import CosmicOverlay from "../common/cosmic/CosmicOverlay.vue";

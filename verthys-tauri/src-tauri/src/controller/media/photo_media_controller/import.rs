@@ -6,7 +6,7 @@
  */
 
 use crate::controller::vault::verthys_batch_controller::{
-    verthys_gc_orphan_chunks, verthys_import_begin, verthys_import_end,
+    gc_orphan_chunks_impl, verthys_import_begin, verthys_import_end,
     IMPORT_SESSION_BUSY_CODE,
 };
 use crate::controller::vault::verthys_controller::require_unlocked;
@@ -29,6 +29,7 @@ pub async fn photo_import_start(
     paths: Vec<String>,
     on_progress: Channel<PhotoImportProgress>,
 ) -> Result<PhotoImportResult, String> {
+    crate::security::gateway::guard_optional_path(&app, "photo_import_start", paths.first().map(String::as_str), crate::security::gateway::PathOperation::Read).await?;
     let started = Instant::now();
     let total = paths.len() as u64;
 
@@ -75,7 +76,7 @@ pub async fn photo_import_start(
         let gc_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let gc_state = gc_app.state::<AppState>();
-            match verthys_gc_orphan_chunks(gc_app.clone(), gc_state).await {
+            match gc_orphan_chunks_impl(gc_app.clone(), gc_state).await {
                 Ok(resp) if !resp.ok => log::warn!(
                     "[photo_import] 孤儿块清理失败: {}",
                     resp.error.unwrap_or_else(|| "未知错误".to_string())
@@ -701,6 +702,7 @@ pub async fn photo_import_cancel(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "photo_import_cancel").await?;
     let Some(job_id) = state.data_plane_job_id() else {
         // 无活跃任务视为幂等成功
         return Ok(());

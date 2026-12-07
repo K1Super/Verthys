@@ -22,7 +22,7 @@ vi.mock("../../lib/util/keyManager", () => ({
   appendTypeIds: vi.fn(),
   TYPE_PHOTO_META: 1,
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../../lib/ipc/dialog", () => ({ open: vi.fn() }));
 vi.mock("./utils", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./utils")>();
   return {

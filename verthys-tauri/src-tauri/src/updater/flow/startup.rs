@@ -189,6 +189,7 @@ pub fn updater_repair_state(
 /// 复验旧版物料并启动修复安装器；成功后进程退出。
 #[tauri::command]
 pub fn updater_run_repair(app: AppHandle) -> Result<(), UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_run_repair")?;
     repair::run(&app)
 }
 
@@ -232,6 +233,12 @@ pub fn spawn_native_watchdog(app: AppHandle) {
 /// 导出脱敏日志 zip 到用户选择的路径；返回最终文件路径。
 #[tauri::command]
 pub fn updater_export_logs(app: AppHandle, target_path: String) -> Result<String, UpdaterError> {
+    crate::security::gateway::guard_path_sync(
+        &app,
+        "updater_export_logs",
+        &target_path,
+        crate::security::gateway::PathOperation::Write,
+    )?;
     /* 该入口只服务开发悬浮球；发布态直接拒绝，避免用户侧或外部 IPC 调用。 */
     if !cfg!(debug_assertions) {
         return Err(UpdaterError::new(

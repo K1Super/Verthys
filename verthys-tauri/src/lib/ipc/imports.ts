@@ -208,7 +208,9 @@ export async function verthysForgetImportKeys(
  * @returns 本次清除的块记录数
  */
 export async function verthysGcOrphanChunks(): Promise<number> {
-  const r = await ipc<VerthysResponse>("verthys_gc_orphan_chunks");
+  /* 自动维护路径：使用无需原生确认的专用入口；手动回收入口
+   * verthys_gc_orphan_chunks 仍保留原生确认。 */
+  const r = await ipc<VerthysResponse>("verthys_gc_orphan_chunks_auto");
   return r.ok ? (r.processed_count ?? 0) : 0;
 }
 

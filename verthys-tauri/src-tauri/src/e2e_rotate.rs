@@ -89,6 +89,16 @@ fn state(app: &tauri::AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
 }
 
+/// 测试进程内签发 create dialog grant，替代前端文件对话框。
+fn create_grant(app: &tauri::AppHandle, path: &str) -> Result<u64, String> {
+    crate::security::gateway::issue_dialog_grant(
+        app,
+        path,
+        crate::security::gateway::DialogOperation::Create,
+    )
+    .map_err(|error| format!("签发 create grant 失败: {error}"))
+}
+
 /// 执行一次完整轮换往返；返回每个通过步骤的名称。
 async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     let dir = sandbox_dir()?;
@@ -113,9 +123,18 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     )?;
     passed.push("worker_init".to_string());
 
+    let vault_grant = create_grant(app, &vault_str)?;
     let created = expect_ok(
         "create",
-        verthys_create(app.clone(), state(app), vault_str.clone(), None, None).await,
+        verthys_create(
+            app.clone(),
+            state(app),
+            vault_str.clone(),
+            None,
+            None,
+            Some(vault_grant),
+        )
+        .await,
     )?;
     let recovery_code = Zeroizing::new(
         created
@@ -164,7 +183,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     )?;
     passed.push("module_enable".to_string());
 
-    expect_ok("lock_persist", verthys_lock_persist(state(app)).await)?;
+    expect_ok("lock_persist", verthys_lock_persist(app.clone(), state(app)).await)?;
     expect_ok("lock", verthys_lock(app.clone(), state(app)).await)?;
     /* 与前端 lockAll 同序：lock 只清会话守卫，worker_destroy 才终止子进程
      * 并把生命周期回到 Uninitialized；下一次 unlock 前必须重新 worker_init。 */
@@ -360,7 +379,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     }
     passed.push("rotate_run_commit".to_string());
 
-    expect_ok("lock_persist(final)", verthys_lock_persist(state(app)).await)?;
+    expect_ok("lock_persist(final)", verthys_lock_persist(app.clone(), state(app)).await)?;
     expect_ok("lock(final)", verthys_lock(app.clone(), state(app)).await)?;
     let _ = worker_destroy(state(app)).await;
     passed.push("cleanup".to_string());
@@ -395,6 +414,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
             vault_kf_str.clone(),
             None,
             Some(keyfile_str.clone()),
+            Some(create_grant(app, &vault_kf_str)?),
         )
         .await,
     )?;
@@ -405,7 +425,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
             .filter(|code| !code.is_empty())
             .ok_or_else(|| "keyfile 容器创建未返回恢复码".to_string())?,
     );
-    expect_ok("lock_persist(kf)", verthys_lock_persist(state(app)).await)?;
+    expect_ok("lock_persist(kf)", verthys_lock_persist(app.clone(), state(app)).await)?;
     expect_ok("lock(kf)", verthys_lock(app.clone(), state(app)).await)?;
     expect_ok("worker_destroy(kf)", worker_destroy(state(app)).await)?;
     expect_ok(
@@ -450,7 +470,7 @@ async fn run_e2e(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
     }
     passed.push("rotate_keyfile_attach".to_string());
 
-    expect_ok("lock_persist(kf-final)", verthys_lock_persist(state(app)).await)?;
+    expect_ok("lock_persist(kf-final)", verthys_lock_persist(app.clone(), state(app)).await)?;
     expect_ok("lock(kf-final)", verthys_lock(app.clone(), state(app)).await)?;
     let _ = worker_destroy(state(app)).await;
 

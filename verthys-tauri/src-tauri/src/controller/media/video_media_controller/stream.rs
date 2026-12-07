@@ -81,6 +81,7 @@ pub async fn video_stream_open(
     state: State<'_, AppState>,
     meta_id: u64,
 ) -> Result<VideoStreamOpen, String> {
+    crate::security::gateway::guard(&app, "video_stream_open").await?;
     require_unlocked(&app, &state, "video_stream_open")?;
     if meta_id == 0 {
         return Err("视频 ID 非法".to_string());
@@ -139,6 +140,16 @@ pub async fn video_stream_open(
         end_job(&app, &job_id).await;
         return Err(e);
     }
+    if let Err(error) = crate::security::gateway::issue_stream_grant(
+        &app,
+        &token,
+        crate::security::gateway::StreamDirection::Read,
+        None,
+    ) {
+        session::remove(&token);
+        end_job(&app, &job_id).await;
+        return Err(String::from(error));
+    }
 
     Ok(VideoStreamOpen {
         token: token.clone(),
@@ -158,9 +169,20 @@ pub async fn video_stream_close(
     app: tauri::AppHandle,
     token: String,
 ) -> Result<(), String> {
+    /* 先清理再返回 grant 错误：凭证过期或已吊销时如果提前返回，
+     * 会话表与 worker job 会失去唯一的清理入口，只能等锁定兜底。 */
+    let granted = crate::security::gateway::guard_stream(
+        &app,
+        "video_stream_close",
+        &token,
+        crate::security::gateway::StreamDirection::Read,
+    )
+    .await;
     if let Some(info) = session::remove(&token) {
+        crate::security::gateway::revoke_stream_grant(&app, &token);
         end_job(&app, &info.job_id).await;
     }
+    granted?;
     Ok(())
 }
 

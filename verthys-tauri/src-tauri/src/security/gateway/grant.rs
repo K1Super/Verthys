@@ -28,6 +28,27 @@ impl GrantId {
     pub fn get(self) -> u64 {
         self.0
     }
+
+    /// 从前端携带的原始编号恢复 grant id。
+    ///
+    /// 编号只用于一次查找，不保证存在；不存在等同 NotFound。
+    pub fn from_u64(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+/// stream 标识的稳定哈希键。
+///
+/// 流式命令的会话标识是字符串（32 位 hex、job id、视频令牌），
+/// GrantStore 以 u64 建索引；域分离哈希避免与路径哈希或数字 id 混淆。
+pub fn stream_key(raw: &str) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(b"verthys/gateway/stream");
+    hasher.update(raw.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(bytes)
 }
 
 impl fmt::Display for GrantId {
@@ -77,6 +98,12 @@ pub enum PathOperation {
     Append,
     Delete,
     Overwrite,
+    /// 仅用于记录“该路径由用户通过原生对话框选择过，可用于 unlock 续期”，
+    /// 不授予任何文件读写权限。
+    SelectUnlock,
+    /// 仅用于记录“该路径由用户通过原生对话框选择过，可用于 create 续期”，
+    /// 不授予任何文件读写权限。
+    SelectCreate,
 }
 
 impl PathOperation {
@@ -87,6 +114,8 @@ impl PathOperation {
             Self::Append => 1 << 2,
             Self::Delete => 1 << 3,
             Self::Overwrite => 1 << 4,
+            Self::SelectUnlock => 1 << 5,
+            Self::SelectCreate => 1 << 6,
         }
     }
 }
@@ -100,6 +129,8 @@ impl PathOps {
     pub const APPEND: Self = Self(PathOperation::Append.bit());
     pub const DELETE: Self = Self(PathOperation::Delete.bit());
     pub const OVERWRITE: Self = Self(PathOperation::Overwrite.bit());
+    pub const SELECT_UNLOCK: Self = Self(PathOperation::SelectUnlock.bit());
+    pub const SELECT_CREATE: Self = Self(PathOperation::SelectCreate.bit());
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -199,7 +230,9 @@ pub struct GrantStore<C: Clock = SystemClock> {
 
 impl GrantStore<SystemClock> {
     pub fn new(clock: SystemClock) -> Self {
-        Self::with_limits(clock, 8, 64, 64)
+        /* path 上限需覆盖一次多选导入的文件数；流式会话上限覆盖并发媒体
+         * 读取与导入导出。dialog 仍保持 8 个未消费上限。 */
+        Self::with_limits(clock, 8, 4096, 256)
     }
 }
 
@@ -370,6 +403,149 @@ impl<C: Clock> GrantStore<C> {
             return Err(GrantError::PathMismatch);
         }
         Ok(())
+    }
+
+    /// 按路径哈希匹配 path 凭证（不要求前端持有 grant id）。
+    ///
+    /// 原生对话框登记的路径授权以路径为唯一绑定；调用方只掌握路径，
+    /// 因此授权面是“该路径在有效期内被用户选择过，且 op 集合包含本次操作”。
+    /// 一次性凭证在命中后移除；过期凭证先清理再判定。
+    pub fn authorize_path_by_path(
+        &self,
+        path: &Path,
+        operation: PathOperation,
+        session_id: u64,
+    ) -> Result<(), GrantError> {
+        let now = self.clock.now();
+        let hash = PathHash::of(path);
+        let mut grants = self.lock();
+        grants.retain(|_, grant| now < grant.expires_at);
+
+        let mut saw_path = false;
+        let mut saw_session = false;
+        let mut matched: Option<(GrantId, bool)> = None;
+        for (id, grant) in grants.iter() {
+            if grant.path_hash != hash {
+                continue;
+            }
+            saw_path = true;
+            if let GrantKind::Path {
+                operations,
+                session_id: expected_session,
+                single_use,
+            } = grant.kind
+            {
+                if expected_session != session_id {
+                    continue;
+                }
+                saw_session = true;
+                if operations.contains(operation) {
+                    matched = Some((*id, single_use));
+                    break;
+                }
+            }
+        }
+
+        match matched {
+            Some((id, single_use)) => {
+                if single_use {
+                    grants.remove(&id);
+                }
+                Ok(())
+            }
+            None if !saw_path => Err(GrantError::NotFound),
+            None if !saw_session => Err(GrantError::SessionMismatch),
+            None => Err(GrantError::OperationMismatch),
+        }
+    }
+
+    /// 是否已存在覆盖指定路径与 op 集合的 path 凭证（不消费）。
+    ///
+    /// 用于 dialog grant 续期：只有用户在前 10 分钟内通过原生对话框
+    /// 选择过的同一路径才能换发新的 30 秒 unlock/create 凭证。
+    pub fn has_path_grant(&self, path: &Path, operation: PathOperation, session_id: u64) -> bool {
+        let now = self.clock.now();
+        let hash = PathHash::of(path);
+        let grants = self.lock();
+        grants.values().any(|grant| {
+            now < grant.expires_at
+                && grant.path_hash == hash
+                && matches!(
+                    grant.kind,
+                    GrantKind::Path {
+                        operations,
+                        session_id: expected_session,
+                        ..
+                    } if expected_session == session_id && operations.contains(operation)
+                )
+        })
+    }
+
+    /// 按 stream 键匹配 stream 凭证。
+    ///
+    /// 消费端命令通常只持有 stream id（job id/令牌/hex 会话标识），
+    /// 不重复携带路径；此处以 (session, stream, direction) 为授权面，
+    /// 若调用方提供了路径则额外校验路径哈希。
+    pub fn authorize_stream_key(
+        &self,
+        session_id: u64,
+        stream_key: u64,
+        direction: StreamDirection,
+        path: Option<&Path>,
+    ) -> Result<(), GrantError> {
+        let now = self.clock.now();
+        let mut grants = self.lock();
+        grants.retain(|_, grant| now < grant.expires_at);
+
+        let mut saw_stream = false;
+        let mut saw_session = false;
+        let mut saw_direction = false;
+        for grant in grants.values() {
+            if let GrantKind::Stream {
+                session_id: expected_session,
+                stream_id: expected_stream,
+                direction: expected_direction,
+            } = grant.kind
+            {
+                if expected_stream != stream_key {
+                    continue;
+                }
+                saw_stream = true;
+                if expected_session != session_id {
+                    continue;
+                }
+                saw_session = true;
+                if expected_direction != direction {
+                    continue;
+                }
+                saw_direction = true;
+                if let Some(path) = path {
+                    if grant.path_hash != PathHash::of(path) {
+                        continue;
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        match (saw_stream, saw_session, saw_direction) {
+            (false, _, _) => Err(GrantError::NotFound),
+            (true, false, _) => Err(GrantError::SessionMismatch),
+            (true, true, false) => Err(GrantError::DirectionMismatch),
+            (true, true, true) => Err(GrantError::PathMismatch),
+        }
+    }
+
+    /// 清除全部 path 与 stream 凭证（会话切换时调用）。
+    ///
+    /// dialog 凭证绑定路径与操作、不绑定会话，保留到消费或过期。
+    pub fn clear_path_and_stream(&self) -> usize {
+        let mut grants = self.lock();
+        let before = grants.len();
+        grants.retain(|_, grant| {
+            matches!(grant.kind, GrantKind::Dialog { .. })
+        });
+        before - grants.len()
     }
 
     pub fn revoke(&self, id: GrantId) -> bool {
@@ -764,8 +940,32 @@ mod tests {
     }
 
     #[test]
-    fn prune_expired_removes_only_expired_grants() {
+    fn stream_grant_expires_and_cannot_be_extended() {
         let (clock, store) = store();
+        let path = path("C:\\Users\\a\\out.bin");
+        let key = stream_key("job-a");
+        store
+            .issue_stream(&path, 7, key, StreamDirection::Write, Duration::from_secs(10))
+            .unwrap();
+        clock.advance(Duration::from_secs(11));
+        assert_eq!(
+            store.authorize_stream_key(7, key, StreamDirection::Write, None),
+            Err(GrantError::NotFound)
+        );
+        assert_eq!(
+            store.authorize_stream_key(7, key, StreamDirection::Write, None),
+            Err(GrantError::NotFound)
+        );
+    }
+
+    #[test]
+    fn stream_key_is_domain_separated_and_stable() {
+        assert_eq!(stream_key("alpha"), stream_key("alpha"));
+        assert_ne!(stream_key("alpha"), stream_key("beta"));
+    }
+
+    #[test]
+    fn prune_expired_removes_only_expired_grants() {        let (clock, store) = store();
         let short = store
             .issue_dialog(
                 &path("C:\\vault\\a.verthys"),

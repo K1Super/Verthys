@@ -28,7 +28,7 @@
  *      - 检测到威胁时直接通过 AppState::set_session(None) 销毁 Worker
  *      - 前端事件仅作为辅助通知，后端强制措施先于前端执行
  *   6. 进程完整性监控，防止巡检被注入或终止
- *      - SetProcessMitigationPolicy 启用 ProcessSignaturePolicy / ProcessImageLoadPolicy
+ *      - host Tier-1 在启动早期由 security::hardening 应用；本模块只承担巡检
  *   7. catch_unwind 包裹单次巡检，防 panic 退出
  *      - 单次扫描 panic 不会导致线程退出，看门狗仍可恢复
  *   8. 完整校验抽样复核

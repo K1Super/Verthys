@@ -16,7 +16,7 @@
  * - persistVerthys + 返回值检查 + setModuleCache 更新缓存
  */
 import { ref, onScopeDispose, type ShallowRef } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import {
   checkDiskSpace,
   photoImportCancel,

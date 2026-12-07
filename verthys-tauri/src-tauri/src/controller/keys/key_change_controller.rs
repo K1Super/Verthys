@@ -66,6 +66,7 @@ pub async fn verthys_change_global_key(
     new_bin_data_b64: String,
     new_bin_password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_change_global_key").await?;
     let old_password = Zeroizing::new(old_password);
     let old_bin_data_b64 = Zeroizing::new(old_bin_data_b64);
     let old_bin_password = Zeroizing::new(old_bin_password);

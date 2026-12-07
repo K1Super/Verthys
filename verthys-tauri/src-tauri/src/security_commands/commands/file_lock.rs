@@ -31,6 +31,7 @@ pub async fn security_harden_private_dir(
     state: State<'_, SecurityState>,
     logical_id: String,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "security_harden_private_dir").await?;
     // 解析逻辑路径
     let dir = resolve_logical_path(&app, &logical_id)?;
     let dir_str = dir.to_string_lossy().to_string();

@@ -21,6 +21,7 @@ use crate::util::audit_log::{AuditEventType, AuditResult};
 
 use crate::security_commands::audit::write_security_audit;
 use crate::security_commands::auth::require_session_authorized;
+use crate::security_commands::preset_persistence::read_preset_persist;
 use crate::security_commands::responses::SecurityResult;
 use crate::security_commands::state::{lock_session_guard_or_recover, SecurityState};
 
@@ -71,6 +72,21 @@ pub(crate) fn notify_runtime_guards(app_state: &AppState, suspend_lock: bool) {
     }
 }
 
+/// 释放与 worker 会话生命周期不一致的宿主会话资源。
+///
+/// 外部锁定路径不经过 `verthys_lock`，必须显式清空容器会话守卫与文件锁，
+/// 否则网关会把锁定态误判为 Unlocked。
+fn release_vestigial_session(state: &AppState) {
+    if let Some(guard) = state.lock_verthys_session().take() {
+        log::info!("[session_guard] 外部锁定清理 VerthysSessionGuard");
+        drop(guard);
+    }
+    if let Some(lock) = state.lock_verthys_file().take() {
+        log::info!("[session_guard] 外部锁定清理 verthys_file_lock");
+        drop(lock);
+    }
+}
+
 /// 系统事件触发的同步锁定序列：请求 worker 锁库（3s 上限）→ 销毁 worker
 /// 会话（进程消亡即密钥消亡）→ 通知前端重置密钥视图。
 ///
@@ -90,6 +106,11 @@ pub(crate) async fn perform_external_lock(app: tauri::AppHandle, reason: &'stati
     }
 
     let state = app.state::<AppState>();
+    /* 无论 worker 会话是否仍存在，外部锁定都必须先让容器会话失效：
+     * 网关以 VerthysSessionGuard 判定解锁态，残留 guard 会让锁定后的
+     * S/W 命令继续通过前置检查。 */
+    release_vestigial_session(&state);
+    crate::security::gateway::on_lock(&app);
     if !state.has_session() {
         log::info!("[session_guard] 外部锁定事件 {} 到达时无活动会话", reason);
         EXTERNAL_LOCK_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -120,6 +141,7 @@ pub(crate) async fn perform_external_lock(app: tauri::AppHandle, reason: &'stati
             e
         ),
     }
+    release_vestigial_session(&state);
 
     /* 3. 宿主侧残留收口：轮换取消状态与剪贴板明文不得跨锁定残留。 */
     crate::service::vault_rotate::reset_on_lock();
@@ -151,6 +173,7 @@ pub fn security_session_start(
     state: State<SecurityState>,
     app_state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_sync(&app, "security_session_start")?;
     // 获取主窗口 HWND（必须成功，不静默忽略）
     let hwnd = app
         .get_webview_window("main")
@@ -206,6 +229,7 @@ pub fn security_session_stop(
     state: State<SecurityState>,
     app_state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard_sync(&app, "security_session_stop")?;
     let mut guard = lock_session_guard_or_recover(&state)?;
     guard.stop();
 
@@ -226,6 +250,41 @@ pub fn security_session_stop(
     Ok(())
 }
 
+/// 宿主锁定序列内部调用：停止会话守卫，不要求原生确认。
+///
+/// 与 IPC 命令 `security_session_stop` 的区别：本函数不暴露给 WebView，
+/// 由 `verthys_lock` 在容器会话销毁后调用。锁定后停止守卫不构成安全降级
+/// （容器已锁定，且下次解锁会重新启动守卫），因此不弹确认框。
+pub(crate) fn stop_session_guard_host(app: &tauri::AppHandle) {
+    let state = app.state::<SecurityState>();
+    let outcome = lock_session_guard_or_recover(&state);
+    match outcome {
+        Ok(mut guard) => guard.stop(),
+        Err(error) => log::warn!("[verthys_lock] 停止会话守卫失败（不影响锁定）: {error}"),
+    }
+}
+
+/// 会话硬化请求是否与受信 CUSTOM 特性一致（幂等恢复，不构成保护变更）。
+///
+/// 系统挂起锁定不向自定义档暴露，因此要求 `suspend_lock=false`；
+/// 非 CUSTOM 档或读取失败一律返回 false，强制走原生确认。
+fn hardening_matches_persisted(
+    app: &tauri::AppHandle,
+    suspend_lock: bool,
+    clipboard_monitor: bool,
+) -> bool {
+    if suspend_lock {
+        return false;
+    }
+    match read_preset_persist(app) {
+        Ok(Some(persisted)) if persisted.code == 3 => persisted
+            .custom_features
+            .map(|features| features.clip_clear_on_lock == clipboard_monitor)
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// 设置会话硬化开关（显示器关闭锁定 / 剪贴板监听）
 ///
 /// 系统挂起（PBT_APMSUSPEND）现恒触发锁库，不受本开关控制：挂起窗口
@@ -242,6 +301,16 @@ pub fn security_session_set_hardening(
     suspend_lock: bool,
     clipboard_monitor: bool,
 ) -> Result<SecurityResult, String> {
+    /* CUSTOM 档恢复链幂等：剪贴板监听与受信自定义特性一致时，本次调用
+     * 不改变保护级别，可跳过原生确认。 */
+    if hardening_matches_persisted(&app, suspend_lock, clipboard_monitor) {
+        crate::security::gateway::guard_sync_skip_confirm(
+            &app,
+            "security_session_set_hardening",
+        )?;
+    } else {
+        crate::security::gateway::guard_sync(&app, "security_session_set_hardening")?;
+    }
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(
             &app,

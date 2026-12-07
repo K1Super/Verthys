@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
   showError: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
+vi.mock("../../lib/ipc/dialog", () => ({ open: mocks.open }));
 vi.mock("../../lib/verthys", () => ({
   verthysKeyfileStatus: mocks.verthysKeyfileStatus,
   verthysResealDevice: mocks.verthysResealDevice,

@@ -27,6 +27,8 @@
 #[path = "guard/app_feature_gate.rs"]
 pub mod app_feature_gate;
 pub mod gateway;
+#[path = "hardening/process.rs"]
+pub mod hardening;
 #[path = "patrol/background_patrol/mod.rs"]
 pub mod background_patrol;
 #[path = "response/brute_force.rs"]

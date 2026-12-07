@@ -109,6 +109,7 @@ pub async fn photo_export_start(
     catalog: Option<super::catalog::CatalogInput>,
     on_progress: Channel<PhotoExportProgress>,
 ) -> Result<PhotoExportResult, String> {
+    crate::security::gateway::guard_optional_path(&app, "photo_export_start", Some(dest.as_str()), crate::security::gateway::PathOperation::Write).await?;
     let started = Instant::now();
     let total = ids.len() as u64;
     if let Err(msg) = require_unlocked(&app, &state, "photo_export_start") {
@@ -209,11 +210,32 @@ pub async fn photo_export_start(
         }
     };
 
+    if let Err(error) = crate::security::gateway::issue_stream_grant(
+        &app,
+        &job_id,
+        crate::security::gateway::StreamDirection::Write,
+        Some(&dest),
+    ) {
+        state.finish_data_plane_job(&job_id);
+        let code = error.code();
+        return Ok(PhotoExportResult {
+            ok: false,
+            exported: 0,
+            failed: Vec::new(),
+            total,
+            elapsed_ms: 0,
+            cancelled: false,
+            error: Some(String::from(error)),
+            error_code: Some(code.to_string()),
+        });
+    }
+
     let result = run_export(
         &app, &job_id, cancel, ids, format, dest, token, catalog, on_progress, started,
     )
     .await;
     state.finish_data_plane_job(&job_id);
+    crate::security::gateway::revoke_stream_grant(&app, &job_id);
     Ok(result)
 }
 
@@ -845,9 +867,17 @@ pub async fn photo_export_cancel(
     if !job_id.starts_with("photo-") {
         return Ok(());
     }
+    crate::security::gateway::guard_stream(
+        &app,
+        "photo_export_cancel",
+        &job_id,
+        crate::security::gateway::StreamDirection::Write,
+    )
+    .await?;
     if let Some(flag) = state.data_plane_job_cancel_flag(&job_id) {
         flag.store(true, Ordering::SeqCst);
     }
+    crate::security::gateway::revoke_stream_grant(&app, &job_id);
     tauri::async_runtime::spawn(async move {
         let _ = send_worker(
             &app,

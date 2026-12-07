@@ -166,7 +166,7 @@ import { onMounted, ref, watch } from "vue";
 import ActionTerminal from "../security/ActionTerminal.vue";
 import SfActionNode from "../security/SfActionNode.vue";
 import SpectrumSubPanel from "../security/SpectrumSubPanel.vue";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../../lib/ipc/dialog";
 import {
   verthysKeyfileStatus,
   verthysKeyfileEnable,

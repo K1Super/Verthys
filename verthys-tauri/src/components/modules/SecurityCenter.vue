@@ -314,7 +314,7 @@ import {
   verthysResetKernelDegradedAudit,
   preloadWorker, workerDestroy,
 } from "../../lib/verthys";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../../lib/ipc/dialog";
 import KeyEditDialog from "../dialogs/KeyEditDialog.vue";
 import DisableVerifyDialog from "../dialogs/DisableVerifyDialog.vue";
 import SecurePcrDialog from "../dialogs/SecurePcrDialog.vue";

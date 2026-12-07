@@ -39,6 +39,15 @@ pub fn handle_protocol(app: &tauri::AppHandle, request: Request<Vec<u8>>) -> Res
     let Some(info) = session::get(&token) else {
         return not_found();
     };
+    /* 每次 Range 读取都复核 stream grant：12 小时 TTL 到期、会话切换或
+     * 主动吊销后，即使令牌仍在会话表中也不得继续读出明文。 */
+    if !crate::security::gateway::stream_grant_valid(
+        app,
+        &token,
+        crate::security::gateway::StreamDirection::Read,
+    ) {
+        return not_found();
+    }
 
     let range_header = request
         .headers()

@@ -21,6 +21,7 @@ pub async fn updater_begin_lock(
     state: State<'_, UpdaterState>,
     update_id: String,
 ) -> Result<gate::ChallengeView, UpdaterError> {
+    crate::security::gateway::guard(&app, "updater_begin_lock").await?;
     let _operation = state.operation.try_lock().map_err(|_| busy_error())?;
     let (session_snapshot, prepared_sha) = {
         let inner = inner_lock(&state);
@@ -84,6 +85,7 @@ pub fn updater_confirm_lock(
     challenge: String,
     outcome: LockOutcome,
 ) -> Result<gate::ReceiptView, UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_confirm_lock")?;
     let _operation = state.operation.try_lock().map_err(|_| busy_error())?;
     let mut inner = inner_lock(&state);
     let Some(current) = inner
@@ -167,7 +169,11 @@ pub fn updater_confirm_lock(
 
 /// 放弃当前锁库挑战；保留已准备字节，允许重新走锁库流程。
 #[tauri::command]
-pub fn updater_abort_lock(state: State<'_, UpdaterState>) -> Result<(), UpdaterError> {
+pub fn updater_abort_lock(
+    app: AppHandle,
+    state: State<'_, UpdaterState>,
+) -> Result<(), UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_abort_lock")?;
     let _operation = state.operation.try_lock().map_err(|_| busy_error())?;
     let mut inner = inner_lock(&state);
     inner.challenge = None;
@@ -183,6 +189,7 @@ pub fn updater_install(
     update_id: String,
     receipt: String,
 ) -> Result<(), UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_install")?;
     let _operation = state.operation.try_lock().map_err(|_| busy_error())?;
     let state_ref: &UpdaterState = &state;
     let generation = state_ref.generation.load(Ordering::SeqCst);
@@ -308,6 +315,7 @@ pub fn updater_install(
 /// 取消更新：下载在途时立即中断；检查、锁库与安装移交必须串行完成，不接受取消。
 #[tauri::command]
 pub fn updater_cancel(app: AppHandle, state: State<'_, UpdaterState>) -> Result<(), UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_cancel")?;
     let state_ref: &UpdaterState = &state;
     let slot = cancel_lock(state_ref).take();
     // 下载在途时立即中断；没有取消槽说明正处于检查、锁库或安装移交，
@@ -335,9 +343,11 @@ pub fn updater_cancel(app: AppHandle, state: State<'_, UpdaterState>) -> Result<
 /// 设置/清除“禁止关闭”临界区；由前端在锁库与安装移交期间调用。
 #[tauri::command]
 pub fn updater_set_critical(
+    app: AppHandle,
     state: State<'_, UpdaterState>,
     active: bool,
 ) -> Result<(), UpdaterError> {
+    crate::security::gateway::guard_sync(&app, "updater_set_critical")?;
     state.set_critical(active);
     Ok(())
 }

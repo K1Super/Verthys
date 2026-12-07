@@ -24,10 +24,31 @@ pub async fn verthys_clear_global_key(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_clear_global_key").await?;
+    clear_global_key_inner(&app, state.inner()).await
+}
+
+/// 失败补偿专用：清理未完成初始化的 GMK，不弹原生确认。
+///
+/// 与用户可见的清零共用实现；区别只在策略层（幂等补偿、不删除记录、
+/// 不清除可用密钥），由前端在初始化失败链中调用。
+#[tauri::command]
+pub async fn verthys_clear_global_key_auto(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_clear_global_key_auto").await?;
+    clear_global_key_inner(&app, state.inner()).await
+}
+
+async fn clear_global_key_inner(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<VerthysResponse, String> {
     log::info!("[verthys_clear_global_key] 清零 worker 内存中的 GMK");
 
     /* 与改钥/派生/验证互斥：清零与改钥交错会清掉刚换入的新 GMK 槽。 */
-    let Some(_key_op_guard) = acquire_key_op(state.inner(), "clear_global_key") else {
+    let Some(_key_op_guard) = acquire_key_op(state, "clear_global_key") else {
         return Ok(VerthysResponse::err("clear_global_key", KEY_OP_BUSY_MESSAGE));
     };
 
@@ -40,7 +61,7 @@ pub async fn verthys_clear_global_key(
         .map_err(|e| {
             log::error!("[verthys_clear_global_key] send 失败: {}", e);
             write_key_audit(
-                &app,
+                app,
                 AuditEventType::KeyClear,
                 AuditResult::Failure,
                 Some(format!("worker 通信失败: {}", e)),
@@ -55,10 +76,10 @@ pub async fn verthys_clear_global_key(
             crate::util::log_sanitizer::json_log_summary(&resp_json, &["op"])
         );
         write_key_audit(
-            &app,
+            app,
             AuditEventType::KeyClear,
             AuditResult::Failure,
-            Some(format!("响应解析失败: {}", e)),
+            Some("响应解析失败".into()),
         );
         "清零密钥失败".to_string()
     })?;
@@ -66,11 +87,11 @@ pub async fn verthys_clear_global_key(
     if resp.ok {
         state.key_lifecycle.transition_to_locked_from_unlocked();
         log::info!("[verthys_clear_global_key] GMK 已清零，状态已转移为 Locked");
-        write_key_audit(&app, AuditEventType::KeyClear, AuditResult::Success, None);
+        write_key_audit(app, AuditEventType::KeyClear, AuditResult::Success, None);
     } else {
         log::warn!("[verthys_clear_global_key] GMK 清零失败: {:?}", resp.error);
         write_key_audit(
-            &app,
+            app,
             AuditEventType::KeyClear,
             AuditResult::Failure,
             resp.error.clone(),
@@ -102,9 +123,11 @@ pub async fn verthys_clear_global_key(
 ///   - 不记录审计日志（非敏感操作，状态修正非用户意图）
 #[tauri::command]
 pub async fn verthys_reconcile_key_presence(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     has_global_key: bool,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_reconcile_key_presence").await?;
     let prev = state.key_lifecycle.current_state();
     /* 降级保护：Unlocked 表示 worker 内存已持有可用 GMK。允许此状态下把
      * 生命周期改成 NoKey，会让后续 derive 通过 NoKey 校验并覆盖既有 GMK
@@ -134,12 +157,30 @@ pub async fn verthys_reconcile_key_presence(
 /// 连续失败后调用，保证不残留中间态死锁；任何状态下调用均幂等。
 #[tauri::command]
 pub async fn verthys_reset_global_key_state(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_reset_global_key_state").await?;
+    reset_global_key_state_inner(state.inner()).await
+}
+
+/// 失败补偿专用强制复位：与用户可见命令共用实现，不弹原生确认。
+#[tauri::command]
+pub async fn verthys_reset_global_key_state_auto(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_reset_global_key_state_auto").await?;
+    reset_global_key_state_inner(state.inner()).await
+}
+
+async fn reset_global_key_state_inner(
+    state: &AppState,
 ) -> Result<VerthysResponse, String> {
     /* 与 derive / verify / clear 共用同一把密钥操作锁：复位流程包含
      * clear_global_key 转发，若与派生并发，状态机与 worker GMK 槽可能
      * 分别落在不同代际。 */
-    let Some(_key_op_guard) = acquire_key_op(state.inner(), "reset_global_key_state") else {
+    let Some(_key_op_guard) = acquire_key_op(state, "reset_global_key_state") else {
         return Ok(VerthysResponse::err(
             "reset_global_key_state",
             KEY_OP_BUSY_MESSAGE,

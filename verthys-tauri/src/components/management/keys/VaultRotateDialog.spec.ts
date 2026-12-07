@@ -36,7 +36,7 @@ vi.mock("../../../lib/verthys", () => ({
   verthysV4RotateAbort: mocks.abort,
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: mocks.save, open: mocks.open }));
+vi.mock("../../../lib/ipc/dialog", () => ({ save: mocks.save, open: mocks.open }));
 
 const suppression = vi.hoisted(() => ({ setSessionLockSuppressed: vi.fn() }));
 vi.mock("../../../session/security-session", () => ({

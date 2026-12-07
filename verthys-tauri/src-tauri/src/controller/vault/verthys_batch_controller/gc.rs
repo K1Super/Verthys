@@ -44,6 +44,31 @@ pub async fn verthys_gc_orphan_chunks(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_gc_orphan_chunks").await?;
+    gc_orphan_chunks_impl(app, state).await
+}
+
+/// 自动孤儿块回收（删除/导入完成后的后台清理）。
+///
+/// 与用户手动入口的区别：本命令只删除无任何 meta 引用的块记录，
+/// 不改变密钥、授权或策略，不需要原生确认；仍经会话与受限模式闸门。
+#[tauri::command]
+pub async fn verthys_gc_orphan_chunks_auto(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_gc_orphan_chunks_auto").await?;
+    gc_orphan_chunks_impl(app, state).await
+}
+
+/// 宿主内部 GC 实现（不经过网关）。
+///
+/// 照片还原与清藏导入在完成落库后自动调用；这些路径不是用户发起的
+/// 独立敏感操作，不应弹出原生确认。IPC 入口仍经 guard 与确认。
+pub(crate) async fn gc_orphan_chunks_impl(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VerthysResponse, String> {
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::GC_ORPHAN_CHUNKS) {
         return Ok(VerthysResponse::err(cmd::GC_ORPHAN_CHUNKS, &msg));

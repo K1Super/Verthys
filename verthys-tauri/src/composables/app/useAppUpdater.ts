@@ -8,7 +8,7 @@
 import { readonly, ref } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save } from "../../lib/ipc/dialog";
 import { markUpdaterCritical } from "./updater-critical";
 import type { LockOutcome as SessionLockOutcome } from "../../session/security-session";
 

@@ -143,6 +143,7 @@ pub(crate) async fn verthys_unlock_recovery(
         Ok(guard) => {
             let mut session_guard = state.lock_verthys_session();
             *session_guard = Some(guard);
+            crate::security::gateway::on_unlock_success(&app);
             log::info!(
                 "[verthys_unlock_recovery] VerthysSessionGuard 已创建（session={}）",
                 session_id
@@ -216,6 +217,7 @@ pub async fn verthys_recovery_rotate(
     state: State<'_, AppState>,
     old_recovery_code: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_recovery_rotate").await?;
     if let Err(msg) = require_unlocked(&app, &state, "recovery_rotate") {
         return Ok(VerthysResponse::err("v4_recovery_rotate", &msg));
     }

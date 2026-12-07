@@ -30,6 +30,7 @@ pub async fn security_cleanup_recent(
     app: tauri::AppHandle,
     state: State<'_, SecurityState>,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "security_cleanup_recent").await?;
     // spawn_blocking 执行阻塞式 I/O
     let result = tokio::task::spawn_blocking(clear_recent_records)
         .await
@@ -77,6 +78,7 @@ pub async fn security_secure_delete(
     file_name: String,
     mode: String,
 ) -> Result<(), String> {
+    crate::security::gateway::guard(&app, "security_secure_delete").await?;
     // 解析逻辑路径
     let base_dir = resolve_logical_path(&app, &logical_id)?;
 
@@ -150,6 +152,7 @@ pub async fn security_cleanup_crash_residue(
     app: tauri::AppHandle,
     state: State<'_, SecurityState>,
 ) -> Result<usize, String> {
+    crate::security::gateway::guard(&app, "security_cleanup_crash_residue").await?;
     // 从受信上下文获取临时目录
     let temp_dir = resolve_logical_path(&app, LOGICAL_TEMP_DIR)?;
     let temp_dir_str = temp_dir.to_string_lossy().to_string();

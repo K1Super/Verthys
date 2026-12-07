@@ -74,6 +74,7 @@ pub fn security_add_trusted_path(
     app_state: State<'_, crate::state::AppState>,
     path: String,
 ) -> Result<SecurityResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_add_trusted_path")?;
     // 授权检查：白名单变更需已解锁的会话
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(
@@ -120,6 +121,7 @@ pub fn security_clear_trusted_paths(
     state: State<SecurityState>,
     app_state: State<'_, crate::state::AppState>,
 ) -> Result<SecurityResult, String> {
+    crate::security::gateway::guard_sync(&app, "security_clear_trusted_paths")?;
     // 授权检查：白名单变更需已解锁的会话
     if let Err(msg) = require_session_authorized(&app_state) {
         write_security_audit(

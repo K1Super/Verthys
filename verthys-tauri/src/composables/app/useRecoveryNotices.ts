@@ -12,7 +12,7 @@
  * 切换模块后无法恢复重绑与轮换入口。
  */
 import { computed, ref, watch } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open } from "../../lib/ipc/dialog";
 import { keyState, bumpVerthysState } from "../../state/key_state";
 import { verthysKeyfileStatus, verthysResealDevice } from "../../lib/verthys";
 import { loadModuleKeyStatus } from "../../key/module-auth";

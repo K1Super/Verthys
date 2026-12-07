@@ -40,6 +40,7 @@ pub async fn verthys_rollback_anchor_release_batch(
     uuids: Vec<String>,
     confirm: bool,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rollback_anchor_release_batch").await?;
     const MAX_BATCH: usize = 64;
     if !confirm {
         let mut resp =
@@ -107,6 +108,7 @@ pub async fn verthys_rollback_anchor_scan(
     peek: Option<bool>,
     on_progress: Channel<AnchorScanProgress>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rollback_anchor_scan").await?;
     let config_dir = get_state_dir(&app)?;
     if peek.unwrap_or(false) {
         let _guard = SCAN_LOCK.lock().await;
@@ -154,7 +156,10 @@ pub async fn verthys_rollback_anchor_scan(
 
 /// 请求停止正在进行的扫描；扫描线程在下一个目录项边界退出并保留已完成证据。
 #[tauri::command]
-pub async fn verthys_rollback_anchor_scan_cancel() -> Result<VerthysResponse, String> {
+pub async fn verthys_rollback_anchor_scan_cancel(
+    app: AppHandle,
+) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rollback_anchor_scan_cancel").await?;
     SCAN_CANCEL.store(true, Ordering::SeqCst);
     Ok(VerthysResponse::ok("rollback_anchor_scan_cancel"))
 }
@@ -165,6 +170,7 @@ pub async fn verthys_rollback_anchor_scan_forget_root(
     app: AppHandle,
     path: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_rollback_anchor_scan_forget_root").await?;
     let config_dir = get_state_dir(&app)?;
     let _guard = SCAN_LOCK.lock().await;
     let mut store = load_store(&config_dir);

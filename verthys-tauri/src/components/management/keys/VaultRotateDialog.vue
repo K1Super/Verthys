@@ -270,7 +270,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import CosmicOverlay from "../../common/cosmic/CosmicOverlay.vue";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../../lib/ipc/dialog";
 import { MODULE_LABELS, MODULE_IDS } from "../../../constants/key_manager_const";
 import type { ModuleId } from "../../../types/key_manager";
 import { getCurrentVerthysPath } from "../../../state/key_state";

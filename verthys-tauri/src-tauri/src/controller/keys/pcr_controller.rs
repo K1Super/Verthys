@@ -51,6 +51,7 @@ pub async fn verthys_pcr_enable(
     pcr_select: u32,
     recovery_code: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_pcr_enable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "pcr_enable") {
         return Ok(VerthysResponse::err("v4_pcr_enable", &msg));
     }
@@ -75,6 +76,7 @@ pub async fn verthys_pcr_disable(
     state: State<'_, AppState>,
     recovery_code: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_pcr_disable").await?;
     if let Err(msg) = require_unlocked(&app, &state, "pcr_disable") {
         return Ok(VerthysResponse::err("v4_pcr_disable", &msg));
     }
@@ -95,6 +97,7 @@ pub async fn verthys_pcr_reseal(
     state: State<'_, AppState>,
     recovery_code: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_pcr_reseal").await?;
     if let Err(msg) = require_unlocked(&app, &state, "pcr_reseal") {
         return Ok(VerthysResponse::err("v4_pcr_reseal", &msg));
     }

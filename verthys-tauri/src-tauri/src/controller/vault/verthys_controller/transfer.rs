@@ -29,6 +29,7 @@ pub async fn verthys_export(
     export_path: String,
     password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard_optional_path(&app, "verthys_export", Some(export_path.as_str()), crate::security::gateway::PathOperation::Write).await?;
     let _io = state.io_guard();
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, "export") {
@@ -69,6 +70,7 @@ pub async fn verthys_import(
     import_path: String,
     password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard_optional_path(&app, "verthys_import", Some(import_path.as_str()), crate::security::gateway::PathOperation::Read).await?;
     let _io = state.io_guard();
     if let Err(msg) = require_unlocked(&app, &state, "import") {
         return Ok(VerthysResponse::err("import", &msg));

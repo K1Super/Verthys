@@ -15,7 +15,7 @@
  * - 导出文件名经 sanitizeFileName 净化 + uniqueFileName 批次内唯一化
  */
 import { ref, computed, watch, onScopeDispose, type ShallowRef } from "vue";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "../../lib/ipc/dialog";
 import { photoExportStart } from "../../lib/verthys";
 import {
   packVenc, estimateVencTotalBytes, toLightMeta,

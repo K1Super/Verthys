@@ -48,6 +48,7 @@ pub async fn verthys_add_records_batch(
     records: Vec<BatchRecordInput>,
     on_progress: tauri::ipc::Channel<ImportBatchProgress>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_add_records_batch").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::ADD_RECORDS_BATCH) {
         return Ok(VerthysResponse::err(cmd::ADD_RECORDS_BATCH, &msg));
@@ -126,6 +127,7 @@ pub async fn verthys_add_chunk_batch(
     state: State<'_, AppState>,
     chunks: Vec<ChunkBlob>,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_add_chunk_batch").await?;
     // 数据域统一解锁态闸门：未解锁直接拒绝（审计 Denied 已写入）
     if let Err(msg) = require_unlocked(&app, &state, cmd::ADD_CHUNK_BATCH) {
         return Ok(VerthysResponse::err(cmd::ADD_CHUNK_BATCH, &msg));

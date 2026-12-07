@@ -32,6 +32,7 @@ pub async fn verthys_derive_and_store_global_key(
     bin_data_b64: String,
     bin_password: String,
 ) -> Result<VerthysResponse, String> {
+    crate::security::gateway::guard(&app, "verthys_derive_and_store_global_key").await?;
     let password = Zeroizing::new(password);
     let bin_data_b64 = Zeroizing::new(bin_data_b64);
     let bin_password = Zeroizing::new(bin_password);

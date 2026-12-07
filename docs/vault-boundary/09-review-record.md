@@ -885,3 +885,191 @@ Rust 测试（src-tauri 与 worker 全量）、`clippy -D warnings`、前端 vit
 - P2b 接线完成后删除 gateway 的 `dead_code` 豁免。
 
 **P2a 裁决**：通过（P2a 范围内）。P2 阶段门禁仍需 P2b 完成 G-01 至 G-19 后签署。
+
+### 12.17 P2b 授权、确认与配额运行时接线（2026-12-07）
+
+范围：`gateway/{runtime,guard,audit,confirm}.rs` 与 `grant/quota/authorize` 扩展、`security_commands/commands/dialog.rs`、约 120 个命令入口的 guard 接线，以及前端 `src/lib/ipc/dialog.ts` 与 unlock/create/会话调用点迁移。目标为 08 §4.2 P2b-1 至 P2b-8；`policy.toml` 由 164 条扩至 170 条，`classification.md` 由 85 条扩至 88 条。
+
+#### 12.17.1 证据
+
+| 项 | 结果 |
+| --- | --- |
+| 策略一致性 | `policy.toml` 170 = `generate_handler!` 170 = `permissions/app.toml` allow 170；GATE-04/05/11/12 `-Enforce` PASS=4 |
+| 分类台账 | 88 条 S/W；GATE-11 字段逐行比对 PASS |
+| Rust 回归 | `cargo check --lib` PASS；`cargo check --lib --features e2e_rotate` PASS；`cargo clippy --all-targets -- -D warnings` PASS；`cargo test --lib` 755 passed / 0 failed / 2 ignored |
+| 前端回归 | `npx vue-tsc --noEmit` PASS；`npx vitest run` 106 files / 1075 tests PASS；`npm run build` PASS（devtools 排除校验 PASS） |
+| 本地 CI | `ci/run_ci.ps1` PASS；第一级 42 条 `println!/eprintln!` 警告为既有非阻断项，第二级 AST 0 错误 |
+| grant 单测 | dialog 必填/一次性/操作绑定/过期；path 换路径拒绝；stream 换 stream/方向拒绝；续期要求 10 分钟选择记录且按 unlock/create 分域 |
+| 受限模式单测 | `restricted_policy_denies_file_and_sensitive_classes`、`restricted_state_blocks_unlock_and_export` PASS |
+| 审计顺序 | `verthys_scan_open/next`、`verthys_scan_summary_open/next` 的配额扣减先于 Success 审计；拒绝时写 Failure 并关闭游标 |
+
+#### 12.17.2 独立复审与处置
+
+两路独立复审在首轮接线后提出以下问题，均已处置并复验：
+
+- 严重：external lock 未清除 `VerthysSessionGuard`，残留 path/stream grant 与文件锁；改为 `release_vestigial_session` + `on_lock`。
+- 严重：日志导出使用 `PathOperation::Read`，与写审计不一致；改为 `Write`。
+- 严重：G-06 可经 `scan_open`、`enumerate_records_stream` 绕过；已按返回条数逐批 `charge_records`。
+- 严重：keyfile 失败重试复用已消费 dialog grant；改为重试前 `verthys_dialog_renew`，create 选择同时登记 READ 记录。
+- 一般：视频 Range 请求未复查 stream grant；每个 Range 前调用 `stream_grant_valid`。
+- 一般：`append_user_file_chunk` 声明配额但实现跳过；已移除 append 的 `file_write_ops`，流式写入会话只在开始时计一次。
+- 一般：`renew` 只校验共享 SELECT 位，unlock 选择可用于 create；已拆为 `SelectUnlock`/`SelectCreate` 分域。
+- 一般：`scan_open` 先写 Success 审计再扣配额；已把扣减移到审计之前，拒绝时关闭游标并写 Failure。
+- 一般（接受）：`skip_confirm` 只与持久化配置比对；持久化配置即权威状态，运行时无独立来源，不另建缓存。
+
+#### 12.17.3 第二轮复审与处置
+
+第二轮两路独立复审在修复后再次给出严重项，已逐条处置：
+
+- 严重：create 命中已存在文件回退 unlock 时复用 create grant 必失败；改为续期失败时重新走 `openForUnlock` 原生选择器换取 unlock grant，并补两条前端用例（成功重选、取消重选）。
+- 严重：`e2e_rotate` 特性仍按旧签名调用 `verthys_create` / `verthys_lock_persist`；已补 dialog grant 与 `app` 实参，`cargo check --features e2e_rotate` 可编译（未运行该 E2E）。
+- 严重：全局密钥初始化失败补偿调用 `confirm=true` 命令，自动链会弹原生确认且取消被吞；新增 `verthys_clear_global_key_auto`（sensitive）与 `verthys_reset_global_key_state_auto`（write），均 `confirm=false`、`reduces_protection=false`，前端补偿链改用 auto 入口，用户可见入口仍确认。
+- 一般：读取配额超限确认后 `reset_session` 连带清空同会话写入计数；新增 `reset_session_kind`，只重置 `session_read_records`。
+- 一般：`unlock_failures` 只有超限审计、没有拦截；新增 `ensure_unlock_failure_budget` 预检，窗口内第 6 次尝试直接拒绝。
+- 一般：`video_stream_close` 在 grant 过期/吊销时提前返回，会话与 worker job 无法清理；改为先清理再返回 grant 错误。
+- 一般：前端缺 `E_GATEWAY_UNREGISTERED` / `E_GATEWAY_DENIED` 映射；已补枚举、说明与 i18n。
+- 一般：保存对话框 create 路径的 `.verthys` 扩展名在签发 grant 后才补齐，导致续期与消费路径失配；改为 host 在签发前补齐，前端不再改写已授权路径。
+- 严重：create 回退 unlock 成功后 `pendingIsCreate` 仍为 true，界面继续按“创建”渲染并可能在重试时新建到别处；回退确定切换为打开时同步清除该标志，并以 `isCreate=false` 参与后续重绑提示。
+- 一般：create 回退 unlock 误用创建时的 keyfile 保存路径；回退打开清除创建期 keyfile 状态，缺少 keyfile 时复用既有引导选择、写回用户选择并续期 grant。
+- 一般（接受）：`ensure_unlock_failure_budget` 的预检与失败扣减非原子，并发尝试可能多放行在途请求；解锁入口已有 1 秒最小间隔与连续失败熔断，实际窗口受限，不为此引入全局串行锁。
+- 一般：`verthys_clear_global_key_auto` 归 `sensitive`（confirm=false），与分类规则“保护性操作可免确认但仍归 S”一致。
+- 建议：照片导出/还原的签发失败错误码改用 `error.code()`，不再硬编码 `E_GATEWAY_GRANT`。
+
+#### 12.17.4 有界例外与偏离
+
+- M 类命令不做逐条运行时 guard，依赖 GATE-05 注册校验与 Tauri ACL；X 类 dev 命令已加 guard。此边界在 P2b 范围内固定。
+- 自动孤儿块回收与预设恢复采用“幂等恢复跳过确认”的受控例外；手动入口仍要求原生确认。
+- `session_stop` 仅在锁定态跳过确认，解锁态仍需确认。
+- 未引入独立 `QuotaCharge` 类型：导出/导入/写入在网关放行阶段扣减，会话读取由 `charge_records` 扣减，行为等价。
+- `stream_bytes` 仅保留策略枚举，当前无命令标记该配额，Batch 2 评估。
+- 导出/导入与照片开始命令的路径不绑定 `path_grant`：目标可能是目录或批量多选，现有精确路径哈希模型不可表示；这些命令仍经 class/confirm/quota/审计网关，且路径由 host 原生对话框产生。`verthys_export` / `verthys_import` 当前无前端调用点，接入 UI 时一并收口。
+- `skip_confirm` 只与持久化配置比对；持久化配置即权威状态，运行时无独立来源，不另建缓存。
+
+#### 12.17.5 未覆盖
+
+- G-02/G-14：已由 12.17.6 桌面 E2E 覆盖。
+- G-05/G-13：已由 12.17.6 桌面 E2E 覆盖。
+- G-19：决策层已拒绝受限模式下的 unlock/export 等命令；`HardeningState` 的生产触发点接线属 P3-2。
+- 约 120 处命令入口的 guard 接线未逐个做运行时验证；以源码审计、GATE-05 注册一致性与策略单测为证据。
+- 本轮未重跑完整 Tauri release/NSIS 安装包与安装后 E2E；P1-8 的打包验证仍有效，但未覆盖 P2b 运行时路径。
+- 远端 GitHub Actions 需在提交推送后触发确认。
+
+#### 12.17.6 G-02/G-05/G-13/G-14 桌面 E2E（2026-12-07）
+
+执行方式：`pwsh -NoProfile -File tests/e2e/gateway-host.ps1`。脚本构建 `e2e_gateway` 宿
+主与 debug worker，临时替换开发运行时同级 worker，启动 Vite 开发服务器，再启动真实
+应用；结束后恢复签名 worker 并删除沙箱。
+
+链路与证据：
+
+- 命令派发：宿主在真实 WebView2 中注入脚本，经 `__TAURI_INTERNALS__.invoke` 调用已
+  注册命令，结果写回隔离全局槽位后由宿主轮询取回；不使用进程内直接调用命令函数。
+- 文件对话框：脚本按窗口标题定位真实原生保存/打开对话框，写入文件名并点击默认按钮。
+- 原生确认：脚本用 Win32 枚举按标题定位 TaskDialog，发送 `TDM_CLICK_BUTTON(IDNO)`
+  点击“取消”；不使用任何宿主侧确认注入。
+- 用例结果：G-14（无保存 grant 的 create → `E_GATEWAY_GRANT` 且未产生文件）、G-02
+  （原生保存创建 → 锁库 → 原生打开 → unlock 成功）、G-05（渲染进程内直接调用
+  `verthys_export` → 原生确认取消 → `E_GATEWAY_CONFIRM`）、G-13（`security_session_stop`
+  → 原生确认取消 → `E_GATEWAY_CONFIRM`）全部通过。
+- 审计：用例开始前记录 `audit.log` 的字节偏移与末条 HMAC；结束时只解析新增段，要求
+  新增段逐行是单条可解析记录、从锚点起 `prev_hmac` 衔接且 HMAC 有效，并包含两条由
+  本进程会话写入的 `GatewayCommand/Denied`。新增段缺记录、删尾、篡改或截断均判失败；
+  历史记录与上一次运行的同名拒绝记录不能作为本次证据。全量 `verify_audit_chain`
+  不可用，原因见下条既有缺陷。
+
+既有缺陷（非本次引入，未在本轮修复）：真实审计日志存在 247 行同一条目内多对象拼接
+（首处位于第 280 行，时间 2026-11-26），全链 HMAC 校验在首个拼接行失败。桌面 E2E 因此
+只校验本次运行尾段。影响：含拼接行的日志无法完成全链防篡改验证；需要独立修复审计
+追加写入的原子性与换行边界。
+
+限制：需要交互式桌面会话；使用 debug 宿主与 debug worker，不覆盖 release/NSIS；
+审计日志位于系统 `app_config_dir`（不受 `APPDATA` 环境变量影响）；脚本在运行前快照
+完整内容，结束后仅当测试前内容仍是当前内容前缀、且新增段每一条都属于本次测试进程
+会话时截断回快照长度，其他情况保留原文件并显式报错。
+
+#### 12.17.7 桌面 E2E 独立复审与处置（2026-12-07）
+
+复审裁决：修改后复审（无阻断）。三项发现与处置：
+
+| 级别 | 发现 | 处置 | 证据 |
+| --- | --- | --- | --- |
+| 严重 | 审计存在性检查扫描全量历史，第二次运行可靠旧记录通过；尾段从首个同 PID 记录起算，删除或截断本轮尾部拒绝记录不会被发现 | 运行前捕获字节偏移与末条 HMAC，只校验新增段；新增段逐行严格单条解析，链从锚点起衔接；两条拒绝必须落在本进程会话的新增段内 | `AuditBaseline::capture/verify_appended`；单测 `audit_baseline_rejects_history_and_missing_denials`、`audit_baseline_rejects_deleted_tail` |
+| 一般 | worker 备份位于沙箱内，复制失败时未置位导致原 worker 随沙箱删除；恢复抛错会跳过环境恢复与清理；真实 `audit.log` 永久追加测试记录；沙箱删除失败被静默 | 备份移出沙箱并在移动后立即置位；恢复独立 try/catch，失败保留备份并告警；新增审计快照与“仅本进程新增段”截断恢复，异常时拒绝改写并报错；沙箱删除失败显式报错并判 FAIL | `tests/e2e/gateway-host.ps1` 的 `Restore-AuditLog`、`Test-AuditSegmentOwnership` 与 finally 清理段；E2E 输出“已从真实审计日志移除本次测试记录 7760 字节” |
+| 建议 | `e2e_gateway` 特性未限制构建类型，发布构建若启用可能暴露测试入口 | 模块与入口只在 `all(feature = "e2e_gateway", debug_assertions)` 编译；release 启用该特性触发 `compile_error!` | `lib.rs` 编译门禁；`rustc -C debug-assertions=off --cfg feature="e2e_gateway"` 触发预期错误 |
+
+复审后验证（均实际执行）：
+
+- `cargo clippy --all-targets --features e2e_gateway -- -D warnings`：通过
+- `cargo test --lib --features e2e_gateway`：757 passed / 0 failed / 2 ignored，含两条审计基线单测
+- `pwsh -NoProfile -File tests/e2e/gateway-host.ps1`：PASS（G-14/G-02/G-05/G-13/AUDIT），并恢复真实 `audit.log`
+- `cargo clippy --all-targets -- -D warnings`、`cargo test --lib`：755 passed / 0 failed / 2 ignored
+
+复审复核裁决：通过（无阻断、无严重）。复核提出的两项一般项已追加处置：
+
+- `Restore-AuditLog` 的校验与截断原本分两次打开文件，存在第三方写入落在窗口内被删除的
+  TOCTOU；改为 `FileShare.None` 独占句柄重读、复验前缀与归属后在同句柄截断。运行前
+  不存在的日志截断为空文件而非删除，避免关闭句柄后的删除竞态；空文件与缺失在
+  `read_last_hmac` 下等价。
+- 审计锚点改为与写入端 `read_last_hmac` 同口径：最后一条非空完整行可按单条记录解析时
+  取其 HMAC，否则取全零，避免历史尾行损坏导致新增段衔接假失败。
+
+残余建议（不阻断）：PowerShell 快照未对齐最后一个换行，历史尾部若残留半行会拒绝恢复
+并判 FAIL（失败安全，不会误删）；用例主体抛错时不写 `-OutJson` 报告；测试注入审计路径
+替代真实日志快照属后续设计改进。
+
+**P2b 裁决**：代码、单测、前端构建、本地门禁、G-02/G-05/G-13/G-14 桌面 E2E 均通过；
+G-19 触发点、release/NSIS 打包与远端 CI 未完成前，不签署 P2 阶段门禁。
+
+### 12.18 G-19 生产触发点（P3-2，2026-12-07）
+
+范围：host Tier-1 加固结果接入网关受限状态，关闭 P2b-8 遗留的触发点缺口。
+
+实现：
+
+- 新增 `security/hardening/process.rs`：按 DEP → ExtensionPointDisable → ImageLoad →
+  RedirectionTrust → StrictHandle → SignaturePolicy(Audit) → CFG 读回顺序应用；
+  Tier-1 任一失败或读回不一致即进入 Restricted，Tier-2 只记录，不阻断启动。
+- `run_main_ui` 在创建窗口、加载 WebView2 之前应用策略，并在 `GatewayState` 托管前
+  按结果置位；受限后没有恢复 Full 的运行时通道（H-11）。
+- `setup` 对 Tier-1 失败写 `HardeningDegraded`（含策略名与错误码）并显示原生提示；
+  Tier-2 降级只写审计。
+- 网关决策层沿用 P2b-8：受限模式下 R/W/F/S/U 统一返回 `E_GATEWAY_RESTRICTED`。
+- 移除巡检线程启动时的旧 mitigation 调用，避免晚于 WebView2 且 ImageLoad 位弱于
+  `04 §2` 的集合。
+
+验证（均实际执行）：
+
+- `cargo test`：759 passed / 0 failed / 2 ignored。新增
+  `tier1_failure_marks_restricted_with_bitmask`、`any_single_tier1_failure_blocks_full`、
+  `tier2_failure_keeps_full`；`authorize` 增加 `verthys_import` 受限断言。
+- `cargo clippy --all-targets -- -D warnings`：通过。
+- GATE-04/05/11/12：通过。
+- `pnpm test`：1075 passed；`pnpm build`：通过。
+- 真实宿主启动日志：DEP=0x3、ExtensionPoint=0x1、ImageLoad=0x7、RedirectionTrust=0x1、
+  StrictHandle=0x3、SignatureAudit=0xc、CFG=0x1，全部生效；进程保持运行。
+- 桌面 E2E `tests/e2e/gateway-host.ps1`：PASS（G-14/G-02/G-05/G-13/AUDIT），证明 Tier-1
+  生效后 WebView2 IPC 与网关流程无回归。
+- 受限路径实测：StrictHandle 初版按文档只置 `RaiseExceptionOnInvalidHandleReference`
+  被 OS 以 `ERROR_INVALID_PARAMETER` 拒绝，宿主按设计进入 Restricted 且不退出，审计写入
+  `HardeningDegraded ... strict_handle(code=87)`；该次实测同时验证了触发点与审计接线。
+
+偏离与修正：
+
+- `04 §4.3` StrictHandle 位由 `0b01` 修正为 `0b11`：Windows 11 22631 要求
+  `HandleExceptionsPermanentlyEnabled` 同时置位，否则 `SetProcessMitigationPolicy`
+  返回 `ERROR_INVALID_PARAMETER`。文档已同步。
+- DEP 的 `Permanent` 是独立 `BOOLEAN` 字段，`Flags` bit1 为
+  `DisableAtlThunkEmulation`；读回以 `Enable` 与 `Permanent` 判定，避免把 bit1 当作
+  永久位。文档已补充说明。
+
+未覆盖 / 待决：
+
+- H-04 原生提示的视觉验收与 E2E-20（受限模式下 unlock/export 的真实 IPC 拒绝）未单独
+  驱动；拒绝决策由 `authorize` 单测覆盖，拒绝审计由 `prepare` 的 `audit_denied` 路径
+  覆盖（已追踪，未注入 AppHandle 单测）。
+- H-10（Restricted 下正常退出无残留）沿用既有退出链，未在受限态单独驱动。
+- H-02/H-03/H-05/H-06/H-07 属 P3-3 至 P3-6，未在本次范围。
+- 远端 CI 未触发（未提交推送）。
+
+**G-19 裁决**：通过（生产触发点、审计与网关拒绝链已闭合）；P2 阶段门禁仍待
+release/NSIS 与远端 CI 等遗留项。
