@@ -170,7 +170,7 @@ P3 阶段门禁：H-01 至 H-12、跨进程 Tier-1 集合（GATE-13）、全量�
 
 | 任务 | 文件/位置 | 完成判据 |
 | --- | --- | --- |
-| P4-1 拆分 util_identity | `security-service/src/util_sid.c`、`util_privilege.c` | 两个目标均可编译 |
+| P4-1 拆分 util_identity | `security-service/src/util_sid.c`、`util_privilege.c` | 已完成：`util_identity.c` 拆为 `util_sid.c`（SID 查询/比较/哈希/日志十六进制）与 `util_privilege.c`（`vty_enable_privilege`），函数体逐行迁移、无符号丢失；Debug test-hooks 的服务/探针/夹具/测试目标与 Release 服务目标均构建通过，ctest 1/1、集成 I1–I15 64 项通过。静态库与 Setup 目标拆分属 P4-2/P4-3。证据见 §12.24 |
 | P4-2 Setup 目标 | `security-service/CMakeLists.txt`、`setup/` | 产出 `VerthysSetup.exe` |
 | P4-3 服务移除安装源 | CMake | 服务不再链接 `setup/*.c` |
 | P4-4 删除 `--install` 分支 | `service_main.c`、导入表 | S-11 通过 |

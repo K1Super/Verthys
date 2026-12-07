@@ -1,16 +1,11 @@
 /*
- * util_identity.c — SID 查询/比较/哈希与特权启用
+ * util_sid.c — SID 查询、比较、哈希与日志十六进制
+ *
+ * 运行时与安装器共用的 SID 工具；不包含特权启用。
  */
 
 #include "service_util.h"
 #include "state_crypto.h"
-#include "vty_svc_protocol.h"
-
-#include <aclapi.h>
-#include <sddl.h>
-#include <shlobj.h>
-#include <stdio.h>
-#include <string.h>
 
 int vty_get_well_known_sid(WELL_KNOWN_SID_TYPE type, PSID sid, DWORD *len)
 {
@@ -52,33 +47,4 @@ int vty_sid_hash_log_hex(const uint8_t hash[32],
     }
     out[VTY_SID_LOG_HEX_CHARS] = L'\0';
     return 0;
-}
-
-int vty_enable_privilege(const wchar_t *name)
-{
-    HANDLE token = NULL;
-    TOKEN_PRIVILEGES tp;
-    LUID luid;
-    DWORD err;
-
-    if (name == NULL) return -1;
-    if (!OpenProcessToken(GetCurrentProcess(),
-                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
-        return -1;
-    }
-    if (!LookupPrivilegeValueW(NULL, name, &luid)) {
-        CloseHandle(token);
-        return -1;
-    }
-    memset(&tp, 0, sizeof(tp));
-    tp.PrivilegeCount = 1;
-    tp.Privileges[0].Luid = luid;
-    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-    if (!AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), NULL, NULL)) {
-        CloseHandle(token);
-        return -1;
-    }
-    err = GetLastError();
-    CloseHandle(token);
-    return err == ERROR_SUCCESS ? 0 : -1;
 }

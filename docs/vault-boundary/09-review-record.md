@@ -1424,3 +1424,46 @@ P3 阶段门禁仍待 P3-6、跨进程 Tier-1 集合门禁与远端 CI。
 §12.18、§12.22；H-02/H-12 §12.19；H-03 §12.20；H-05/H-06/H-08/H-09/H-10 §12.22；
 H-07 §12.21；H-11 §12.23），跨进程 Tier-1 集合由 GATE-13 固定，全量回归与独立复审
 通过。自动进入 P4（Batch 2）。
+
+### 12.24 P4-1 util_identity 拆分为 SID 与特权源（2026-12-07）
+
+范围：`security-service/src/util_identity.c` 删除，新增 `util_sid.c` 与
+`util_privilege.c`；`security-service/CMakeLists.txt` 源列表替换。只做文件级职责拆分，
+不改变服务/安装器链接结构，静态库与 Setup 目标拆分属 P4-2/P4-3。
+
+实现：
+
+- `util_sid.c`：`vty_get_well_known_sid`、`vty_sid_equal`、`vty_sid_hash`、
+  `vty_sid_hash_log_hex` 逐行迁移，仅保留 `service_util.h` 与 `state_crypto.h` 依赖。
+- `util_privilege.c`：`vty_enable_privilege` 逐行迁移，仅保留 `service_util.h` 与
+  `string.h`（`memset`）依赖。
+- `service_util.h` 的公开声明在原位置未改动，调用方（`client_auth.c`、`util_acl.c`、
+  `tests/test_acl.c`）无需修改。
+- CMake 源列表以两个新源替换 `util_identity.c`；无重复或遗漏。
+
+验证（均实际执行）：
+
+- `scripts/build/build_security_service.ps1 -TestHooks -RunTests`：服务、探针、夹具与
+  测试四个目标构建通过；`ctest` 1/1 PASS。
+- `scripts/build/build_security_service.ps1 -Config Release -NoSign`：Release 服务、
+  探针与夹具构建通过。
+- `tests/service/integration.ps1`：64 项 PASS（I1–I15，含加固读回 I13–I15）。
+- 仓库检索确认除设计文档中的迁移说明外，无脚本或构建文件仍引用 `util_identity.c`。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 裁决：可合并（附建议）；无阻断、无严重。确认四个 SID 函数与特权函数全部保留、
+  函数体等价、include 足够、CMake 无重复/遗漏、调用方无需改动。
+- 建议：后续 P4-2/P4-3 把特权源收敛到 Setup 目标；日志十六进制宽度变化需同步
+  调用方与测试。均属后续任务约束，不在本次修改。
+- 复审记录中关于 `service_util.h` 被修改的描述不准确：该文件本次未改动，
+  不影响其裁决与发现。
+
+未覆盖 / 待决：
+
+- 静态库 `verthys_service_runtime`/`verthys_setup_core` 与 `VerthysSetup.exe` 属
+  P4-2/P4-3；本次服务目标仍链接特权源，符合迁移顺序。
+- 安装/升级/卸载/回退 E2E 属 P4-5/P4 阶段门禁，本次未执行。
+- 远端 CI 未触发（未推送）。
+
+**P4-1 裁决**：通过（拆分行为等价，服务与测试目标构建、单测与集成回归均通过）。

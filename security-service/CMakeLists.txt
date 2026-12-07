@@ -109,7 +109,8 @@ add_custom_command(
 set(VERTHYS_SERVICE_SOURCES
     src/util_fs.c
     src/util_misc.c
-    src/util_identity.c
+    src/util_sid.c
+    src/util_privilege.c
     src/util_acl.c
     src/util_registry.c
     src/util_process.c
