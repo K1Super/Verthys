@@ -1361,3 +1361,66 @@ P3 阶段门禁仍待 P3-6、跨进程 Tier-1 集合门禁与远端 CI。
 
 **P3-6 裁决**：通过（H-05/H-06 真实链路成立；受限提示、拒绝、`HardeningDegraded` 与
 拒绝审计闭合）；P3 阶段门禁待跨进程 Tier-1 集合校验、H-10 窗口关闭路径与远端 CI 收口。
+
+### 12.23 P3 阶段门禁：跨进程 Tier-1 集合、H-11 恢复与全链路收口（2026-12-07）
+
+范围：`ci/gates/gate_tier1_sets.ps1`（新增）、`ci/gates/run_gates.ps1`、
+`.github/workflows/rust-frontend.yml`、`docs/vault-boundary/07-build-gates.md`、
+`docs/vault-boundary/08-implementation-acceptance.md` 与 `tests/e2e/compat-host.ps1`。
+不改变 host/worker/service 的加固实现与业务逻辑。
+
+实现：
+
+- 新增 GATE-13：直接解析三处源文件，不维护第二份策略表。host 取
+  `apply_and_verify` 的策略名与 Tier-1 位（位为 0 即 Tier-2）；worker 解析
+  `TIER1_POLICIES`/`TIER2_POLICIES` 的名称与声明条数；service 解析
+  `g_mitigations` 的名称、级别与可设置标志。期望集合 host 5 项、worker 7 项、
+  service 4 项；service 的 `dep`/`extension_point` 在比较前只做命名归一。
+- 固定边界校验：host 不得出现 ACG/ChildProcess 且保留 Tier-2 `signature_audit`；
+  service 不得出现 StrictHandle/ChildProcess，RedirectionTrust/CFG 必须为 Tier-2；
+  worker 的 CFG 不得进入 Tier-1 且必须保留 Tier-2 `control_flow_guard`。
+  文件缺失、调用点或条目解析不到、条目重复、声明条数不符均判 FAIL，无跳过开关。
+- `run_gates.ps1` 点引用同一脚本并注册 GATE-13；`rust-frontend.yml` 的
+  `-Only` 列表加入 GATE-13，失败由现有 `throw` 阻断 CI。
+- 07 增加门禁表行、§14 规则/实现/负控与 B-15，并将 CI 集成、豁免、验收
+  依次重编号为 §15–§17；08 的发布预检与 Batch 1 完成定义同步为 GATE-01 至 GATE-13。
+- `compat-host.ps1` 在 Restricted 之后增加第四次启动 `full-recovered`：运行前
+  清除 `VERTHYS_E2E_COMPAT_FORCE_TIER1`，要求 `FULL_WEBVIEW`/`FULL_IME`/`FULL_STATE`
+  并输出 `RECOVERED_FULL`，覆盖 H-11（重启后重新应用全部 Tier-1 才回到 Full）。
+
+验证（均实际执行）：
+
+- `pwsh -File ci/gates/gate_tier1_sets.ps1`：PASS，
+  `host=5 worker=7 service=4，三进程集合与策略矩阵一致`。
+- `run_gates.ps1 -Enforce -Only GATE-04,GATE-05,GATE-11,GATE-12,GATE-13`：5 项 PASS。
+- 负控：临时副本删除 worker `TIER1_POLICIES` 的 `redirection_trust` 名称行后，
+  GATE-13 FAIL，`worker TIER1_POLICIES 声明 7 项，解析到 6 项`，退出码 1；
+  真实仓库作为正控 PASS。
+- `rust-frontend.yml` 经 PyYAML `safe_load` 解析通过。
+- `compat-host.ps1 -SkipBuild`：PASS。四次启动依次为 Full 首启、Full 重启、
+  Restricted、恢复 Full；恢复运行输出 `RECOVERED_FULL after_restricted=true` 与
+  `FULL_STATE gateway=full`，H-11 闭合。
+- worker `cargo clippy --all-targets -- -D warnings`：通过（本次无 Rust 变更）。
+- P3 全量回归沿用 §12.19–§12.22 已执行证据：host 759 passed/2 ignored、worker
+  223 passed/1 ignored、前端 1075 passed + build、service 单元/集成 64 passed、
+  CFG 四产物、gateway E2E 与 compat E2E PASS、GATE-04/05/11/12 PASS。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 裁决：可合并（附建议）；无阻断、无严重。未发现 GATE-13 假通过路径或 CI 未红路径；
+  点引用、计数/重复/缺失校验与 H-11 断言均成立。
+- 建议：归一化只改变命名、不改变级别判定需明确 → 已在脚本补注释；其余为核验描述，
+  无需改动。注释变更不触及解析与判定逻辑，未重开裁决。
+
+未覆盖 / 待决：
+
+- 远端 CI 未触发（未推送）；GATE-13 在 GitHub Actions 的首次真实运行待推送后确认。
+- H-10 以 Restricted 下的 `app.exit(0)` 正常退出覆盖；窗口关闭按设计隐藏到托盘，
+  托盘菜单退出未自动化，属交互路径遗留。
+- GATE-13 依赖三处源文件的现有声明结构；结构性重写会让门禁 FAIL，属预期失败安全。
+- H-02 仍使用 debug worker 与 debug 宿主 E2E，release 宿主未单独驱动（同 §12.19）。
+
+**P3 阶段门禁裁决**：通过。H-01–H-12 证据链闭合（H-01/H-04 host 读回与受限触发
+§12.18、§12.22；H-02/H-12 §12.19；H-03 §12.20；H-05/H-06/H-08/H-09/H-10 §12.22；
+H-07 §12.21；H-11 §12.23），跨进程 Tier-1 集合由 GATE-13 固定，全量回归与独立复审
+通过。自动进入 P4（Batch 2）。

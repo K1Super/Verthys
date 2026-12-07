@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    GATE-01 至 GATE-12 报告模式执行器
+    GATE-01 至 GATE-13 报告模式执行器
 
 .DESCRIPTION
     P0 阶段只建立门禁骨架：默认只输出 PASS/WARN/SKIP/FAIL 报告，不阻断构建。
@@ -37,6 +37,9 @@ $reportDir = Join-Path $projectRoot 'build\p0-gates'
 
 # .vsec 文件级校验与构建期注入共用同一实现，禁止门禁另写一套 HMAC/节解析。
 . (Join-Path $projectRoot 'scripts\lib\vsec.ps1')
+
+# GATE-13 复用独立脚本的解析实现，避免门禁与单独执行时出现两套集合定义。
+. (Join-Path $PSScriptRoot 'gate_tier1_sets.ps1')
 
 $results = New-Object System.Collections.Generic.List[object]
 
@@ -585,6 +588,18 @@ try {
         Add-Result 'GATE-12' 'capability 生成一致性' 'FAIL' "acl allow=$aclAllowCount 与 app.toml=$($appPermissionCommands.Count) 不一致"
     } else {
         Add-Result 'GATE-12' 'capability 生成一致性' 'PASS' "allow-app-commands 覆盖 $($appPermissionCommands.Count) 条命令"
+    }
+
+    # GATE-13 跨进程 Tier-1 集合
+    try {
+        $tier1 = Test-VerthysTier1Sets -RepoRoot $projectRoot
+        if ($tier1.Ok) {
+            Add-Result 'GATE-13' '跨进程 Tier-1 集合' 'PASS' $tier1.Detail
+        } else {
+            Add-Result 'GATE-13' '跨进程 Tier-1 集合' 'FAIL' $tier1.Detail
+        }
+    } catch {
+        Add-Result 'GATE-13' '跨进程 Tier-1 集合' 'FAIL' "解析失败: $($_.Exception.Message)"
     }
 
     if ($Only.Count -gt 0) {

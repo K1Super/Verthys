@@ -1,7 +1,7 @@
 # 07 — 构建门禁
 
 > 本文件对应 ADR-09 与 ADR-18。目标：把架构边界变成构建期硬约束，任何回退都会让构建失败，而不是靠评审记忆
-> Last updated: 2026-12-06 · 维护人：K1Super
+> Last updated: 2026-12-07 · 维护人：K1Super
 
 ---
 
@@ -21,6 +21,7 @@
 | GATE-10 | release 不含网关/完整性/父校验绕过字符串 | 构建失败 |
 | GATE-11 | 分类台账与策略一致：降级命令必须 S/I + confirm | 构建失败 |
 | GATE-12 | capability 生成机制可重复且源树一致 | 构建失败 |
+| GATE-13 | host/worker/service 的 Tier-1 集合与策略矩阵一致 | 构建失败 |
 
 ## 2. GATE-01 导出表为空
 
@@ -273,7 +274,41 @@ GATE-12 校验生成机制，不重复 GATE-04/05 的集合比对：
 - 不得只写 `OUT_DIR` 后假设会被打包；不得手写 160+ 条 `allow-*`
 - 集合相等由 GATE-04（policy ↔ app 权限集）与 GATE-05（generate_handler ↔ policy）负责
 
-## 14. CI 集成
+## 14. GATE-13 跨进程 Tier-1 集合
+
+### 规则
+
+三处加固实现各自维护 Tier-1 集合，必须与策略矩阵完全一致，且同一语义的策略不得在不同进程落入不同级别：
+
+- host：`dep_permanent`、`extension_point_disable`、`image_load`、`redirection_trust`、`strict_handle`（5 项）
+- worker：host 五项 + `child_process`、`dynamic_code`（7 项）
+- service：`dep`、`dynamic_code`、`extension_point`、`image_load`（4 项）
+
+固定边界：
+
+- host 不得设置 ACG 与 ChildProcess：WebView2 的 V8 需要 JIT（`04 §2.1`）
+- service 不得设置 StrictHandle 与 ChildProcess（`04 §2.2`）
+- RedirectionTrust 在 host/worker 为 Tier-1，在 service 为 Tier-2
+- CFG 在任何进程都不得计入 Tier-1；host/worker/service 都必须保留 Tier-2 读回或记录
+- host 必须保留 Tier-2 `signature_audit`，worker 必须保留 Tier-2 `control_flow_guard`
+
+### 实现
+
+`ci/gates/gate_tier1_sets.ps1` 直接解析源文件，不维护第二份策略表：
+
+- host：提取 `apply_and_verify` 调用中的策略名与 Tier-1 位；位为 0 视为 Tier-2
+- worker：解析 `TIER1_POLICIES`/`TIER2_POLICIES` 的策略名与声明数量
+- service：解析 `g_mitigations` 的名称、级别、可设置标志与条目数量
+
+service 的 `dep`/`extension_point` 在比较前映射为 `dep_permanent`/`extension_point_disable`，只做命名归一，不改变级别判定。文件缺失、调用点或条目解析不到、集合为空、条目重复、声明数量不符均判 FAIL，不提供跳过开关。
+
+`run_gates.ps1` 以 GATE-13 输出结果；脚本独立执行时以退出码 0/1 表示 PASS/FAIL。
+
+### 负控
+
+从临时副本的 `TIER1_POLICIES` 删除 `redirection_trust` 后运行 GATE-13，必须 FAIL 并报告 worker 缺少该策略；未修改副本必须 PASS。
+
+## 15. CI 集成
 
 `ci/run_ci.ps1` 增加阶段：
 
@@ -282,7 +317,7 @@ Phase A：编译 core 静态库
 Phase B：编译 worker（release）
 Phase C：编译 service 与 setup（release）
 Phase D：GATE-01 / GATE-02 / GATE-03
-Phase E：GATE-04 / GATE-05 / GATE-11 / GATE-12（需要生成物）
+Phase E：GATE-04 / GATE-05 / GATE-11 / GATE-12 / GATE-13（需要生成物或源文件）
 Phase F：GATE-06 / GATE-07 / GATE-08 / GATE-09 / GATE-10
 Phase G：篡改 worker 的完整性负向测试
 Phase H：Batch 2 安装、升级、卸载、回退 E2E
@@ -290,13 +325,13 @@ Phase H：Batch 2 安装、升级、卸载、回退 E2E
 
 任一阶段失败立即停止，输出门禁编号、失败对象、修复指引
 
-## 15. 门禁豁免
+## 16. 门禁豁免
 
 - 不提供命令行开关
 - 唯一豁免方式是修订 ADR 并更新本文件与对应门禁
 - 豁免记录写入 `09-review-record.md`
 
-## 16. 验收
+## 17. 验收
 
 | 编号 | 用例 | 期望 |
 | --- | --- | --- |
@@ -314,3 +349,4 @@ Phase H：Batch 2 安装、升级、卸载、回退 E2E
 | B-12 | capability 缺少策略中的命令 | GATE-04 失败 |
 | B-13 | 签名后再次改写 worker `.text` | GATE-09 或完整性负向测试失败 |
 | B-14 | 生成器输出与源树 capability 不一致 | GATE-12 失败 |
+| B-15 | 从 worker `TIER1_POLICIES` 删除 `redirection_trust` | GATE-13 失败 |

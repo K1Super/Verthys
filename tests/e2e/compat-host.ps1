@@ -7,6 +7,8 @@
     Restricted：人为让 Tier-1 StrictHandle 缺位 → 原生受限提示 →
                 页面可用、中文仍可输入、unlock/export 返回 E_GATEWAY_RESTRICTED
                 且写入拒绝审计
+    恢复：Restricted 运行结束后不带强制失败环境重新启动，重新应用全部 Tier-1
+          后回到 Full
 
   构建：cargo build --features e2e_compat（默认 debug）。
   驱动：应用内用例经真实 WebView2 页面执行，键盘与鼠标输入经 SendInput
@@ -506,6 +508,14 @@ try {
     $output += 'RESTRICTED_PROMPT title=Verthys 安全提示'
     $output += $restricted.Text
 
+    # 受限运行结束后不带强制失败环境重启：必须重新应用全部 Tier-1 才回到 Full。
+    $recovered = Invoke-CompatRun -RunName 'full-recovered' -Mode 'full' `
+        -ExpectRestrictedDialog $false `
+        -RequiredSteps @('FULL_WEBVIEW', 'FULL_IME', 'FULL_STATE') `
+        -ExtraEnv @{}
+    $output += 'RECOVERED_FULL after_restricted=true'
+    $output += $recovered.Text
+
     $verdict = 'PASS'
     $passed = 1
     $failed = 0
@@ -588,7 +598,7 @@ if ($OutJson) {
     $report = [pscustomobject]@{
         Timestamp = (Get-Date).ToString('s')
         Stage     = 'COMPAT-E2E'
-        Tests     = @('H-05', 'H-06', 'CACHE')
+        Tests     = @('H-05', 'H-06', 'H-11', 'CACHE')
         Verdict   = $verdict
         Passed    = $passed
         Failed    = $failed
