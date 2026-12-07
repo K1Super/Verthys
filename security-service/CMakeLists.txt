@@ -74,6 +74,18 @@ set(VERTHYS_ORIGINAL_NAME "VerthysSecuritySvc.exe")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/resources/version.rc.in"
     "${CMAKE_CURRENT_BINARY_DIR}/service_version.rc" @ONLY)
 
+# 安装器独立 exe 的版本资源：与主服务区分内部名称与原始文件名。
+set(VERTHYS_FILE_DESC "Verthys Setup")
+set(VERTHYS_INTERNAL_NAME "VerthysSetup")
+set(VERTHYS_ORIGINAL_NAME "VerthysSetup.exe")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/resources/version.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/setup_version.rc" @ONLY)
+
+# 恢复主服务元数据，避免后续 target 复用同一组变量时继承安装器名称。
+set(VERTHYS_FILE_DESC "Verthys Security Service")
+set(VERTHYS_INTERNAL_NAME "VerthysSecuritySvc")
+set(VERTHYS_ORIGINAL_NAME "VerthysSecuritySvc.exe")
+
 # 事件日志消息表：mc.exe 生成 .rc 与 MSGxxxxx.bin，由服务 exe 内嵌；
 # 安装器把 EventMessageFile 指向该 exe，Event Viewer 才能解析描述。
 find_program(VERTHYS_MC_EXE NAMES mc mc.exe REQUIRED)
@@ -157,9 +169,7 @@ target_link_libraries(verthys_service_core PRIVATE
     advapi32 shell32 ole32 bcrypt wintrust crypt32 psapi)
 verthys_apply_hardening(verthys_service_core)
 
-add_executable(verthys_security_svc
-    src/service_main.c
-    src/pipe_server.c
+set(VERTHYS_SETUP_SOURCES
     setup/setup_main.c
     setup/setup_common.c
     setup/setup_service.c
@@ -167,6 +177,12 @@ add_executable(verthys_security_svc
     setup/setup_ping.c
     setup/setup_driver.c
     setup/setup_commands.c
+)
+
+add_executable(verthys_security_svc
+    src/service_main.c
+    src/pipe_server.c
+    ${VERTHYS_SETUP_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/service_version.rc"
     "${VERTHYS_MSG_BUILD_DIR}/messages.rc"
 )
@@ -206,6 +222,69 @@ target_link_libraries(verthys_security_svc PRIVATE
     verthys_service_core
     advapi32 shell32 ole32 bcrypt wintrust crypt32 psapi version)
 verthys_apply_hardening(verthys_security_svc)
+
+# 安装器核心与独立 VerthysSetup.exe：安装/卸载/修复逻辑不再依赖服务 exe。
+add_library(verthys_setup_core STATIC
+    ${VERTHYS_SETUP_SOURCES}
+)
+target_include_directories(verthys_setup_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/setup"
+)
+target_compile_definitions(verthys_setup_core PRIVATE
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+)
+if(VERTHYS_SERVICE_TEST_HOOKS)
+    target_compile_definitions(verthys_setup_core PRIVATE
+        VERTHYS_SERVICE_TEST_HOOKS=1)
+else()
+    target_compile_definitions(verthys_setup_core PRIVATE
+        VERTHYS_SERVICE_TEST_HOOKS=0)
+endif()
+target_compile_definitions(verthys_setup_core PRIVATE
+    "VERTHYS_SERVICE_PUBLISHER_SHA256=\"${VERTHYS_SERVICE_PUBLISHER_SHA256}\""
+    "VERTHYS_ROOT_CA_SHA256=\"${VERTHYS_ROOT_CA_SHA256}\"")
+verthys_apply_hardening(verthys_setup_core)
+
+add_executable(verthys_setup
+    setup/setup_entry.c
+    "${CMAKE_CURRENT_BINARY_DIR}/setup_version.rc"
+)
+set_target_properties(verthys_setup PROPERTIES
+    OUTPUT_NAME "VerthysSetup"
+)
+target_include_directories(verthys_setup PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/setup"
+)
+target_compile_definitions(verthys_setup PRIVATE
+    _WIN32_WINNT=0x0A00
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+)
+if(VERTHYS_SERVICE_TEST_HOOKS)
+    target_compile_definitions(verthys_setup PRIVATE
+        VERTHYS_SERVICE_TEST_HOOKS=1)
+else()
+    target_compile_definitions(verthys_setup PRIVATE
+        VERTHYS_SERVICE_TEST_HOOKS=0)
+endif()
+target_compile_definitions(verthys_setup PRIVATE
+    "VERTHYS_SERVICE_PUBLISHER_SHA256=\"${VERTHYS_SERVICE_PUBLISHER_SHA256}\""
+    "VERTHYS_ROOT_CA_SHA256=\"${VERTHYS_ROOT_CA_SHA256}\"")
+target_link_libraries(verthys_setup PRIVATE
+    verthys_setup_core
+    verthys_service_core
+    advapi32 shell32 ole32 bcrypt wintrust crypt32 psapi version)
+verthys_apply_hardening(verthys_setup)
 
 # 集成测试/攻击回归探针：不安装、不分发。
 add_executable(verthys_service_probe tools/probe_main.c)

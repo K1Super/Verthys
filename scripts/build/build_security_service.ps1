@@ -100,7 +100,7 @@ $configureArgs = @(
 & $cmake @configureArgs
 if ($LASTEXITCODE -ne 0) { throw "security-service configure failed" }
 
-$targets = @("verthys_security_svc")
+$targets = @("verthys_security_svc", "verthys_setup")
 $targets += @("verthys_service_probe", "verthys_fake_service")
 if ($TestHooks) { $targets += "verthys_service_tests" }
 & $cmake --build $BuildDir --config $Config --target @targets
@@ -115,13 +115,24 @@ if ($RunTests) {
 
 $outDir = Join-Path $BuildDir $Config
 $serviceExe = Join-Path $outDir "VerthysSecuritySvc.exe"
+$setupExe = Join-Path $outDir "VerthysSetup.exe"
 $probeExe = Join-Path $outDir "verthys_service_probe.exe"
+foreach ($required in @($serviceExe, $setupExe)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "security-service 产物缺失: $required"
+    }
+}
 
 if ($null -ne $signContext -and $signContext.Enabled) {
     Invoke-VerthysAuthenticodeSign -Path $serviceExe `
         -Certificate $signContext.Certificate `
         -TimestampServer $signContext.TimestampServer
     Assert-VerthysAuthenticodeSignature -Path $serviceExe `
+        -ExpectedSha256 $signContext.PublisherSha256 | Out-Null
+    Invoke-VerthysAuthenticodeSign -Path $setupExe `
+        -Certificate $signContext.Certificate `
+        -TimestampServer $signContext.TimestampServer
+    Assert-VerthysAuthenticodeSignature -Path $setupExe `
         -ExpectedSha256 $signContext.PublisherSha256 | Out-Null
 } elseif ($isProduction) {
     throw "production artifacts must be signed"
@@ -133,6 +144,7 @@ if (Test-Path -LiteralPath $artifactDir) {
 }
 New-Item -ItemType Directory -Path $artifactDir | Out-Null
 Copy-Item -LiteralPath $serviceExe -Destination $artifactDir
+Copy-Item -LiteralPath $setupExe -Destination $artifactDir
 $rootCaPath = Join-Path $artifactDir "VerthysRootCA.cer"
 if ($null -ne $rootCaDer) {
     [System.IO.File]::WriteAllBytes($rootCaPath, $rootCaDer)
@@ -163,6 +175,10 @@ $artifacts = [ordered]@{
         path = "VerthysSecuritySvc.exe"
         sha256 = (Get-Sha256Lower (Join-Path $artifactDir "VerthysSecuritySvc.exe"))
     }
+    setup = [ordered]@{
+        path = "VerthysSetup.exe"
+        sha256 = (Get-Sha256Lower (Join-Path $artifactDir "VerthysSetup.exe"))
+    }
     rootCa = [ordered]@{
         path = "VerthysRootCA.cer"
         sha256 = $rootCaFileSha
@@ -173,4 +189,5 @@ $artifacts | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $arti
 Write-Host "[security-service] artifacts: $artifactDir" -ForegroundColor Green
 Write-Host "  version=$versionLine protocol=1 signed=$($artifacts.signed) testHooks=$($artifacts.testHooks)"
 Write-Host "  service sha256=$($artifacts.service.sha256)"
+Write-Host "  setup   sha256=$($artifacts.setup.sha256)"
 Write-Host "  rootCA  sha256=$($artifacts.rootCaSha256)"

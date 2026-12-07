@@ -1467,3 +1467,53 @@ H-07 §12.21；H-11 §12.23），跨进程 Tier-1 集合由 GATE-13 固定，全
 - 远端 CI 未触发（未推送）。
 
 **P4-1 裁决**：通过（拆分行为等价，服务与测试目标构建、单测与集成回归均通过）。
+
+### 12.25 P4-2 独立 VerthysSetup.exe 目标（2026-12-07）
+
+范围：新增 `security-service/setup/setup_entry.c`（wmain：固定 DLL 搜索与错误模式后
+转发 `vty_service_setup_main`）；`setup_entry.h` 补 `stddef.h` 并更新入口说明；
+`CMakeLists.txt` 新增 `verthys_setup_core` 静态库（当前只含 setup 源）与
+`verthys_setup` exe（输出 `VerthysSetup.exe`、独立 `setup_version.rc`、CFG hardening）；
+`build_security_service.ps1` 构建、签名、复核、复制并记录 Setup 产物。服务 exe 仍按原
+方式编译 setup 源，P4-3 才移除。
+
+实现要点：
+
+- setup 源列表提为 `VERTHYS_SETUP_SOURCES`，服务 exe 源集合等价重排，不改变行为。
+- 两 target 的版本资源分别 configure；Setup 配置后恢复主服务元数据，避免后续 target
+  继承安装器名称。
+- Setup 与运行时核心共同链接，当前不引入 `util_acl`/`util_registry`/`util_privilege`
+  的重复符号；这三者迁入 setup_core 属 P4-3。
+- 构建脚本要求 `VerthysSecuritySvc.exe` 与 `VerthysSetup.exe` 均存在，签名上下文启用时
+  两个 exe 分别签名并按发布者指纹复核；artifacts 增加 `setup.sha256`。
+
+验证（均实际执行）：
+
+- Debug `-TestHooks -RunTests`：服务、Setup、探针、夹具与测试目标全部构建，ctest 1/1；
+  本地证书对两个 exe 签名并复核。
+- Release `-NoSign`：全部目标构建；`VerthysSetup.exe` 版本资源
+  desc=`Verthys Setup`、internal=`VerthysSetup`、original=`VerthysSetup.exe`；
+  `VerthysSecuritySvc.exe` 仍为服务元数据。
+- `ci/check_cfg.ps1 -Path build_security_service\Release\VerthysSetup.exe`：OK
+  （functions=0x33）。
+- 非提升 shell 执行 `VerthysSetup.exe /status`：退出码 3
+  （`administrator privileges required`），证明入口已分发到 setup_main。
+- `tests/service/integration.ps1`：64/64 PASS（I1–I15），服务行为无回归。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 裁决：可合并（附建议）；无阻断、无严重、无一般。
+- 建议 1：`setup_main.c` 顶部注释仍称由服务 exe 分发 → 已改为
+  `VerthysSetup.exe` 直接调用并保留兼容分发表述。
+- 建议 2：version.rc 变量在 Setup 配置后未复位，后续 target 可能继承 → 已在
+  configure 后恢复主服务元数据，并实测两个 exe 版本资源互不污染。
+- 复审未实跑 `/install`（需提升并修改系统），安装/升级/卸载/回退由 P4-5 与阶段门禁覆盖。
+
+未覆盖 / 待决：
+
+- `verthys_setup_core` 目前只含 setup 源；`util_acl`/`util_registry`/`util_privilege`
+  迁入与服务移除 setup 源属 P4-3。
+- 安装目录同包依赖、NSIS 集成与提权安装属 P4-5。
+- 远端 CI 未触发（未推送）。
+
+**P4-2 裁决**：通过（独立 Setup 产物可构建、可签名、可入口分发，服务无回归）。
