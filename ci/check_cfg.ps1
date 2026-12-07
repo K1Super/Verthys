@@ -44,6 +44,8 @@ function Resolve-Dumpbin {
 }
 
 $dumpbin = Resolve-Dumpbin
+# 单路径绑定可能退化为字符串；统一成数组后再判断 Count 与逗号分隔形式。
+$Path = @($Path)
 $targets = if ($Path.Count -eq 1 -and $Path[0] -match ',') {
     @($Path[0] -split ',' |
         ForEach-Object { $_.Trim().Trim('"').Trim("'") } |

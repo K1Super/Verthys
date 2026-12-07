@@ -15,7 +15,7 @@
 |---|---|---|---|
 | ADR-001 | 抛弃 V1/V2 容器，唯一 V3 | **已被 ADR-015 取代**：当前唯一格式为 V4 | `verthys_version.h`、ADR-015 |
 | ADR-002 | 依赖 vendored 而非 vcpkg | flatcc/libsodium vendored 静态链接 | `third_party/Flatcc.cmake`、`Libsodium.cmake` |
-| ADR-003 | C ABI + libloading 动态加载 | worker 运行时按名解析白名单符号，不做 raw-dylib 静态链接 | `verthys-worker/Cargo.toml`、`verthys.def` |
+| ADR-003 | C ABI + libloading 动态加载 | **已被 vault-boundary ADR-01 取代**：worker 静态链接受控核心，不再加载 `verthys.dll` | vault-boundary ADR-01 |
 | ADR-004 | worker 子进程隔离模型 | 密钥/明文隔离到独立子进程，锁库即杀进程 | `verthys-worker/src/main.rs` |
 | ADR-005 | FlatBuffers/flatcc 选型（E-2） | 纯 C11 flatcc，禁手写序列化 | `third_party/Flatcc.cmake`、`core/schema/` |
 | ADR-006 | 超级块法定人数提交（D-3） | **已退役**：V4 使用 A/B 元数据双副本 | ADR-015 |
@@ -46,6 +46,9 @@
 - **后果**：零外部 DLL 依赖（除系统 API）；升级需同步更新 vendor 哈希。佐证：`third_party/Flatcc.cmake`、`third_party/Libsodium.cmake`。
 
 ### ADR-003 C ABI + libloading 动态加载
+
+> **Superseded by vault-boundary ADR-01（2026-12-07）**：worker 不再以 `libloading` 加载
+> `verthys.dll`；核心以受控构建进入 worker。以下为历史决策，保留追溯。
 
 - **上下文**：worker（Rust）与核心（C DLL）的边界，需最小导出面且版本可验证。
 - **备选项**：① raw-dylib 静态链接导入库；② libloading 运行时按名解析。

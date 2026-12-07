@@ -74,7 +74,7 @@
 | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) | ADR 索引与历史决策 | 现行（含历史条目） |
 | [SECURITY_DESIGN.md](SECURITY_DESIGN.md) | 信任模型、密钥链路、威胁建模 | 现行 |
 | [ROLLBACK_ANCHOR_LIFECYCLE.md](ROLLBACK_ANCHOR_LIFECYCLE.md) | 回退锚点生命周期、淘汰策略、容量错误与运维规程 | 现行（已实施） |
-| [P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md) | P2 机器级安全服务设计与实施状态 | 现行（干净 VM E2E 待执行） |
+| [P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md) | P2 机器级安全服务设计与实施状态 | 已被 05–09 取代（历史方案，不得作为实施依据） |
 | [vault-boundary/README.md](vault-boundary/README.md) | 保险库边界收敛方案总览、R4 裁决与批次门禁 | 现行（Batch 1 实施中） |
 | [vault-boundary/00-decisions.md](vault-boundary/00-decisions.md) | ADR-01 至 ADR-19、批次裁决与接口冻结 | 现行 |
 | [vault-boundary/01-threat-model.md](vault-boundary/01-threat-model.md) | 资产、A1/A2 攻击者分级、信任边界与残余风险 | 现行 |

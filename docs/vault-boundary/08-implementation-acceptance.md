@@ -176,11 +176,11 @@ P3 阶段门禁：H-01 至 H-12、跨进程 Tier-1 集合（GATE-13）、全量�
 | P4-4 删除 `--install` 分支 | `service_main.c`、导入表 | 已完成（与 P4-3 同一原子变更）：删除 `setup_entry.h` 引用与 `/` 分发，`--install`、`/install`、`/status` 均退出 2；S-11 通过。证据见 §12.26 |
 | P4-5 安装器集成 | `installer-hooks.nsh`、`tauri.conf.json` | 已完成实现：钩子四处调用、resources、build_production/build_dev、两个 CI workflow、e2e-install 与构建/部署文档全部切换到 `VerthysSetup.exe`；Setup 载荷复制、哈希与签名预检失败关闭。S-02/S-04/S-09/S-10 需提权干净 VM，未执行，留 P4 阶段门禁。证据见 §12.26 |
 | P4-6 门禁 03 | `ci/gates/` | 已完成：`vty_acl_force_admin_full` 与特权启用迁入 `setup/setup_acl_force.c`，Setup 在分发前启用 SeRestore/SeTakeOwnership；运行时 ACL 不再引用特权；原子写改为 `SetFileInformationByHandle(FileRenameInfo)` + 父目录刷盘。GATE-03 PASS（服务无禁止符号），B-03 用 `sc.exe` 替换服务二进制负控 FAIL，恢复后 PASS；单测、集成 64 项与构建通过。证据见 §12.27 |
-| P4-7 P2 文档取代标注 | `docs/P2_SECURITY_SERVICE_PLAN.md` | ADR-15 取代记录完成 |
+| P4-7 P2 文档取代标注 | `docs/P2_SECURITY_SERVICE_PLAN.md` | 已完成：P2 文档顶部标注被 05–09 与 ADR-06/ADR-15 取代（安装迁移至 `VerthysSetup.exe`、运行时协议不变）；`ARCHITECTURE_DECISIONS.md` ADR-003 与 `ARCHITECTURE.md` 架构图标注 superseded by vault-boundary ADR-01；`docs/README.md` 索引同步；`ci/check_cfg.ps1` 单路径数组归一修复。证据见 §12.28 |
 
 回滚：不保留双安装路径；升级失败回退到上一发布包，回退必须同时恢复服务、驱动与注册表版本
 
-P4 阶段门禁：S-01 至 S-12、B-03、干净 VM 安装/升级/卸载/回退、独立复审全部通过。
+P4 阶段门禁：S-01 至 S-12、B-03、干净 VM 安装/升级/卸载/回退、独立复审。实现与可执行回归已通过（§12.28）；S-02/S-04/S-09/S-10 与干净 VM 安装/升级/卸载/回退未执行（当前会话非提升、无干净 VM），门禁未关闭，不进入 P5。
 
 ## 7. P5 审计与配额（Batch 2，缩减）
 

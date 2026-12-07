@@ -1633,3 +1633,48 @@ P4-3 与 P4-4 的原子性：服务目标移除 setup 源后，`service_main.c` 
 
 **P4-6 裁决**：通过（服务导入表白名单收紧且无禁止符号，安装器特权与状态
 持久化语义保持，B-03 负控成立）。
+
+### 12.28 P4-7 文档取代标注与 P4 阶段门禁（2026-12-07）
+
+P4-7 实现：
+
+- `docs/P2_SECURITY_SERVICE_PLAN.md` 顶部标注：安装能力迁移至 `VerthysSetup.exe`、
+  运行时协议不变，被 vault-boundary 05–09 与 ADR-06/ADR-15 取代，仅保留历史追溯。
+- `docs/ARCHITECTURE_DECISIONS.md` ADR-003 标注 superseded by vault-boundary ADR-01；
+  `docs/README.md` 索引与 `docs/ARCHITECTURE.md` 架构图同步，不再把 P2 动态加载
+  列为现行。
+- 阶段门禁发现 `ci/check_cfg.ps1` 在单路径调用（`& script -Path $string`）下触发
+  `.Count` 异常；统一 `$Path = @($Path)` 后，单路径与数组两种调用均通过。
+
+P4 阶段门禁全量回归（均实际执行）：
+
+- 服务：Debug test-hooks 构建 + ctest 1/1；Release 构建；集成 64/64（I1–I15）。
+- host：`cargo test` 759 passed / 2 ignored；`clippy --all-targets -D warnings` 通过。
+- worker：`cargo test` 223 passed / 1 ignored；clippy 通过。
+- 前端：106 个测试文件、1075 tests passed；生产构建通过；devtools-exclusion PASS。
+- 门禁：GATE-01–GATE-13 全部 PASS（GATE-06 使用本地签名证书真实发布者指纹）；
+  CFG 四产物 `Verthys.exe=0x12D7`、`verthys-worker.exe=0x90`、
+  `VerthysSecuritySvc.exe=0x37`、`VerthysSetup.exe=0x33`。
+- E2E：gateway 桌面 E2E PASS（G-14/G-02/G-05/G-13/AUDIT）；compat E2E PASS（四次
+  启动，含 H-11 恢复 Full）。
+
+独立复审（2026-12-07，只读，审查者未参与实现）：
+
+- 裁决：可合并（附建议）；**实现通过、阶段门禁未通过**（干净 VM 安装链路与完整
+  NSIS 未执行，不进入 P5）。复审确认 §12.28 未把未执行项写成通过。
+- 一般：README 索引仍标 P2 现行、ARCHITECTURE 与 ADR 索引仍把动态加载列为现行 →
+  已同步取代标注。
+- 建议：check_cfg 修复描述按实测保留；P4-7 行补记 check_cfg；未跟踪
+  `pnpm-lock.yaml` 与已跟踪 `package-lock.json` 双锁为既有刻意排除项，不在本阶段处理。
+- 复审未复跑构建/测试/GATE/CFG/E2E，仅静态核对文档与代码；执行记录见本节。
+
+未关闭项（P4 阶段门禁阻塞）：
+
+- S-02/S-04/S-09/S-10：安装、升级、卸载、回退必须在提权干净 VM 上执行
+  `tests/service/e2e-install.ps1` 与完整 NSIS 安装包；当前会话非提升
+  （`VerthysSetup.exe /status` 返回 3），无干净 VM，未执行。
+- 完整 `build_production.ps1`（Tauri/NSIS/签名全链路）依赖发布证书与提权环境，
+  未执行。
+- 远端 CI 未触发（未推送）。
+- P4 门禁因此不能宣告通过，不自动进入 P5；实现与可执行回归已完成，等待提权
+  干净 VM 环境补做安装链路。

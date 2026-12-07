@@ -1,5 +1,11 @@
 # Verthys P2 — SYSTEM 安全服务生产方案
 
+> **取代标注（2026-12-07）**：安装能力已迁移至独立 `VerthysSetup.exe`，运行时协议不变；
+> 本文“安装并入服务、不交付独立 Setup”的条目由 `docs/vault-boundary/00-decisions.md`
+> ADR-06/ADR-15 取代。当前服务边界、构建门禁与验收以
+> `docs/vault-boundary/05-service-boundary.md`–`09-review-record.md` 为准；
+> 本文仅保留历史方案与追溯，不得作为实施依据。
+
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | 已实现（2026-11-08）：单安装包 perMachine 集成；D1 已修订为随应用安装；生产构建/安装/卸载实测通过；干净 VM SCM/安装 E2E 仍待执行 |

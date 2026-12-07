@@ -104,7 +104,7 @@ flowchart LR
     MAIN -->|"spawn + 预检(DLL哈希/依赖/架构)"| WORKER["verthys-worker 子进程<br/>(BELOW_NORMAL_PRIORITY_CLASS)"]
     MAIN <-->|"stdin/stdout JSON-lines（Actor 串行化）"| WORKER
     MAIN <-->|"命名共享内存 SHM（扫描零拷贝）"| WORKER
-    WORKER -->|"libloading 加载 verthys.dll → C ABI FFI"| DLL["verthys.dll"]
+    WORKER -->|"静态链接受控核心（vault-boundary ADR-01，不再加载 verthys.dll）"| CORE["core 静态库"]
 ```
 
 关键事实（读 `worker_controller.rs` / `worker/session.rs` / `verthys-worker/src`）：
