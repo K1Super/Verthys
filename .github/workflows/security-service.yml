@@ -9,6 +9,7 @@ on:
       - "scripts/build/build_security_service.ps1"
       - "tests/service/**"
       - "tests/security/**"
+      - "ci/**"
       - "ci/check_version_naming.ps1"
       - "docs/P2_SECURITY_SERVICE_PLAN.md"
       - ".github/workflows/security-service.yml"
@@ -19,6 +20,7 @@ on:
       - "scripts/build/build_security_service.ps1"
       - "tests/service/**"
       - "tests/security/**"
+      - "ci/**"
       - "ci/check_version_naming.ps1"
       - "docs/P2_SECURITY_SERVICE_PLAN.md"
       - ".github/workflows/security-service.yml"
@@ -63,7 +65,7 @@ jobs:
           & $ctest --test-dir build_security_service_ci -C Debug --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { throw "unit tests failed" }
 
-      - name: Console integration I0–I12
+      - name: Console integration I0–I15
         shell: pwsh
         run: |
           & .\tests\service\integration.ps1 -BuildDir build_security_service_ci
@@ -100,6 +102,12 @@ jobs:
           & $script:VERTHYS_CMAKE_EXE --build build_security_service_prod --config Release `
             --target verthys_security_svc
           if ($LASTEXITCODE -ne 0) { throw "production build failed" }
+
+      - name: CFG build gate (H-07)
+        shell: pwsh
+        run: |
+          & ".\ci\check_cfg.ps1" -Path "build_security_service_prod\Release\VerthysSecuritySvc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "CFG gate failed" }
 
       - name: No test hooks in production binaries
         shell: pwsh

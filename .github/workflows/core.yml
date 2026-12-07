@@ -60,8 +60,13 @@ jobs:
           try {
             $ciSigning = Initialize-VerthysCiSigning
             Stage-VerthysCiWorkerLibs -SearchRoot "build_ci_ast" | Out-Null
-            cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-            if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            Push-Location "verthys-tauri\verthys-worker"
+            try {
+              cargo build --release
+              if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            } finally {
+              Pop-Location
+            }
             $workerExe = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
             Complete-VerthysCiWorker -WorkerPath $workerExe -SearchRoot "build_ci_ast"
             Invoke-VerthysAuthenticodeSign `
@@ -91,6 +96,12 @@ jobs:
           [System.IO.File]::WriteAllBytes(
             (Join-Path $PWD "verthys-tauri/src-tauri/service-payload/VerthysRootCA.cer"),
             $rootCa.RawData)
+
+      - name: CFG build gate (H-07)
+        shell: pwsh
+        run: |
+          & ".\ci\check_cfg.ps1" -Path "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
+          if ($LASTEXITCODE -ne 0) { throw "CFG gate failed" }
 
       - name: AST red-line gate (level 2, baseline-exempted)
         shell: pwsh
@@ -169,12 +180,18 @@ jobs:
         run: ctest --test-dir build_ci -C Debug --output-on-failure --no-tests=error
 
       - name: Build (Release + .vsec integrity baseline injection)
+        shell: pwsh
         run: |
           # 攻击回归需要测试态路径钩子；生产发布构建（build_production.ps1）
           # 显式 OFF，绝不带此钩子。自动化测试产物强制隔离，dev 运行构建不传该开关。
           & ".\scripts\build\build_core.release.ps1" -TestHooks -RequireTestIsolation -NoPause
           if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
+
+      - name: CFG build gate (H-07)
         shell: pwsh
+        run: |
+          & ".\ci\check_cfg.ps1" -Path ".\build\core\Release\verthys.dll"
+          if ($LASTEXITCODE -ne 0) { throw "CFG gate failed" }
 
       - name: Export surface whitelist check (P0-A regression gate)
         shell: pwsh

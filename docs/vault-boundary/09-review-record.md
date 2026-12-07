@@ -1226,3 +1226,73 @@ CI 生产二进制扫描；只做 P3-4，不涉及 P3-5 CFG 构建开关与 P3-6
 
 **P3-4 裁决**：可合并（附建议；无阻断、无严重）。Tier-1 读回、Tier-2 记录、
 fail-closed 与 H-03 证据闭合；P3 阶段门禁仍待 P3-5/P3-6、跨进程集合门禁与远端 CI。
+
+### 12.21 P3-5 CFG 构建开关与 H-07（2026-12-07）
+
+范围：CMake/Rust 构建配置、worker Tier-2 CFG 读回、`ci/check_cfg.ps1` 与四个
+CI 工作流；只做 P3-5，不涉及 P3-6 兼容性。
+
+实现：
+
+- CMake：core 对象/共享库/静态库、`verthys_service_core`、
+  `verthys_security_svc`（含 `setup/setup_main.c`）与探针/假服务均经
+  `verthys_apply_hardening()` 统一 `/guard:cf` 编译与链接。
+- Rust：host/worker 的 `.cargo/config.toml` 保留 `-C control-flow-guard=yes`
+  与 `-Clink-arg=/guard:cf`。CI 原先以 `--manifest-path` 从仓库根运行 cargo；
+  cargo 只从 cwd 发现配置，CI 产物未带 rustflags。core/rust-frontend/
+  release-materials 的 cargo test/clippy/build 改为在 crate 目录执行，配置与
+  本地生产构建一致。
+- worker 新增 `TIER2_POLICIES`（`control_flow_guard`，Tier-2）与
+  `verify_tier2_readback()`：启动后读回并记录，缺位不阻断（04 §2）。
+- 新增 `ci/check_cfg.ps1`：`dumpbin /headers` 与 `/loadconfig`，要求
+  DLL characteristics 含 Guard CF、Guard CF function table 非零、
+  function count > 0。只查链接标志会漏掉“未插桩”的静默退化。脚本兼容新旧
+  dumpbin 布局；空输入、缺失文件与解析失败均直接失败。
+- CI：core（worker exe、core Release DLL）、rust-frontend（core DLL、worker，
+  DLL 必须唯一）、security-service（生产 service exe，paths 增加 `ci/**`）、
+  release-materials（worker 与 host exe）。host exe 只在 release-materials
+  构建，主线 CI 不构建。
+
+验证（均实际执行）：
+
+- H-07：dumpbin `/loadconfig` 四产物 Guard CF function count：core DLL 0x9A、
+  service 0x37、worker 0x90、host 0x12D7；`ci/check_cfg.ps1` 四路径 PASS。
+- 负控：对未启用 CFG 的 `python.exe` 运行脚本，header/table/count 均失败并退出 1。
+- worker：crate 目录 `cargo test` 223 passed / 1 ignored（含 Tier-2 表、枚举判别、
+  ABI 尺寸与运行期 CFG 断言），clippy 通过；`cargo build --release`
+  （显式允许本地未签名）通过。
+- host：crate 目录 `cargo test` 759 passed / 2 ignored，clippy 通过。
+- 四个 workflow 经 PyYAML 解析与重复键检查通过。
+- 两处活动文档的 `cargo test --manifest-path` 旧命令改为 crate 目录执行；
+  09 §12.19 作为历史记录不改写。
+
+独立复审（2026-12-07，只读）：
+
+- 首轮裁决：修改后复审。严重 S1：门禁只验证 PE 头标志，无法发现“仅链接参数、
+  编译期未插桩”的静默退化；一般：空目标静默通过、主线 CI 未校验 host、文档旧命令
+  会因新断言失败、DLL 选择不唯一。
+- 处置：S1 增加 `/loadconfig` 的 function table/count 非零校验并带新旧格式容错，
+  以负控证明可区分；空输入直接失败；security-service paths 加 `ci/**`，host 由
+  唯一构建它的 release-materials 校验；两处活动文档改为 crate 目录命令；DLL
+  唯一性断言；rust-frontend 增加 CFG 检查。
+- 终轮复核：通过（无阻断/严重；Tier-2 非阻断、Setup 经服务目标覆盖、Rust 配置
+  未改动、正则容错成立）。
+
+偏离与修正：
+
+- CI 的 cargo 调用改为 crate 目录执行：原 `--manifest-path` 调用不会加载
+  `.cargo/config.toml`，CI 产物与本地生产构建的 CFG/remap 标志不一致；修正后
+  两条链路一致。
+- worker 增加 CFG Tier-2 读回：`04 §2` 将 CFG 列为所有进程的 Tier-2 运行期验证；
+  worker 此前只做 Tier-1。
+
+未覆盖 / 待决：
+
+- 远端 CI 未触发（未提交推送）。
+- P4 拆分独立 Setup exe 时必须继续调用 `verthys_apply_hardening()`，否则 CFG
+  会丢失；当前 Setup 编入服务目标，已被覆盖。
+- H-07 验证 PE 标志与函数表，不动态验证 CFG 间接调用拦截效果。
+- 09 §12.19 的旧命令按历史记录保留。
+
+**P3-5 裁决**：通过（构建期开关在本地与 CI 路径一致，H-07 证据闭合）；
+P3 阶段门禁仍待 P3-6、跨进程 Tier-1 集合门禁与远端 CI。

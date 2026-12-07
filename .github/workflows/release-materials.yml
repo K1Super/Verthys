@@ -72,8 +72,13 @@ jobs:
           try {
             $ciSigning = Initialize-VerthysCiSigning
             Stage-VerthysCiWorkerLibs -SearchRoot "build_ci" | Out-Null
-            cargo build --release --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-            if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            Push-Location "verthys-tauri\verthys-worker"
+            try {
+              cargo build --release
+              if ($LASTEXITCODE -ne 0) { throw "worker release build failed" }
+            } finally {
+              Pop-Location
+            }
             $workerExe = Join-Path $env:GITHUB_WORKSPACE "verthys-tauri\verthys-worker\target\release\verthys-worker.exe"
             Complete-VerthysCiWorker -WorkerPath $workerExe -SearchRoot "build_ci"
             Invoke-VerthysAuthenticodeSign `
@@ -135,6 +140,14 @@ jobs:
             --profile local `
             --notes "CI 物料复现"
           if ($LASTEXITCODE -ne 0) { throw "release materials generation failed" }
+
+      - name: CFG build gate (H-07)
+        shell: pwsh
+        run: |
+          & ".\ci\check_cfg.ps1" -Path `
+            "verthys-tauri\verthys-worker\target\release\verthys-worker.exe", `
+            "verthys-tauri\src-tauri\target\release\Verthys.exe"
+          if ($LASTEXITCODE -ne 0) { throw "CFG gate failed" }
 
       - name: Verify material completeness
         shell: pwsh

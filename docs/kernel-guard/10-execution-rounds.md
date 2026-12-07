@@ -273,8 +273,8 @@ Round 3 **服务侧编译/单测通过**；应用侧接入未开始，K1 完整�
 
 ```powershell
 pwsh -NoProfile -File scripts\build\build_core.dev.ps1 -NoPause
-cargo test --manifest-path verthys-tauri\verthys-worker\Cargo.toml
-cargo check --manifest-path verthys-tauri\src-tauri\Cargo.toml
+Push-Location verthys-tauri\verthys-worker; cargo test; Pop-Location
+Push-Location verthys-tauri\src-tauri; cargo check; Pop-Location
 npx vue-tsc --noEmit
 npx vitest run src/components/management/SecurityDashboard.spec.ts src/composables/security-center/useDefenseStatus.spec.ts
 ```

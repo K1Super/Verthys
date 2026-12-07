@@ -9,6 +9,7 @@
  *     only 预加载，随后再应用不可撤销的进程策略；
  *   - 关键策略应用失败必须失败关闭，禁止以“旧版 Windows 兼容”为由降级放行；
  *   - Tier-1 策略按固定顺序应用，启动后按分类表逐项读回并与期望掩码比对；
+ *   - Tier-2（CFG）只在启动后读回记录，缺位不阻断启动；
  *   - 所有预加载 DLL 必须校验最终路径位于 %SystemRoot%\System32。
  *
  * 线程与安全：全部调用发生在主线程启动阶段；策略状态使用原子变量发布。
@@ -45,6 +46,7 @@ enum ProcessMitigationPolicy {
     ProcessDynamicCodePolicy = 2,
     ProcessStrictHandleCheckPolicy = 3,
     ProcessExtensionPointDisablePolicy = 6,
+    ProcessControlFlowGuardPolicy = 7,
     ProcessImageLoadPolicy = 10,
     ProcessChildProcessPolicy = 13,
     ProcessRedirectionTrustPolicy = 16,
@@ -156,6 +158,15 @@ impl PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY {
     }
 }
 
+/* CFG 由构建期 /guard:cf 写入 PE，运行期无设置通道；只读回 bit0。 */
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY {
+    Flags: DWORD,
+}
+
+const CFG_EXPECTED_MASK: u32 = 0x1;
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY {
@@ -252,6 +263,14 @@ const TIER1_POLICIES: [PolicySpec; 7] = [
         forbidden: ACG_FORBIDDEN_MASK,
     },
 ];
+
+const TIER2_POLICIES: [PolicySpec; 1] = [PolicySpec {
+    name: "control_flow_guard",
+    tier: Tier::Two,
+    policy: ProcessMitigationPolicy::ProcessControlFlowGuardPolicy,
+    expected: CFG_EXPECTED_MASK,
+    forbidden: 0,
+}];
 
 /// 策略应用或读回失败。Display 输出级别、策略名与 Win32 错误码，
 /// 供入口写入 stderr 并决定退出码。secondary_code 仅在同一策略的
@@ -430,6 +449,10 @@ unsafe fn read_policy_flags(
             read_mitigation::<PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY>(policy)
                 .map(|p| p.Flags)
         }
+        ProcessMitigationPolicy::ProcessControlFlowGuardPolicy => {
+            read_mitigation::<PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY>(policy)
+                .map(|p| p.Flags)
+        }
         ProcessMitigationPolicy::ProcessImageLoadPolicy => {
             read_mitigation::<PROCESS_MITIGATION_IMAGE_LOAD_POLICY>(policy).map(|p| p.Flags)
         }
@@ -542,6 +565,34 @@ unsafe fn verify_tier1_readback() -> Result<(), MitigationFailure> {
         );
     }
     Ok(())
+}
+
+/// 读回 Tier-2 策略并记录结果。CFG 由构建期 `/guard:cf` 开启，运行期
+/// 没有设置通道；缺位说明构建链未带 CFG，按 04 §2 记录但不阻断启动。
+unsafe fn verify_tier2_readback() {
+    for spec in TIER2_POLICIES {
+        match read_policy_flags(spec.policy, spec.name, spec.expected, spec.tier) {
+            Ok(observed) if policy_bits_ok(observed, spec.expected, spec.forbidden) => {
+                init_diag!(
+                    "[worker] tier-2 策略读回一致: {} observed=0x{:X} expected=0x{:X}",
+                    spec.name,
+                    observed,
+                    spec.expected
+                );
+            }
+            Ok(observed) => {
+                init_diag!(
+                    "[worker] tier-2 策略未生效: {} observed=0x{:X} expected=0x{:X}",
+                    spec.name,
+                    observed,
+                    spec.expected
+                );
+            }
+            Err(failure) => {
+                init_diag!("[worker] tier-2 策略读回失败: {}", failure);
+            }
+        }
+    }
 }
 
 fn wide(path: &str) -> Vec<u16> {
@@ -732,6 +783,9 @@ pub(crate) fn apply_process_sandbox() -> Result<u32, MitigationFailure> {
          * 任何缺位都必须按 Tier-1 失败关闭。 */
         verify_tier1_readback()?;
 
+        /* CFG 为 Tier-2：构建期开启、运行期只读回记录。 */
+        verify_tier2_readback();
+
         ACTIVE_ATTRS.store(attrs, Ordering::SeqCst);
         Ok(attrs)
     }
@@ -778,6 +832,36 @@ mod tests {
         ] {
             assert_eq!(spec(name).tier, Tier::One, "{name} 必须是 Tier-1");
         }
+    }
+
+    #[test]
+    fn tier2_table_covers_cfg_readback_only() {
+        assert_eq!(TIER2_POLICIES.len(), 1);
+        let cfg = TIER2_POLICIES[0];
+        assert_eq!(cfg.name, "control_flow_guard");
+        assert_eq!(cfg.tier, Tier::Two);
+        assert_eq!(
+            cfg.policy,
+            ProcessMitigationPolicy::ProcessControlFlowGuardPolicy
+        );
+        assert_eq!(cfg.expected, CFG_EXPECTED_MASK);
+        assert_eq!(cfg.forbidden, 0);
+    }
+
+    #[test]
+    fn cfg_policy_is_enabled_for_test_binary() {
+        let observed = unsafe {
+            read_mitigation::<PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY>(
+                ProcessMitigationPolicy::ProcessControlFlowGuardPolicy,
+            )
+        }
+        .expect("GetProcessMitigationPolicy(CFG)");
+        assert_eq!(
+            observed.Flags & CFG_EXPECTED_MASK,
+            CFG_EXPECTED_MASK,
+            "测试二进制缺少 Guard CF；请从 crate 目录运行 cargo test，\
+             确保 .cargo/config.toml 的 CFG 链接参数生效"
+        );
     }
 
     #[test]
@@ -865,6 +949,10 @@ mod tests {
             ProcessMitigationPolicy::ProcessExtensionPointDisablePolicy as i32,
             6
         );
+        assert_eq!(
+            ProcessMitigationPolicy::ProcessControlFlowGuardPolicy as i32,
+            7
+        );
         assert_eq!(ProcessMitigationPolicy::ProcessImageLoadPolicy as i32, 10);
         assert_eq!(ProcessMitigationPolicy::ProcessChildProcessPolicy as i32, 13);
         assert_eq!(
@@ -895,6 +983,10 @@ mod tests {
         );
         assert_eq!(
             std::mem::size_of::<PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY>(),
+            4
+        );
+        assert_eq!(
+            std::mem::size_of::<PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY>(),
             4
         );
     }

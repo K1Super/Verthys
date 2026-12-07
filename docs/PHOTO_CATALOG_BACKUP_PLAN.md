@@ -384,8 +384,8 @@ npm run build
 ```
 
 ```powershell
-cargo test --manifest-path verthys-tauri/verthys-worker/Cargo.toml
-cargo test --manifest-path verthys-tauri/src-tauri/Cargo.toml
+Push-Location verthys-tauri/verthys-worker; cargo test; Pop-Location
+Push-Location verthys-tauri/src-tauri; cargo test; Pop-Location
 ```
 
 ```powershell
