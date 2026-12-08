@@ -783,7 +783,7 @@ S-1 至 S-6 全部通过，P1 全量迁移可以启动。但 12.3 的 `.vsec` �
 | 项 | 结果 |
 | --- | --- |
 | 全量构建 | `build_production.ps1 -Profile local -AllowLocal` 成功：核心 Release + 调用方认证门禁 + worker release/debug + P2 服务 + Tauri/NSIS + 更新物料；锁文件门禁通过 |
-| 安装包 | `Verthys_5.1.5_x64-setup.exe`，Authenticode `Valid`，文件/产品版本 5.1.5；最终安装包 SHA256=`cc054ad94e5aa8a5f437bf2291b4cac1d048cee4b57268157f4ca9b5bffadd79` |
+| 安装包 | `Verthys_5.1.5_x64-setup.exe`，Authenticode `Valid`，文件版本与产品版本均为该次构建的 5.1.5；最终安装包 SHA256=`cc054ad94e5aa8a5f437bf2291b4cac1d048cee4b57268157f4ca9b5bffadd79` |
 | 覆盖升级 | 5.1.3→5.1.5 成功；安装目录递归 `verthys.dll` 计数 0；worker 哈希与 staged 一致；app 签名 `Valid`；服务 5.1.5 `Running`；根 CA 存在 |
 | 安装完整性 | 安装副本 `Test-VsecBaseline=True`；service-payload exe/根 CA 与构建产物哈希一致 |
 | W-03/W-14 | 安装版通过合法 updater 健康标记触发真实 `worker_init`：`子进程启动成功且就绪检测通过`、`worker 子进程已启动: PID=`、`核心版本预检通过 api=0019 fmt=4`、`核心为静态链接，无运行时模块加载` |
