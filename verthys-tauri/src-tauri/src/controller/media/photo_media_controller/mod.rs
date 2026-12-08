@@ -40,6 +40,13 @@ use std::time::Duration;
 
 pub use export::{photo_export_cancel, photo_export_start};
 pub use import::{photo_import_cancel, photo_import_start};
+// E2E-14 驱动需要命名进度通道与分类入参类型。
+#[cfg(feature = "e2e_photo")]
+pub(crate) use catalog::{CatalogCategory, CatalogInput};
+#[cfg(feature = "e2e_photo")]
+pub(crate) use export_progress::PhotoExportProgress;
+#[cfg(feature = "e2e_photo")]
+pub(crate) use types::PhotoImportProgress;
 pub use meta::{photo_meta_get, photo_meta_probe, photo_parse_start};
 pub use reader::{
     photo_full_begin, photo_full_cancel, photo_full_next, photo_preview_get,

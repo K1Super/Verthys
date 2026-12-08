@@ -283,20 +283,45 @@ pub(super) fn buffer_staged_chunk(
     Ok(())
 }
 
-/// 写入 meta 记录；依赖写者按 entry_key 做幂等去重
-pub(super) async fn append_meta(
-    app: &tauri::AppHandle,
+/* ------------------------------------------------------------------ *
+ * meta 批量攒批：跨照片合并 meta+preview，减少 C 事务与锚点提交
+ * ------------------------------------------------------------------ */
+
+/// 每批合并的照片数。每张最多 meta+preview 两条记录，64 张 ≤ 128 条，
+/// 落在写者单子批上限内；批次字节超限时写者会再切子批。
+pub(super) const META_BATCH_PHOTOS: usize = 64;
+
+pub(super) struct PendingMetaEntry {
+    record_start: usize,
+    record_count: usize,
+    item: PhotoImportItem,
+    file_index: Option<u32>,
+    file_name: String,
+    batch_offset: u32,
+}
+
+#[derive(Default)]
+pub(super) struct PendingMetaBatch {
+    records: Vec<BatchRecordInput>,
+    entries: Vec<PendingMetaEntry>,
+}
+
+impl PendingMetaBatch {
+    pub(super) fn should_flush(&self) -> bool {
+        self.entries.len() >= META_BATCH_PHOTOS
+    }
+}
+
+/// 将一张照片的 meta+preview 追加到待提交批次（不落盘）。
+/// 依赖写者按 entry_key 做幂等去重。
+pub(super) fn queue_meta(
+    batch: &mut PendingMetaBatch,
     file: &FileProgress,
     finish: &PhotoFinishPayload,
-) -> MetaAppend {
-    let writer = match import_writer::ensure(app) {
-        Ok(w) => w,
-        Err(e) => {
-            log::warn!("[photo_import] meta 写者不可用: {}", e);
-            return MetaAppend::Failed(e);
-        }
-    };
-    let mut records = vec![BatchRecordInput {
+    batch_offset: u32,
+) {
+    let record_start = batch.records.len();
+    batch.records.push(BatchRecordInput {
         rtype: PHOTO_META_RTYPE,
         name: finish.record_name.clone(),
         entry_key: file.entry_key.clone(),
@@ -305,13 +330,14 @@ pub(super) async fn append_meta(
          * 索引记录；两者都在本会话上传，可被写者校验。 */
         chunk_ids: Some(file.ownership_ids()),
         chunk_hashes: Some(file.chunk_hashes.clone()),
-    }];
+    });
+    let mut record_count = 1usize;
     /* 预览与 meta 共用条目键：同一批次提交，导入重试时一起幂等跳过。
      * 预览是派生缓存，缺失不影响照片可用性。 */
     if let (Some(preview_b64), Some(preview_name)) =
         (finish.preview_b64.as_ref(), finish.preview_record_name.as_ref())
     {
-        records.push(BatchRecordInput {
+        batch.records.push(BatchRecordInput {
             rtype: TYPE_PHOTO_PREVIEW,
             name: preview_name.clone(),
             entry_key: file.entry_key.clone(),
@@ -319,7 +345,53 @@ pub(super) async fn append_meta(
             chunk_ids: None,
             chunk_hashes: None,
         });
+        record_count += 1;
     }
+    batch.entries.push(PendingMetaEntry {
+        record_start,
+        record_count,
+        item: PhotoImportItem {
+            meta_id: 0,
+            name: finish.record_name.clone(),
+            display_name: file.file_name.clone(),
+            thumb_b64: file.thumb_b64.clone(),
+            size: file.size,
+            mime: file.mime.clone(),
+            file_hash: file.file_hash.clone(),
+            media_kind: file.media_kind.clone(),
+            duration_ms: file.duration_ms,
+            animated: file.animated,
+        },
+        file_index: file.file_index,
+        file_name: file.file_name.clone(),
+        batch_offset,
+    });
+}
+
+/// 提交当前攒批。失败按条/按批计入 failed_records，不中止导入。
+pub(super) async fn flush_meta_batch(
+    app: &tauri::AppHandle,
+    batch: &mut PendingMetaBatch,
+    imported: &mut Vec<PhotoImportItem>,
+    totals: &mut ImportTotals,
+    failed_records: &mut Vec<PhotoImportFailure>,
+) {
+    if batch.records.is_empty() {
+        return;
+    }
+    let records = std::mem::take(&mut batch.records);
+    let entries = std::mem::take(&mut batch.entries);
+
+    let writer = match import_writer::ensure(app) {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!("[photo_import] meta 写者不可用: {}", e);
+            for entry in &entries {
+                record_meta_failure(totals, failed_records, entry, "server-rejected", true);
+            }
+            return;
+        }
+    };
     let (reply_tx, reply_rx) =
         tokio::sync::oneshot::channel::<Result<BatchAppendOutcome, String>>();
     let cmd = WriterCommand::AppendPending {
@@ -330,30 +402,77 @@ pub(super) async fn append_meta(
     let outcome = match submit_writer_cmd(&writer, cmd, reply_rx).await {
         Ok(o) => o,
         Err(e) => {
-            log::warn!("[photo_import] meta 写入通道失败: {}", e);
-            return MetaAppend::Failed(e);
+            log::warn!("[photo_import] meta 批量写入失败: {}", e);
+            let storage_full = is_storage_full(&e);
+            let reason = if storage_full {
+                "storage-full"
+            } else {
+                "server-rejected"
+            };
+            for entry in &entries {
+                record_meta_failure(totals, failed_records, entry, reason, !storage_full);
+            }
+            return;
         }
     };
-    let id = outcome.ids.first().copied().unwrap_or(0);
-    if id > 0 {
-        /* 预览失败只丢派生缓存，照片本身已导入；逐条失败下标如实记录。 */
-        if !outcome.failed_indices.is_empty() {
-            log::warn!(
-                "[photo_import] 预览记录写入失败（照片已导入）: failed={:?}",
-                outcome.failed_indices
-            );
+
+    apply_meta_outcome(entries, &outcome, imported, totals, failed_records);
+}
+
+/// 把一次批量写入结果映射回逐照片语义；与写者解耦，便于单测。
+fn apply_meta_outcome(
+    entries: Vec<PendingMetaEntry>,
+    outcome: &BatchAppendOutcome,
+    imported: &mut Vec<PhotoImportItem>,
+    totals: &mut ImportTotals,
+    failed_records: &mut Vec<PhotoImportFailure>,
+) {
+    for entry in entries {
+        let meta_id = outcome.ids.get(entry.record_start).copied().unwrap_or(0);
+        let meta_failed = outcome
+            .failed_indices
+            .contains(&(entry.record_start as u64));
+        if meta_id > 0 {
+            /* 预览失败只丢派生缓存，照片本身已导入。 */
+            if entry.record_count > 1 {
+                let preview_failed = outcome.failed_indices.iter().any(|idx| {
+                    *idx > entry.record_start as u64
+                        && *idx < (entry.record_start + entry.record_count) as u64
+                });
+                if preview_failed {
+                    log::warn!(
+                        "[photo_import] 预览记录写入失败（照片已导入）: index={}",
+                        entry.record_start + 1
+                    );
+                }
+            }
+            let mut item = entry.item;
+            item.meta_id = meta_id;
+            imported.push(item);
+        } else if meta_failed {
+            record_meta_failure(totals, failed_records, &entry, "server-rejected", true);
+        } else {
+            totals.skipped += 1;
         }
-        return MetaAppend::Imported(id);
     }
-    if outcome.failed_indices.is_empty() {
-        MetaAppend::Skipped
-    } else {
-        // 写者应答不含逐条错误文本，只能按「服务端拒绝」归类；
-        // 容量告罄由返回 Err 的通道级错误识别。
-        let msg = "照片索引写入被拒绝".to_string();
-        log::warn!("[photo_import] meta 写入失败: {}", msg);
-        MetaAppend::Failed(msg)
-    }
+}
+
+fn record_meta_failure(
+    totals: &mut ImportTotals,
+    failed_records: &mut Vec<PhotoImportFailure>,
+    entry: &PendingMetaEntry,
+    reason: &str,
+    retryable: bool,
+) {
+    totals.failed += 1;
+    failed_records.push(PhotoImportFailure {
+        index: entry
+            .batch_offset
+            .saturating_add(entry.file_index.unwrap_or(0)),
+        name: meta_name(&entry.file_name),
+        reason: reason.to_string(),
+        retryable,
+    });
 }
 
 /* ------------------------------------------------------------------ *
@@ -573,7 +692,105 @@ pub(super) async fn authorize_batch_for(
 
 #[cfg(test)]
 mod tests {
-    use super::map_skipped_reason;
+    use super::{
+        apply_meta_outcome, map_skipped_reason, queue_meta, PendingMetaBatch,
+    };
+    use crate::controller::media::photo_media_controller::types::{
+        FileProgress, ImportTotals, PhotoFinishPayload,
+    };
+    use crate::state::import_writer::BatchAppendOutcome;
+
+    fn file(index: u32, name: &str) -> FileProgress {
+        FileProgress {
+            file_index: Some(index),
+            file_name: name.to_string(),
+            entry_key: format!("key-{index}"),
+            ..Default::default()
+        }
+    }
+
+    fn finish(name: &str, preview: bool) -> PhotoFinishPayload {
+        PhotoFinishPayload {
+            meta_b64: format!("meta-{name}"),
+            record_name: format!("record-{name}"),
+            preview_b64: preview.then(|| format!("preview-{name}")),
+            preview_record_name: preview.then(|| format!("preview-record-{name}")),
+            animated: None,
+            file_hash: Some(format!("hash-{name}")),
+        }
+    }
+
+    fn outcome(ids: Vec<u64>, failed: Vec<u64>) -> BatchAppendOutcome {
+        BatchAppendOutcome {
+            batch_id: 1,
+            ids,
+            failed_indices: failed,
+            processed_in_batch: 0,
+            skipped_in_batch: 0,
+            committed_in_batch: 0,
+            total_committed: 0,
+            elapsed_ms: 0,
+        }
+    }
+
+    /// 跨照片攒批：两张照片合成 3 条记录；导入/失败/跳过按记录位置映射回照片。
+    #[test]
+    fn meta_batch_maps_outcomes_back_to_photos() {
+        let mut batch = PendingMetaBatch::default();
+        queue_meta(&mut batch, &file(0, "a.jpg"), &finish("a", true), 0);
+        queue_meta(&mut batch, &file(1, "b.jpg"), &finish("b", false), 0);
+        assert_eq!(batch.records.len(), 3);
+        assert_eq!(batch.entries.len(), 2);
+        assert!(!batch.should_flush());
+
+        let mut imported = Vec::new();
+        let mut totals = ImportTotals::default();
+        let mut failed = Vec::new();
+        apply_meta_outcome(
+            std::mem::take(&mut batch.entries),
+            &outcome(vec![11, 0, 0], vec![1, 2]),
+            &mut imported,
+            &mut totals,
+            &mut failed,
+        );
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].meta_id, 11);
+        assert_eq!(imported[0].display_name, "a.jpg");
+        assert_eq!(totals.failed, 1);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].index, 1);
+
+        let mut batch = PendingMetaBatch::default();
+        queue_meta(&mut batch, &file(2, "c.jpg"), &finish("c", true), 0);
+        queue_meta(&mut batch, &file(3, "d.jpg"), &finish("d", false), 0);
+        let mut imported = Vec::new();
+        let mut totals = ImportTotals::default();
+        let mut failed = Vec::new();
+        apply_meta_outcome(
+            std::mem::take(&mut batch.entries),
+            &outcome(vec![0, 0, 21], vec![]),
+            &mut imported,
+            &mut totals,
+            &mut failed,
+        );
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].meta_id, 21);
+        assert_eq!(totals.skipped, 1);
+        assert!(failed.is_empty());
+    }
+
+    /// 达到 64 张时触发一次批量提交，而不是逐张提交。
+    #[test]
+    fn meta_batch_flushes_every_64_photos() {
+        let mut batch = PendingMetaBatch::default();
+        for i in 0..63 {
+            queue_meta(&mut batch, &file(i, "x.jpg"), &finish("x", false), 0);
+            assert!(!batch.should_flush());
+        }
+        queue_meta(&mut batch, &file(63, "x.jpg"), &finish("x", false), 0);
+        assert!(batch.should_flush());
+        assert_eq!(batch.records.len(), 64);
+    }
 
     #[test]
     fn video_skip_reasons_map_to_stable_codes() {

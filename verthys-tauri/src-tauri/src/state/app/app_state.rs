@@ -466,6 +466,16 @@ impl AppState {
         guard.is_some()
     }
 
+    /// 当前导入会话 ID；无活跃会话时为 None。
+    ///
+    /// 生命周期守护任务据此确认自己仍服务于建立时的会话，避免旧任务
+    /// 在新会话开始后继续推进锚点。
+    pub fn import_session_id(&self) -> Option<String> {
+        self.lock_import_session()
+            .as_ref()
+            .map(|session| session.import_id.clone())
+    }
+
     /// 记录底层 DLL 是否已确认进入锚点推迟会话（仅导入生命周期使用）。
     pub fn set_bulk_defer(&self, on: bool) {
         self.bulk_defer_on.store(on, Ordering::SeqCst);

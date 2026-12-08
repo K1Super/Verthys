@@ -3,7 +3,7 @@
  *
  * 覆盖安全评审前置条件：
  *   - Begin 先提交当前锚点，会话内保存不推进锚点
- *   - 硬上限（32 代 / 30s）由 C 层强制
+ *   - 硬上限（代数 / 30s）由 C 层强制（生产批量 4096 代；测试钩子可调低）
  *   - 会话中拒绝删除/导入/改密/PCR/keyfile/模块/轮换
  *   - Flush 提交并保留会话；Commit 后回放窗口关闭
  *   - 提交失败锁定会话，重新解锁补推进锚点
@@ -86,6 +86,7 @@ static void g0a2_clean_witness(const uint8_t uuid[VTY_UUID_BYTES])
 
 static int g0a2_rollback_on(const char *state_path)
 {
+    vty_vault_set_anchor_defer_gen_limit_for_test(0);
     vty_tpm_witness_set_delete_fail_for_test(0);
     vty_tpm_witness_set_create_fail_for_test(0);
     remove(state_path);
@@ -337,6 +338,8 @@ TEST(g0a2_generation_limit_forces_commit)
     gen = v->header.generation;
 
     CHECK_EQ(Verthys_BulkImportBegin(h), VERTHYS_OK);
+    /* 生产上限 4096 代不适合测试实跑；钩子只允许调低，提交路径不变。 */
+    vty_vault_set_anchor_defer_gen_limit_for_test(VTY_ANCHOR_DEFER_MAX_GENS);
     for (i = 0; i < VTY_ANCHOR_DEFER_MAX_GENS - 1u; i++) {
         snprintf(name, sizeof(name), "g%u", i);
         CHECK_EQ(g0a2_add(h, name, "x", &id), VERTHYS_OK);

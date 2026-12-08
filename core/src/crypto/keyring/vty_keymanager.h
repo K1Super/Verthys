@@ -275,9 +275,14 @@ int vty_vault_verify_persist(const VtyVault *v, VtyPersistCheck *out);
  * 数据区；用于模块事务保证“一次数据提交 + 一次元数据提交”。 */
 int vty_vault_save_meta(VtyVault *v);
 
-/* 锚点推迟硬上限：编译进 C 层，不提供运行期放大接口。 */
+/* 锚点推迟窗口：30s 时间上限是生产硬边界；32 代是测试钩子使用的
+ * 低代数上限（生产批量会话见下方 4096 代）。 */
 #define VTY_ANCHOR_DEFER_MAX_GENS 32u
 #define VTY_ANCHOR_DEFER_MAX_MS   30000u
+/* 批量导入会话的代数上限：导入期以 30s 时间为安全边界（与
+ * VTY_ANCHOR_DEFER_MAX_MS 一致），放宽代数上限避免高速提交把 TPM
+ * 见证建键拖入提交关键路径；非批量写入每次保存都提交锚点，不受此上限影响。 */
+#define VTY_ANCHOR_DEFER_BULK_MAX_GENS 4096u
 
 /* 批量导入会话：Begin 先提交当前锚点，成功后才置推迟状态；
  * 已处于会话中时幂等成功（不重置上限计时）。
@@ -291,6 +296,11 @@ int vty_vault_bulk_commit(VtyVault *v);
 /* Flush 语义：提交锚点但保留会话，重置窗口起点。
  * 会话中且锚点已是最新（上次保存已强制提交）时不重复提交。 */
 int vty_vault_bulk_flush(VtyVault *v);
+
+/* 仅测试：把批量会话的代数上限调低到 gens（0 恢复编译上限）。
+ * 只允许收紧窗口，不允许超过 VTY_ANCHOR_DEFER_BULK_MAX_GENS；
+ * 不导出到 DLL 接口。 */
+void vty_vault_set_anchor_defer_gen_limit_for_test(uint32_t gens);
 
 /* 只读查询：供公共入口在持锁状态下判定是否拒绝非导入写入。 */
 int vty_vault_bulk_active(const VtyVault *v);

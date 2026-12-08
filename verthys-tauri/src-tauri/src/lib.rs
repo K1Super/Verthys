@@ -65,6 +65,9 @@ mod devfixture;
 /// 宿主层全库 DEK 轮换集成用例（仅 e2e_rotate 特性构建启用）
 #[cfg(feature = "e2e_rotate")]
 mod e2e_rotate;
+/// E2E-14 照片批量导入/浏览/导出/分类用例（仅 e2e_photo 特性构建启用）
+#[cfg(feature = "e2e_photo")]
+mod e2e_photo;
 
 /// 桌面 E2E 共用的 WebView 脚本执行与 IPC 调用辅助（仅测试特性构建启用）
 #[cfg(any(feature = "e2e_gateway", feature = "e2e_compat"))]
@@ -512,6 +515,14 @@ fn run_main_ui(
                 #[cfg(not(feature = "e2e_rotate"))]
                 let e2e_rotate_mode = false;
 
+                #[cfg(feature = "e2e_photo")]
+                let e2e_photo_mode =
+                    std::env::var("VERTHYS_E2E_PHOTO").as_deref() == Ok("1");
+                #[cfg(not(feature = "e2e_photo"))]
+                let e2e_photo_mode = false;
+
+                let e2e_headless_mode = e2e_rotate_mode || e2e_photo_mode;
+
                 /* 网关桌面 E2E 必须显示主窗口：文件对话框与 TaskDialog 由真实
                  * 桌面会话承载，外部 UIAutomation 通过窗口归属定位。 */
                 #[cfg(feature = "e2e_gateway")]
@@ -527,7 +538,7 @@ fn run_main_ui(
                 #[cfg(not(feature = "e2e_compat"))]
                 let e2e_compat_mode = false;
 
-                if (show_main_window || e2e_gateway_mode || e2e_compat_mode) && !e2e_rotate_mode {
+                if (show_main_window || e2e_gateway_mode || e2e_compat_mode) && !e2e_headless_mode {
                     match app.get_webview_window("main") {
                         Some(window) => {
                             if let Err(e) = window.show() {
@@ -541,7 +552,7 @@ fn run_main_ui(
                             return Ok(());
                         }
                     }
-                } else if !e2e_rotate_mode {
+                } else if !e2e_headless_mode {
                     // 用户在对账对话框中确认退出：不显示任何窗口，直接结束事件循环
                     log::warn!("[privacy] 启动恢复被拒绝，进程退出且不显示窗口");
                     app_handle.exit(0);
@@ -605,6 +616,16 @@ fn run_main_ui(
                     let handle = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         e2e_rotate::run_and_report(handle).await;
+                    });
+                    return Ok(());
+                }
+
+                /* E2E-14 照片批量链路：特性 + 环境变量双重门禁，无界面运行。 */
+                #[cfg(feature = "e2e_photo")]
+                if std::env::var("VERTHYS_E2E_PHOTO").as_deref() == Ok("1") {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        e2e_photo::run_and_report(handle).await;
                     });
                     return Ok(());
                 }

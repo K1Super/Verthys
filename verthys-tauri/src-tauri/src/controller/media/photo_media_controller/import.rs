@@ -180,6 +180,8 @@ async fn run_import(
     /* 会话已提交的条目键一次性交给 worker：命中在打开文件前跳过，
      * 不读盘、不哈希、不解码。键集合在会话内不变（写入由本流程串行完成）。 */
     let committed_entry_keys = begin.entry_keys.clone().unwrap_or_default();
+    /* 跨照片攒批：每 64 张一次 C 事务，避免逐张提交与 TPM 锚点抖动。 */
+    let mut pending_meta = PendingMetaBatch::default();
 
     for (batch_index, batch_paths) in paths.chunks(MAX_JOB_PATHS).enumerate() {
         if cancel.load(Ordering::SeqCst) {
@@ -449,40 +451,16 @@ async fn run_import(
                                     if let Some(hash) = finish.file_hash.clone() {
                                         file.file_hash = hash;
                                     }
-                                    match append_meta(app, &file, &finish).await {
-                                        MetaAppend::Imported(meta_id) => {
-                                            imported.push(PhotoImportItem {
-                                                meta_id,
-                                                name: finish.record_name.clone(),
-                                                display_name: file.file_name.clone(),
-                                                thumb_b64: file.thumb_b64.clone(),
-                                                size: file.size,
-                                                mime: file.mime.clone(),
-                                                file_hash: file.file_hash.clone(),
-                                                media_kind: file.media_kind.clone(),
-                                                duration_ms: file.duration_ms,
-                                                animated: file.animated,
-                                            });
-                                        }
-                                        MetaAppend::Skipped => {
-                                            // 条目键幂等跳过：本次未新增记录
-                                            totals.skipped += 1;
-                                        }
-                                        MetaAppend::Failed(e) => {
-                                            let reason = if is_storage_full(&e) {
-                                                "storage-full"
-                                            } else {
-                                                "server-rejected"
-                                            };
-                                            record_file_failure(
-                                                &mut totals,
-                                                &mut failed_records,
-                                                &mut file,
-                                                batch_offset,
-                                                reason,
-                                                !is_storage_full(&e),
-                                            );
-                                        }
+                                    queue_meta(&mut pending_meta, &file, &finish, batch_offset);
+                                    if pending_meta.should_flush() {
+                                        flush_meta_batch(
+                                            app,
+                                            &mut pending_meta,
+                                            &mut imported,
+                                            &mut totals,
+                                            &mut failed_records,
+                                        )
+                                        .await;
                                     }
                                 }
                                 Err(e) => {
@@ -599,6 +577,16 @@ async fn run_import(
             }
         }
 
+        /* 结束 worker job 前提交剩余 meta：任务结束不再持有该批路径上下文。 */
+        flush_meta_batch(
+            app,
+            &mut pending_meta,
+            &mut imported,
+            &mut totals,
+            &mut failed_records,
+        )
+        .await;
+
         // 子批结束（正常/取消/会话错误）：结束 worker job，失败只记日志
         if let Err(e) = end_job(app, &job_id).await {
             log::warn!("[photo_import] 结束 worker job 失败（忽略）: {}", e);
@@ -608,6 +596,16 @@ async fn run_import(
             break;
         }
     }
+
+    /* 安全兜底：任何路径退出前提交剩余 meta，再关闭导入会话。 */
+    flush_meta_batch(
+        app,
+        &mut pending_meta,
+        &mut imported,
+        &mut totals,
+        &mut failed_records,
+    )
+    .await;
 
     emit_progress(
         &channel,

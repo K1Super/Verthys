@@ -3,8 +3,8 @@
  *
  * 在真实容器上执行批量导入会话，并在指定阶段 TerminateProcess：
  *   import : Begin + 3 次新增后直接退出（锚点仍停在 Begin 前的代）
- *   limit  : 31 次推迟保存后，第 32 次触发上限提交，在“新键已建、
- *            状态未写”处崩溃（VTY_RB_CRASH_AFTER_NEW_KEY）
+ *   limit  : 调低代数上限后，在“新键已建、状态未写”处触发上限提交并崩溃
+ *            （VTY_RB_CRASH_AFTER_NEW_KEY）
  *   commit : Begin + 2 次新增后调用 BulkImportCommit，在“状态已写、
  *            旧键未退役”处崩溃（VTY_RB_CRASH_AFTER_STORE）
  *
@@ -107,6 +107,7 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(argv[3], "limit") == 0) {
+        vty_vault_set_anchor_defer_gen_limit_for_test(VTY_ANCHOR_DEFER_MAX_GENS);
         for (i = 0; i < VTY_ANCHOR_DEFER_MAX_GENS - 1u; i++) {
             if (host_add(h, i) != VERTHYS_OK) return 15;
         }

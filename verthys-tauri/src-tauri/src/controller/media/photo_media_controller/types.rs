@@ -391,6 +391,8 @@ impl FileProgress {
     }
 }
 
+/// 单张 meta 追加结果（照片导入与备份恢复共用）。
+#[derive(Debug)]
 pub(super) enum MetaAppend {
     Imported(u64),
     Skipped,

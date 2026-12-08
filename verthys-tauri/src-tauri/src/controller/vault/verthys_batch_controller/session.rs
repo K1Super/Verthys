@@ -158,21 +158,25 @@ pub async fn verthys_import_begin(
     if send_bulk_op(&state, "bulk_import_begin") == Some(true) {
         state.set_bulk_defer(true);
         log::info!("[verthys_import_begin] 锚点推迟会话已生效");
-        /* 看门狗：空闲超过 60s 的会话由宿主强制提交一次，避免
-         * “已解锁但锚点长期滞后”跨越整个空闲期。 */
+        /* 看门狗：每 60s 只推进锚点（Flush 语义：提交锚点并重置窗口），
+         * 不结束推迟会话。结束会话会让后续每次保存都触发 TPM 见证轮换，
+         * 把长导入退化成逐条锚点提交；会话收口由 end/lock 的 Commit 负责。 */
         let watchdog_app = app.clone();
+        let watchdog_import_id = import_id.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            let st = watchdog_app.state::<AppState>();
-            if st.bulk_defer_active() && st.has_import_session() {
-                /* 只有 worker 确认提交成功才清标记；失败时保留推迟状态，
-                 * 由 end / 下一次会话继续收口，避免把未提交的锚点当作
-                 * 已提交长期悬挂。 */
-                if send_bulk_op(&st, "bulk_import_commit") == Some(true) {
-                    st.set_bulk_defer(false);
-                    log::warn!("[verthys_import_begin] 导入超过 60s，看门狗已强制提交锚点");
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let st = watchdog_app.state::<AppState>();
+                let current = st.import_session_id();
+                if !st.bulk_defer_active()
+                    || current.as_deref() != Some(watchdog_import_id.as_str())
+                {
+                    break;
+                }
+                if send_bulk_op(&st, "flush") == Some(true) {
+                    log::debug!("[verthys_import_begin] 看门狗已推进锚点（保留推迟会话）");
                 } else {
-                    log::error!("[verthys_import_begin] 看门狗提交锚点失败，保留推迟状态");
+                    log::error!("[verthys_import_begin] 看门狗推进锚点失败，保留推迟会话");
                 }
             }
         });

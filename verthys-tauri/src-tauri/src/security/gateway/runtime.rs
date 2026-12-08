@@ -48,15 +48,21 @@ pub struct GatewayState {
     confirmer: Arc<dyn Confirmer>,
 }
 
-/// 轮换 E2E 专用确认器：仅 debug + e2e_rotate 构建且显式设置环境变量时启用，
-/// 让非交互测试可跳过原生确认；release 构建不编入该分支，原生确认本身
-/// 由网关桌面 E2E 覆盖。
-#[cfg(all(feature = "e2e_rotate", debug_assertions))]
+/// 宿主 E2E 专用确认器：仅 debug + e2e_rotate/e2e_photo 构建且显式设置
+/// 对应环境变量时启用，让非交互测试可跳过原生确认；release 构建不编入
+/// 该分支，原生确认本身由网关桌面 E2E 覆盖。
+#[cfg(all(
+    any(feature = "e2e_rotate", feature = "e2e_photo"),
+    debug_assertions
+))]
 #[derive(Debug, Default, Clone, Copy)]
-struct E2eRotateConfirmer;
+struct E2eTestConfirmer;
 
-#[cfg(all(feature = "e2e_rotate", debug_assertions))]
-impl Confirmer for E2eRotateConfirmer {
+#[cfg(all(
+    any(feature = "e2e_rotate", feature = "e2e_photo"),
+    debug_assertions
+))]
+impl Confirmer for E2eTestConfirmer {
     fn confirm(&self, _command: &str, _message: &str) -> bool {
         true
     }
@@ -68,7 +74,14 @@ impl GatewayState {
         {
             if std::env::var_os("VERTHYS_E2E_ROTATE").is_some() {
                 log::info!("[gateway] e2e_rotate: 使用测试确认器");
-                return Self::with_confirmer(Arc::new(E2eRotateConfirmer));
+                return Self::with_confirmer(Arc::new(E2eTestConfirmer));
+            }
+        }
+        #[cfg(all(feature = "e2e_photo", debug_assertions))]
+        {
+            if std::env::var_os("VERTHYS_E2E_PHOTO").is_some() {
+                log::info!("[gateway] e2e_photo: 使用测试确认器");
+                return Self::with_confirmer(Arc::new(E2eTestConfirmer));
             }
         }
         Self::with_confirmer(Arc::new(SystemConfirmer))

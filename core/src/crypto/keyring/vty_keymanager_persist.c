@@ -5,6 +5,17 @@
 #include "vty_keymanager_internal.h"
 
 
+/* 测试钩子可调低的批量会话代数上限；默认即编译上限，只能收紧。 */
+static uint32_t g_anchor_defer_gen_limit = VTY_ANCHOR_DEFER_BULK_MAX_GENS;
+
+void vty_vault_set_anchor_defer_gen_limit_for_test(uint32_t gens)
+{
+    g_anchor_defer_gen_limit =
+        (gens == 0 || gens > VTY_ANCHOR_DEFER_BULK_MAX_GENS)
+            ? VTY_ANCHOR_DEFER_BULK_MAX_GENS
+            : gens;
+}
+
 static int save_internal(VtyVault *v, int commit_store)
 {
     uint8_t *copy = NULL;
@@ -32,7 +43,6 @@ static int save_internal(VtyVault *v, int commit_store)
         v->data_root = loc;
         memcpy(v->data_root_hash, hash, VTY_HASH_BYTES);
     }
-
     rc = vty_km_keyring_set_data_root(&v->keyring, v->data_root_hash, &v->data_root);
     if (rc != VTY_OK) return rc;
 
@@ -51,7 +61,6 @@ static int save_internal(VtyVault *v, int commit_store)
     rc = vty_km_write_range_locked(v->path, (uint64_t)target * VTY_META_COPY_BYTES,
                             copy, VTY_META_COPY_BYTES);
     if (rc != VTY_OK) goto fail;
-
     /* 回读并认证非活动副本：只有确认 K_c 能解开新 body，才允许
      * 推进回退锚点；否则“文件已新、锚点未推进”会留下静默窗口。 */
     rc = vty_km_read_range(v->path, (uint64_t)target * VTY_META_COPY_BYTES,
@@ -68,7 +77,6 @@ static int save_internal(VtyVault *v, int commit_store)
     rc = vty_km_open_body_copy(&check.h, check.digest, check.body, check.body_len,
                         v->kc, &kr);
     if (rc != VTY_OK) goto fail;
-
     /* 轮换临时库构建期间不推进锚点：提交前的新库代可能低于源库锚点，
      * 提前推进会让源库在回滚路径上被锚点拒绝。 */
     if (!v->no_rollback_anchor) {
@@ -80,7 +88,8 @@ static int save_internal(VtyVault *v, int commit_store)
         if (v->defer_anchor) {
             uint64_t lag = v->header.generation - v->anchor_floor_gen;
             uint64_t elapsed = now_ms - v->anchor_defer_since_ms;
-            commit_anchor = (lag >= (uint64_t)VTY_ANCHOR_DEFER_MAX_GENS ||
+            uint64_t max_gens = (uint64_t)g_anchor_defer_gen_limit;
+            commit_anchor = (lag >= max_gens ||
                              elapsed >= (uint64_t)VTY_ANCHOR_DEFER_MAX_MS) ? 1 : 0;
         }
         if (commit_anchor) {
@@ -93,7 +102,6 @@ static int save_internal(VtyVault *v, int commit_store)
             if (v->defer_anchor) v->anchor_defer_since_ms = now_ms;
         }
     }
-
     /* 回读副本是本次提交的权威头：把长度/槽数/Keyring 长度同步回会话，
      * 避免后续 PCR 开关等操作沿用上一次保存的旧预算。 */
     v->header.header_len = check.h.header_len;
