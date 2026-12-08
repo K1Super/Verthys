@@ -454,9 +454,31 @@ fn validate_gateway_policy() {
                 panic!("命令 {} 的 confirm_when 非法: {}", entry.name, confirm_when);
             }
         }
-        if entry.reduces_protection && (entry.class != "sensitive" || !entry.confirm) {
+        let confirm_configured = entry.confirm || entry.confirm_when.is_some();
+        let confirm_action = entry.confirm_action.as_deref().unwrap_or("").trim();
+        let confirm_detail = entry.confirm_detail.as_deref().unwrap_or("").trim();
+        if confirm_configured {
+            if confirm_action.is_empty() || confirm_detail.is_empty() {
+                panic!(
+                    "命令 {} 会弹原生确认但缺少 confirm_action/confirm_detail",
+                    entry.name
+                );
+            }
+        } else if !confirm_action.is_empty() || !confirm_detail.is_empty() {
             panic!(
-                "命令 {} 标记 reduces_protection 但不是 sensitive+confirm",
+                "命令 {} 不弹原生确认却配置了确认文案",
+                entry.name
+            );
+        }
+        if confirm_action.chars().count() > 40 {
+            panic!("命令 {} 的 confirm_action 超过 40 字", entry.name);
+        }
+        if confirm_detail.chars().count() > 200 {
+            panic!("命令 {} 的 confirm_detail 超过 200 字", entry.name);
+        }
+        if entry.reduces_protection && entry.class != "sensitive" {
+            panic!(
+                "命令 {} 标记 reduces_protection 但不是 sensitive",
                 entry.name
             );
         }

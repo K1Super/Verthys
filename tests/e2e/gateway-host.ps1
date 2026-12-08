@@ -4,9 +4,9 @@
   范围（真实桌面链路）：
     G-14 不带保存 grant 调用 verthys_create → E_GATEWAY_GRANT
     G-02 原生保存对话框创建容器 → 锁库 → 原生打开对话框 → unlock 成功
-    G-05 渲染进程内直接调用 verthys_export（模拟 XSS 点击）→
+    G-05 渲染进程内直接调用 security_usb_purge（模拟 XSS 点击）→
          原生确认框取消 → E_GATEWAY_CONFIRM + 审计
-    G-13 渲染进程内调用 security_session_stop → 原生确认框取消 →
+    G-13 渲染进程内调用 security_secure_delete → 原生确认框取消 →
          E_GATEWAY_CONFIRM + 审计
 
   构建：cargo build --features e2e_gateway（默认 debug）。

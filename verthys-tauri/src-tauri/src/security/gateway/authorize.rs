@@ -229,14 +229,27 @@ mod tests {
     }
 
     #[test]
-    fn confirm_required_for_export() {
+    fn confirm_required_for_sensitive_command() {
         let table = PolicyTable::global();
         let mut unlocked = ctx();
         unlocked.confirm_ok = false;
         assert_eq!(
-            authorize(table, "verthys_export", &CommandArgs::default(), &unlocked),
+            authorize(
+                table,
+                "security_usb_purge",
+                &CommandArgs::default(),
+                &unlocked
+            ),
             Err(GatewayError::Confirm)
         );
+    }
+
+    #[test]
+    fn export_no_longer_requires_confirm() {
+        let table = PolicyTable::global();
+        let mut unlocked = ctx();
+        unlocked.confirm_ok = false;
+        assert!(authorize(table, "verthys_export", &CommandArgs::default(), &unlocked).is_ok());
     }
 
     #[test]

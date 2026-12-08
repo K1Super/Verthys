@@ -6,7 +6,7 @@
  * 桌面驱动操作真实原生文件对话框与 Win32 确认框，验证：
  *   - G-02 正常选择文件后 unlock 成功
  *   - G-05 导出被原生确认阻塞，取消后拒绝并审计
- *   - G-13 未获原生确认的 security_session_stop 被拒绝并审计
+ *   - G-13 未获原生确认的 security_secure_delete 被拒绝并审计
  *   - G-14 缺少 create dialog grant 的 verthys_create 被拒绝
  *
  * 安全边界：
@@ -453,33 +453,11 @@ async fn run_e2e(app: &AppHandle) -> Result<Vec<String>, String> {
     expect_ok("verthys_unlock", unlocked)?;
     passed.push(String::from("G-02"));
 
-    /* G-05：渲染进程内直接调用导出（模拟 XSS 点击），网关必须弹出原生
-     * 确认；驱动点击取消后命令被拒绝。 */
-    let export_path = dir.join("e2e-export.bin");
-    let export_result = driver
+    /* G-05：渲染进程内直接调用敏感命令（模拟 XSS 点击），网关必须弹出
+     * 原生确认；驱动点击取消后命令被拒绝。 */
+    let reset_result = driver
         .call_with_step(
-            "verthys_export",
-            json!({
-                "exportPath": export_path.to_string_lossy(),
-                "password": "E2e-Confirm-Password-1"
-            }),
-            "confirm_cancel",
-            CONFIRM_TITLE,
-            None,
-        )
-        .await;
-    expect_denied(
-        "G-05 verthys_export 原生确认取消",
-        export_result,
-        "E_GATEWAY_CONFIRM",
-    )?;
-    passed.push(String::from("G-05"));
-
-    /* G-13：未解锁态以外调用 security_session_stop，网关必须要求原生确认；
-     * 取消后拒绝并写审计。 */
-    let stop_result = driver
-        .call_with_step(
-            "security_session_stop",
+            "security_usb_purge",
             json!({}),
             "confirm_cancel",
             CONFIRM_TITLE,
@@ -487,7 +465,29 @@ async fn run_e2e(app: &AppHandle) -> Result<Vec<String>, String> {
         )
         .await;
     expect_denied(
-        "G-13 security_session_stop 原生确认取消",
+        "G-05 security_usb_purge 原生确认取消",
+        reset_result,
+        "E_GATEWAY_CONFIRM",
+    )?;
+    passed.push(String::from("G-05"));
+
+    /* G-13：渲染进程内直接调用安全删除，网关必须要求原生确认；
+     * 取消后拒绝并写审计。 */
+    let stop_result = driver
+        .call_with_step(
+            "security_secure_delete",
+            json!({
+                "logicalId": "logs",
+                "fileName": "e2e.confirm.cancel",
+                "mode": "simple"
+            }),
+            "confirm_cancel",
+            CONFIRM_TITLE,
+            None,
+        )
+        .await;
+    expect_denied(
+        "G-13 security_secure_delete 原生确认取消",
         stop_result,
         "E_GATEWAY_CONFIRM",
     )?;
@@ -500,8 +500,8 @@ async fn run_e2e(app: &AppHandle) -> Result<Vec<String>, String> {
     audit_baseline.verify_appended(
         &hmac_key,
         &[
-            ("verthys_export", "E_GATEWAY_CONFIRM"),
-            ("security_session_stop", "E_GATEWAY_CONFIRM"),
+            ("security_usb_purge", "E_GATEWAY_CONFIRM"),
+            ("security_secure_delete", "E_GATEWAY_CONFIRM"),
         ],
     )?;
     passed.push(String::from("AUDIT"));
@@ -613,21 +613,21 @@ mod tests {
             &history.hmac,
             AuditEventType::GatewayCommand,
             AuditResult::Denied,
-            Some("verthys_export: E_GATEWAY_CONFIRM"),
+            Some("security_usb_purge: E_GATEWAY_CONFIRM"),
         );
         append_entry(&path, &export);
         let error = baseline
             .verify_appended(
                 key,
                 &[
-                    ("verthys_export", "E_GATEWAY_CONFIRM"),
-                    ("security_session_stop", "E_GATEWAY_CONFIRM"),
+                    ("security_usb_purge", "E_GATEWAY_CONFIRM"),
+                    ("security_secure_delete", "E_GATEWAY_CONFIRM"),
                 ],
             )
-            .expect_err("缺少 session_stop 拒绝记录必须失败");
-        assert!(error.contains("security_session_stop"), "{error}");
+            .expect_err("缺少 secure_delete 拒绝记录必须失败");
+        assert!(error.contains("security_secure_delete"), "{error}");
         baseline
-            .verify_appended(key, &[("verthys_export", "E_GATEWAY_CONFIRM")])
+            .verify_appended(key, &[("security_usb_purge", "E_GATEWAY_CONFIRM")])
             .expect("新增段内的拒绝记录应通过");
         let _ = std::fs::remove_file(&path);
     }
@@ -651,20 +651,20 @@ mod tests {
             &anchor.hmac,
             AuditEventType::GatewayCommand,
             AuditResult::Denied,
-            Some("verthys_export: E_GATEWAY_CONFIRM"),
+            Some("security_usb_purge: E_GATEWAY_CONFIRM"),
         );
         let stop = make_entry(
             key,
             &export.hmac,
             AuditEventType::GatewayCommand,
             AuditResult::Denied,
-            Some("security_session_stop: E_GATEWAY_CONFIRM"),
+            Some("security_secure_delete: E_GATEWAY_CONFIRM"),
         );
         append_entry(&path, &export);
         append_entry(&path, &stop);
         let expected = [
-            ("verthys_export", "E_GATEWAY_CONFIRM"),
-            ("security_session_stop", "E_GATEWAY_CONFIRM"),
+            ("security_usb_purge", "E_GATEWAY_CONFIRM"),
+            ("security_secure_delete", "E_GATEWAY_CONFIRM"),
         ];
         baseline.verify_appended(key, &expected).expect("完整尾段");
 
@@ -674,14 +674,14 @@ mod tests {
         let error = baseline
             .verify_appended(key, &expected)
             .expect_err("删除本轮尾部拒绝记录必须失败");
-        assert!(error.contains("security_session_stop"), "{error}");
+        assert!(error.contains("security_secure_delete"), "{error}");
 
         /* 篡改事件内容但不改 HMAC：链校验必须失败。 */
         let mut tampered = export.clone();
-        tampered.event.detail = Some("verthys_export: E_GATEWAY_CONFIRM-TAMPERED".into());
+        tampered.event.detail = Some("security_usb_purge: E_GATEWAY_CONFIRM-TAMPERED".into());
         rewrite(&path, &[&anchor, &tampered]);
         let error = baseline
-            .verify_appended(key, &[("verthys_export", "E_GATEWAY_CONFIRM")])
+            .verify_appended(key, &[("security_usb_purge", "E_GATEWAY_CONFIRM")])
             .expect_err("篡改事件必须失败");
         assert!(error.contains("HMAC"), "{error}");
         let _ = std::fs::remove_file(&path);

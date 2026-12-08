@@ -89,6 +89,8 @@ pub struct CommandPolicy {
     pub grant: GrantKind,
     pub confirm: bool,
     pub confirm_when: Option<String>,
+    pub confirm_action: Option<String>,
+    pub confirm_detail: Option<String>,
     pub reduces_protection: bool,
     pub allowed_when_locked: bool,
     pub quota: Option<QuotaSpec>,
@@ -231,12 +233,59 @@ impl PolicyTable {
                     )));
                 }
             }
-            if raw.reduces_protection &&
-                (class != CommandClass::Sensitive || !raw.confirm) {
+            if raw.reduces_protection && class != CommandClass::Sensitive {
                 return Err(PolicyError::Invariant(format!(
-                    "{} 标记 reduces_protection 但不是 sensitive+confirm",
+                    "{} 标记 reduces_protection 但不是 sensitive",
                     raw.name
                 )));
+            }
+            let confirm_action = raw
+                .confirm_action
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let confirm_detail = raw
+                .confirm_detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            match (&confirm_action, &confirm_detail) {
+                (None, None) => {
+                    if raw.confirm || raw.confirm_when.is_some() {
+                        return Err(PolicyError::Invariant(format!(
+                            "{} 会弹原生确认但缺少 confirm_action/confirm_detail",
+                            raw.name
+                        )));
+                    }
+                }
+                (Some(action), Some(detail)) => {
+                    if !raw.confirm && raw.confirm_when.is_none() {
+                        return Err(PolicyError::Invariant(format!(
+                            "{} 不弹原生确认却配置了确认文案",
+                            raw.name
+                        )));
+                    }
+                    if action.chars().count() > 40 {
+                        return Err(PolicyError::Invariant(format!(
+                            "{} 的 confirm_action 超过 40 字",
+                            raw.name
+                        )));
+                    }
+                    if detail.chars().count() > 200 {
+                        return Err(PolicyError::Invariant(format!(
+                            "{} 的 confirm_detail 超过 200 字",
+                            raw.name
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(PolicyError::Invariant(format!(
+                        "{} 的 confirm_action/confirm_detail 必须成对出现",
+                        raw.name
+                    )))
+                }
             }
             match grant {
                 GrantKind::Dialog | GrantKind::Path => {
@@ -267,6 +316,8 @@ impl PolicyTable {
                 grant,
                 confirm: raw.confirm,
                 confirm_when: raw.confirm_when,
+                confirm_action,
+                confirm_detail,
                 reduces_protection: raw.reduces_protection,
                 allowed_when_locked: raw.allowed_when_locked,
                 quota,
@@ -320,25 +371,59 @@ mod tests {
     }
 
     #[test]
-    fn unlock_requires_dialog_grant_and_conditional_confirm() {
+    fn unlock_requires_dialog_grant_without_native_confirm() {
         let policy = PolicyTable::global().get("verthys_unlock").unwrap();
         assert_eq!(policy.class, CommandClass::Sensitive);
         assert_eq!(policy.grant, GrantKind::Dialog);
         assert!(!policy.confirm);
-        assert_eq!(policy.confirm_when.as_deref(), Some("recovery_or_rebind"));
+        assert!(policy.confirm_when.is_none());
         assert_eq!(policy.quota.unwrap().kind, QuotaKind::UnlockFailures);
         assert_eq!(policy.args.path, ArgRequirement::Required);
     }
 
     #[test]
-    fn export_is_confirmed_and_quota_bounded() {
+    fn export_is_quota_bounded_without_native_confirm() {
         let policy = PolicyTable::global().get("verthys_export").unwrap();
         assert_eq!(policy.class, CommandClass::Sensitive);
-        assert!(policy.confirm);
+        assert!(!policy.confirm);
+        assert!(policy.confirm_action.is_none());
         let quota = policy.quota.unwrap();
         assert_eq!(quota.kind, QuotaKind::ExportStarts);
         assert_eq!(quota.amount, 3);
         assert_eq!(quota.scope, QuotaScope::UserHour);
+    }
+
+    #[test]
+    fn module_hot_path_commands_do_not_confirm() {
+        for name in ["verthys_module_open", "verthys_module_key_unlock"] {
+            let policy = PolicyTable::global().get(name).unwrap();
+            assert!(!policy.confirm, "{name}");
+            assert!(!policy.reduces_protection, "{name}");
+            assert!(policy.confirm_action.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn confirmed_commands_have_user_facing_text() {
+        for policy in PolicyTable::global().iter() {
+            if !policy.confirm && policy.confirm_when.is_none() {
+                continue;
+            }
+            let action = policy.confirm_action.as_deref().unwrap_or_default();
+            let detail = policy.confirm_detail.as_deref().unwrap_or_default();
+            assert!(!action.is_empty(), "{} 缺少 confirm_action", policy.name);
+            assert!(!detail.is_empty(), "{} 缺少 confirm_detail", policy.name);
+            assert!(
+                !action.contains(&policy.name),
+                "{} 的 confirm_action 不应包含内部命令名",
+                policy.name
+            );
+            assert!(
+                !detail.contains(&policy.name),
+                "{} 的 confirm_detail 不应包含内部命令名",
+                policy.name
+            );
+        }
     }
 
     #[test]
@@ -351,13 +436,30 @@ mod tests {
     }
 
     #[test]
-    fn every_reduces_protection_command_is_sensitive_and_confirmed() {
+    fn every_reduces_protection_command_is_sensitive() {
         for policy in PolicyTable::global().iter() {
             if policy.reduces_protection {
                 assert_eq!(policy.class, CommandClass::Sensitive, "{}", policy.name);
-                assert!(policy.confirm, "{}", policy.name);
             }
         }
+    }
+
+    #[test]
+    fn only_core_commands_require_native_confirm() {
+        let confirmed: Vec<&str> = PolicyTable::global()
+            .iter()
+            .filter(|policy| policy.confirm || policy.confirm_when.is_some())
+            .map(|policy| policy.name.as_str())
+            .collect();
+        assert_eq!(
+            confirmed,
+            vec![
+                "verthys_rollback_anchor_scan_forget_root",
+                "security_secure_delete",
+                "security_usb_rebind_device",
+                "security_usb_purge",
+            ]
+        );
     }
 
     #[test]
@@ -370,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn reduces_protection_without_sensitive_confirm_is_rejected() {
+    fn reduces_protection_outside_sensitive_is_rejected() {
         let text = "[[command]]\nname = \"a\"\nclass = \"write\"\ngrant = \"none\"\nconfirm = false\nreduces_protection = true\n";
         assert!(matches!(
             PolicyTable::from_toml(text).unwrap_err(),

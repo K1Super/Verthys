@@ -40,15 +40,15 @@ WebView invoke
 | 元数据 | M | 窗口会话存在 | 无 | 仅失败 |
 | 会话读 | R | 已解锁 + 读取配额 | 无 | 拒绝、超限、批量 |
 | 会话写 | W | 已解锁 + 对象校验 | 无 | 全部 |
-| 敏感 | S | 已解锁或显式未解锁场景 + dialog_grant/原生确认 | dialog_grant 或 native_confirm，按命令声明 | 全部 |
-| 文件面 | F | 路径授权 + 敏感确认 | path_grant；写入/删除额外 native_confirm | 全部 |
-| 更新 | U | 窗口会话 + 原生确认（安装/准备） | native_confirm | 全部 |
+| 敏感 | S | 已解锁或显式未解锁场景 + dialog_grant/原生确认 | dialog_grant；仅核心操作使用 native_confirm | 全部 |
+| 文件面 | F | 路径授权 | path_grant；写入/删除按命令声明 | 全部 |
+| 更新 | U | 窗口会话；安装由更新界面与签名校验承担 | 无 | 全部 |
 | 内部 | I | 仅宿主内部调用，前端不可见 | 无 | 失败 |
 | 开发 | X | 发布构建直接拒绝 | 无 | 失败 |
 
 未登记命令：拒绝，并按 `E_GATEWAY_UNREGISTERED` 审计。
 
-`S` 不等于“全部要确认”：每条命令在 `policy.toml` 声明 `confirm`。保护性操作（lock、module_seal）可以 `confirm=false`；安全降级操作（session_stop、set_hardening）必须 `confirm=true`。
+`S` 不等于"全部要确认"：原生确认只保留给无应用内确认且不可逆的核心操作（安全删除、USB 绑定清除/重绑、回退扫描根移除）。已有应用内二次确认、显式输入口令/恢复码、原生文件对话框或自动流程的操作一律不再弹原生确认，禁止双重确认。
 
 ## 3. 全量策略表基线
 
@@ -122,7 +122,7 @@ photo_meta_probe
 photo_parse_start
 ```
 
-配额：累计返回记录条数 50,000 / 解锁会话；超限要求原生确认后重置
+配额：累计返回记录条数 50,000 / 解锁会话；超限拒绝，新解锁会话恢复
 
 ### 3.3 会话写（W）
 
@@ -237,7 +237,7 @@ updater_export_logs
 规则：
 
 - 路径必须匹配 host 签发的 `path_grant`；`path_grant` 只由原生打开/保存对话框回调签发
-- 写、删除、覆盖类操作要求 `path_grant` + 原生确认
+- 文件面写入依赖 `path_grant`，不再逐次弹原生确认；覆盖与删除类操作按策略声明确认
 - 流式写入必须匹配 `stream_grant` 的同一个 stream id 与目标路径，禁止中途换路径
 
 ### 3.6 更新（U）
@@ -253,7 +253,7 @@ updater_set_critical
 updater_run_repair
 ```
 
-规则：`updater_prepare` 与 `updater_install` 要求原生确认；其余沿用现有锁闸门
+规则：更新流程不弹原生确认；安装由更新界面的显式动作与签名校验承担
 
 ### 3.7 内部（I）
 
@@ -277,13 +277,13 @@ devfixture_profile_clear
 
 ```toml
 [[command]]
-name = "verthys_export"
+name = "security_usb_purge"
 class = "sensitive"
 grant = "none"          # none | dialog | path | stream
 confirm = true
-quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
-reduces_protection = false
-args = { path = "optional", stream_id = "optional" }
+confirm_action = "清除 U 盘绑定？"
+confirm_detail = "已绑定的 U 盘记录将被永久清除，无法恢复。"
+reduces_protection = true
 ```
 
 字段语义：
@@ -293,7 +293,9 @@ args = { path = "optional", stream_id = "optional" }
 | `class` | 是 | M/R/W/S/F/U/I/X |
 | `grant` | 是 | `dialog`、`path`、`stream` 或 `none` |
 | `confirm` | 是 | 是否要求宿主原生确认 |
-| `confirm_when` | 否 | 参数条件触发确认；当前用于 `unlock` 的 `recovery_or_rebind` 与 `create` 的 `overwrite` |
+| `confirm_when` | 否 | 保留字段，当前无命令使用；条件确认禁止用于替代应用内确认 |
+| `confirm_action` | 条件 | 原生确认主提示（动作）；会弹确认的命令必填 |
+| `confirm_detail` | 条件 | 原生确认正文（后果与可逆性）；会弹确认的命令必填 |
 | `quota` | 否 | kind/unit/amount/scope；没有配额就不填 |
 | `reduces_protection` | 是 | 是否能降低保护；用于 GATE-11 |
 | `allowed_when_locked` | 否 | 锁定态可调用的恢复类命令；默认 false（仅显式声明才绕过解锁前置） |
@@ -302,28 +304,21 @@ args = { path = "optional", stream_id = "optional" }
 分类规则：
 
 1. 任何能降低保护、解锁模块/密钥、导出数据、改变设备绑定、在用户未选择路径写入的命令，必须是 S 或 F
-2. S 类中，安全降级、不可逆、密钥变更、设备重绑、导出/导入必须 `confirm=true`
+2. 原生确认只保留给无应用内确认且不可逆的核心操作：安全删除、USB 绑定清除/重绑、回退扫描根移除；导入导出、文件写入、更新、覆盖容器、保护降级与自动流程一律不确认
 3. 保护性操作（lock、module_seal）可以 `confirm=false`，但仍归 S
-4. F 类写入、追加、删除、覆盖必须 `path_grant + native_confirm`；只读文件面命令可以只要求 `path_grant`
+4. F 类写入、追加依赖 `path_grant`/`stream_grant`，不额外要求原生确认；覆盖与删除类操作按命令声明确认
 5. 流式命令必须 `stream_grant`；关闭/取消必须使 grant 失效
-6. 不允许用“命令名在 S 列表”代替逐参数论证；P2a 必须产出分类台账
+6. `reduces_protection=true` 必须是 S（GATE-11），但不强制原生确认；从低安全到高安全的操作一律不确认
+7. 不允许用"命令名在 S 列表"代替逐参数论证；P2a 必须产出分类台账
 
-强制 `confirm=true` 的命令（首批）：
+强制 `confirm=true` 的核心命令（全量）：
 
-- `verthys_unlock` 的恢复码/重绑场景
-- `verthys_export`、`photo_export_start`、`verthys_import`、`photo_import_start`、`file_import_start`、`photo_restore_start`
-- `verthys_keyfile_enable/disable`、`verthys_reseal_device`
-- `verthys_derive_and_store_global_key`、`verthys_change_global_key`、`verthys_clear_global_key`、`verthys_reset_global_key_state`
-- `verthys_rotate_*` 的开始与提交
-- `verthys_pcr_*` 的启用/关闭/重封
-- `verthys_module_enable/disable/delete/reseal_device/bind_recovery`
-- `verthys_module_open`
-- `security_session_stop`、`security_session_set_hardening`
-- `security_secure_delete`、`security_usb_purge`、`security_apply_preset`
-- `verthys_force_close_import_session`、`verthys_wal_recover`、`verthys_gc_orphan_chunks`、`verthys_compact_storage`
-- `updater_prepare`、`updater_install`
+- `verthys_rollback_anchor_scan_forget_root`
+- `security_secure_delete`
+- `security_usb_rebind_device`
+- `security_usb_purge`
 
-`verthys_create` 使用保存对话框 `dialog_grant`；目标已存在时必须额外原生确认覆盖。`verthys_lock`、`verthys_prepare_lock`、`verthys_module_seal` 为 S 但 `confirm=false`。
+`verthys_lock`、`verthys_prepare_lock`、`verthys_module_seal` 为 S 但 `confirm=false`。导出、导入、文件写入、模块解锁与解密、存储维护、更新、容器覆盖、恢复码轮换与设备绑定均不弹原生确认，由应用内验证或显式输入承担。
 
 ## 4. dialog_grant
 
@@ -364,9 +359,9 @@ args = { path = "optional", stream_id = "optional" }
 | 场景 | dialog_grant | 原生确认 | 备注 |
 | --- | --- | --- | --- |
 | 普通解锁 | 必须 | 否 | 用户刚选择文件 |
-| 恢复码解锁 | 必须 | 是 | 额外确认逃生通道 |
+| 恢复码解锁 | 必须 | 否 | 恢复码输入即授权 |
 | 启动自动解锁 | 必须 | 否 | 启动后一次显式点击触发文件选择或“继续” |
-| 设备重绑后首次 | 必须 | 是 | 与恢复码同级的敏感场景 |
+| 设备重绑后首次 | 必须 | 否 | 重绑动作本身即显式授权 |
 | 已解锁会话内重开 | 不适用 | 否 | 沿用现有锁/解锁状态机 |
 | 新建容器 | 必须（保存对话框） | 目标存在时是 | 覆盖既有文件必须确认 |
 | 启动自动解锁 | 必须 | 否 | 启动后一次显式点击触发原生对话框，不用 DOM “继续”按钮 |
@@ -394,16 +389,14 @@ args = { path = "optional", stream_id = "optional" }
 
 ### 5.1 适用范围
 
-- `verthys_export`、`photo_export_start`、`verthys_import`、`photo_import_start`、`file_import_start`、`photo_restore_start`
-- `verthys_keyfile_enable/disable`、`verthys_reseal_device`
-- `verthys_derive_and_store_global_key`、`verthys_change_global_key`、`verthys_clear_global_key`、`verthys_reset_global_key_state`
-- `verthys_rotate_*` 的开始与提交
-- `verthys_pcr_*` 的启用/关闭/重封
-- 模块启用/删除/禁用/重封/恢复绑定；`verthys_module_open`
-- `security_session_stop`、`security_session_set_hardening`
-- `security_secure_delete`、`security_usb_purge`、`security_apply_preset`
-- `verthys_force_close_import_session`、`verthys_wal_recover`、`verthys_gc_orphan_chunks`、`verthys_compact_storage`
-- `updater_prepare`、`updater_install`
+原生确认只保留以下无应用内确认且不可逆的核心操作：
+
+- `verthys_rollback_anchor_scan_forget_root`
+- `security_secure_delete`
+- `security_usb_rebind_device`
+- `security_usb_purge`
+
+已有应用内二次确认、显式输入口令/恢复码/密钥材料、原生文件对话框或自动流程的操作不得再弹原生确认。
 
 ### 5.2 实现
 
@@ -412,7 +405,7 @@ args = { path = "optional", stream_id = "optional" }
 - 对话框文本固定，不含用户可控内容（避免诱导）
 - 返回 `IDOK` 才继续，其余一律拒绝并审计
 - 禁止使用 WebView DOM 对话框替代原生对话框
-- 前端不得缓存“已确认”状态；每次敏感操作独立确认
+- 前端不得缓存"已确认"状态；每次核心操作独立确认，非核心操作不得调用原生确认
 
 ### 5.3 与 plugin-dialog 的边界
 
@@ -431,7 +424,7 @@ GrantIssued
 Unlocked
   ├─ verthys_lock / verthys_prepare_lock → Locking → Locked
   ├─ worker 崩溃 / 巡检熔断 → Uninitialized
-  └─ 会话读配额超限 → QuotaExceeded（要求原生确认）
+  └─ 会话读配额超限 → QuotaExceeded（拒绝，新解锁会话恢复）
 Locked
   └─ 新 dialog grant → GrantIssued
 ```
@@ -446,7 +439,7 @@ Locked
 
 | kind | 单位 | 窗口 | 初始阈值 | 消费者 | 超限 |
 | --- | --- | --- | --- | --- | --- |
-| `session_read_records` | 记录条数 | 解锁会话 | 50,000 | `verthys_scan_open/next`、`verthys_scan_summary_open/next`、`verthys_get_record`、`verthys_enumerate_records`、`verthys_enumerate_records_stream`（逐批）、`verthys_list_ids_by_type`，按 `records_returned` 计数 | 原生确认后重置；拒绝则命令失败 + 审计 |
+| `session_read_records` | 记录条数 | 解锁会话 | 50,000 | `verthys_scan_open/next`、`verthys_scan_summary_open/next`、`verthys_get_record`、`verthys_enumerate_records`、`verthys_enumerate_records_stream`（逐批）、`verthys_list_ids_by_type`，按 `records_returned` 计数 | 拒绝并审计；新解锁会话恢复 |
 | `export_starts` | 次数 | 用户 / 小时 | 3 | `verthys_export`、`photo_export_start`；诊断/更新日志导出不消耗该配额 | 拒绝 + 审计 |
 | `import_starts` | 次数 | 用户 / 小时 | 10 | `verthys_import`、`photo_import_start`、`file_import_start`、`photo_restore_start` | 拒绝 + 审计 |
 | `unlock_failures` | 次数 | 用户 / 分钟 | 5 | `verthys_unlock` 仅认证失败计数；尝试前先预检 | 拒绝 + 审计 |
@@ -457,10 +450,10 @@ Locked
 
 - 配额由网关在放行阶段扣减（导出/导入/写入）与会话读取计数函数扣减（记录条数）；handler 不得自行扣减或豁免
 - 返回记录的命令必须提供 `records_returned`；启用 `stream_bytes` 后流式命令必须提供 `bytes_returned`
-- `verthys_create` 不消耗配额，使用保存对话框 grant + 覆盖确认
+- `verthys_create` 不消耗配额，使用保存对话框 grant；覆盖由保存对话框承担
 - 无法提供计数的命令不得标记 `quota`；P2a 台账必须列出每条命令的计数点
 - 写入/导出/导入先预检再确认：必然超限的操作不会先让用户确认再拒绝
-- 读取配额超限经用户确认后只重置 `session_read_records`，不清空同会话的写入计数
+- 读取配额超限直接拒绝；新解锁会话恢复计数，重置仅保留内部 API 语义
 - 导出/导入与照片开始命令的目标可能是目录或批量多选，当前不绑定 `path_grant`；仍经 class/confirm/quota/审计网关，路径由 host 原生对话框产生
 - Batch 1 计数在 host 内存；Batch 2 只把 `export_starts` 与 `unlock_failures` 持久化到服务；Batch 3 才评估全量服务持久配额
 
@@ -514,7 +507,7 @@ Locked
 | G-02 | 正常选择文件后 unlock | 成功 |
 | G-03 | 同一 grant 二次使用 | `E_GATEWAY_GRANT` |
 | G-04 | grant 过期后使用 | `E_GATEWAY_GRANT` |
-| G-05 | XSS 模拟点击导出 | 原生确认阻塞，取消后拒绝 |
+| G-05 | XSS 模拟点击 USB 绑定清除 | 原生确认阻塞，取消后拒绝 |
 | G-06 | 会话读超过 50,000 条 | `E_GATEWAY_QUOTA` + 审计 |
 | G-07 | 新增命令未登记 | 构建失败 |
 | G-08 | 发布构建调用 devfixture | 拒绝 + 审计 |
@@ -522,12 +515,12 @@ Locked
 | G-10 | 文件面写入未经授权的路径 | `E_GATEWAY_GRANT` + 审计 |
 | G-11 | path_grant 绑定路径 A，调用路径 B | `E_GATEWAY_GRANT` |
 | G-12 | stream_grant 绑定 stream A，调用换 stream B | `E_GATEWAY_GRANT` |
-| G-13 | 不带原生确认调用 `security_session_stop` | `E_GATEWAY_CONFIRM` + 审计 |
+| G-13 | 不带原生确认调用 `security_secure_delete` | `E_GATEWAY_CONFIRM` + 审计 |
 | G-14 | 不带保存 grant 调用 `verthys_create` | `E_GATEWAY_GRANT` |
 | G-15 | 照片/视频流超过 stream grant 生命周期 | 拒绝继续读取 |
 | G-16 | 发布二进制包含网关绕过字符串 | GATE-10 构建失败 |
 | G-17 | 策略表未登记但 capability 允许 | GATE-04 构建失败 |
-| G-18 | 安全降级命令被标为 W 且无确认 | GATE-11 构建失败 |
+| G-18 | `reduces_protection` 命令被标为非 S | GATE-11 构建失败 |
 | G-19 | host 受限模式调用 unlock/export | `E_GATEWAY_RESTRICTED` |
 
 ## 11. 风险
@@ -539,7 +532,7 @@ Locked
 | 前端遗漏 grant 注入 | 统一 IPC 封装 + 集成测试 |
 | grant 重放或路径规范化差异 | 一次性/过期/路径哈希/操作绑定；规范化单测覆盖 `\\?\`、相对路径、重解析点 |
 | stream id 被猜测或复用 | stream grant 绑定 session + direction + path hash；关闭即失效 |
-| 原生确认打扰用户 | 只覆盖敏感/降级操作；普通浏览零打扰 |
+| 原生确认打扰用户 | 只保留 4 条无应用内确认的核心操作；其余零打扰 |
 | 配额阈值不合理 | 初始值可配置；验收覆盖正常使用路径 |
 | Tauri capability 生成与运行时不符 | P0-4 最小样例验证；GATE-04/05 比对集合，GATE-12 校验生成机制 |
 | 回滚 feature 开关变成绕过路径 | 编译期 debug-only；GATE-10 扫描字符串 |

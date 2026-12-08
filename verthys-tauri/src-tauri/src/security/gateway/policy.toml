@@ -1,5 +1,6 @@
 # 命令网关策略表（唯一真相）。
 # 每条命令的 class/grant/confirm/reduces_protection 由 P2a 分类台账锁定；
+# 会弹原生确认的命令必须提供 confirm_action（主提示）与 confirm_detail（后果说明）；
 # 新增命令必须先在此登记，否则 GATE-05 与 Tauri ACL 默认拒绝共同阻断。
 
 [[command]]
@@ -70,7 +71,6 @@ name = "verthys_unlock"
 class = "sensitive"
 grant = "dialog"
 confirm = false
-confirm_when = "recovery_or_rebind"
 reduces_protection = false
 quota = { kind = "unlock_failures", unit = "count", amount = 5, scope = "user_minute" }
 args = { path = "required" }
@@ -80,7 +80,6 @@ name = "verthys_create"
 class = "sensitive"
 grant = "dialog"
 confirm = false
-confirm_when = "overwrite"
 reduces_protection = false
 args = { path = "required" }
 
@@ -88,7 +87,7 @@ args = { path = "required" }
 name = "verthys_recovery_rotate"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -102,21 +101,21 @@ reduces_protection = false
 name = "verthys_pcr_enable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_pcr_disable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "verthys_pcr_reseal"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -130,21 +129,21 @@ reduces_protection = false
 name = "verthys_keyfile_enable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_keyfile_disable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "verthys_reseal_device"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -158,49 +157,49 @@ reduces_protection = false
 name = "verthys_module_enable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_module_rotate_password"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_module_disable"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "verthys_module_bind_recovery"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_module_reseal_device"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_module_delete"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "verthys_rotate_begin"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -235,7 +234,7 @@ reduces_protection = false
 name = "verthys_rotate_commit"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -284,7 +283,7 @@ reduces_protection = false
 name = "verthys_force_close_import_session"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -357,7 +356,7 @@ reduces_protection = false
 name = "verthys_wal_recover"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 allowed_when_locked = true
 
@@ -372,7 +371,7 @@ reduces_protection = false
 name = "verthys_gc_orphan_chunks"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -393,14 +392,14 @@ reduces_protection = false
 name = "verthys_compact_storage"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "photo_import_start"
 class = "write"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
 args = { path = "optional" }
@@ -416,7 +415,7 @@ reduces_protection = false
 name = "file_import_start"
 class = "write"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
 args = { path = "optional" }
@@ -462,7 +461,7 @@ args = { stream_id = "required" }
 name = "photo_export_start"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
 args = { path = "optional" }
@@ -479,7 +478,7 @@ args = { stream_id = "required" }
 name = "photo_restore_start"
 class = "write"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
 args = { path = "optional" }
@@ -614,7 +613,7 @@ reduces_protection = false
 name = "verthys_export"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "export_starts", unit = "count", amount = 3, scope = "user_hour" }
 args = { path = "optional" }
@@ -623,7 +622,7 @@ args = { path = "optional" }
 name = "verthys_import"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "import_starts", unit = "count", amount = 10, scope = "user_hour" }
 args = { path = "optional" }
@@ -646,7 +645,7 @@ reduces_protection = false
 name = "verthys_rollback_anchor_release_batch"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -668,6 +667,8 @@ name = "verthys_rollback_anchor_scan_forget_root"
 class = "sensitive"
 grant = "none"
 confirm = true
+confirm_action = "移除回退扫描根？"
+confirm_detail = "该目录的回退依据将无法恢复。"
 reduces_protection = false
 
 [[command]]
@@ -688,7 +689,7 @@ reduces_protection = false
 name = "verthys_derive_and_store_global_key"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -702,14 +703,14 @@ reduces_protection = false
 name = "verthys_change_global_key"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "verthys_clear_global_key"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
@@ -723,8 +724,8 @@ reduces_protection = false
 name = "verthys_module_key_unlock"
 class = "sensitive"
 grant = "none"
-confirm = true
-reduces_protection = true
+confirm = false
+reduces_protection = false
 
 [[command]]
 name = "verthys_module_key_lock"
@@ -744,8 +745,8 @@ reduces_protection = false
 name = "verthys_module_open"
 class = "sensitive"
 grant = "none"
-confirm = true
-reduces_protection = true
+confirm = false
+reduces_protection = false
 
 [[command]]
 name = "verthys_module_probe_outer"
@@ -765,7 +766,7 @@ reduces_protection = false
 name = "verthys_reset_global_key_state"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
@@ -822,7 +823,7 @@ args = { path = "required" }
 name = "write_file_bytes"
 class = "file"
 grant = "path"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { path = "required" }
@@ -853,7 +854,7 @@ reduces_protection = false
 name = "write_user_file"
 class = "file"
 grant = "path"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { path = "required" }
@@ -862,7 +863,7 @@ args = { path = "required" }
 name = "write_user_file_stream"
 class = "file"
 grant = "stream"
-confirm = true
+confirm = false
 reduces_protection = false
 quota = { kind = "file_write_ops", unit = "count", amount = 100, scope = "session" }
 args = { stream_id = "required", path = "optional" }
@@ -902,7 +903,7 @@ reduces_protection = false
 name = "set_device_binding"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -937,14 +938,14 @@ reduces_protection = false
 name = "security_session_stop"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "security_session_set_hardening"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
@@ -965,14 +966,14 @@ reduces_protection = false
 name = "security_add_trusted_path"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
 name = "security_clear_trusted_paths"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
@@ -987,6 +988,8 @@ name = "security_secure_delete"
 class = "sensitive"
 grant = "none"
 confirm = true
+confirm_action = "安全删除文件？"
+confirm_detail = "文件内容将被覆写后删除，无法恢复。"
 reduces_protection = true
 
 [[command]]
@@ -1014,7 +1017,7 @@ reduces_protection = false
 name = "security_usb_register_device"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -1035,7 +1038,7 @@ reduces_protection = false
 name = "security_usb_register_current"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -1043,20 +1046,22 @@ name = "security_usb_rebind_device"
 class = "sensitive"
 grant = "none"
 confirm = true
+confirm_action = "更换 U 盘绑定？"
+confirm_detail = "原 U 盘将不再被识别为可信设备。"
 reduces_protection = false
 
 [[command]]
 name = "security_usb_shadow_sleep"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
 name = "security_usb_try_recover"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -1064,6 +1069,8 @@ name = "security_usb_purge"
 class = "sensitive"
 grant = "none"
 confirm = true
+confirm_action = "清除 U 盘绑定？"
+confirm_detail = "已绑定的 U 盘记录将被永久清除，无法恢复。"
 reduces_protection = true
 
 [[command]]
@@ -1084,7 +1091,7 @@ reduces_protection = false
 name = "security_apply_preset"
 class = "sensitive"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = true
 
 [[command]]
@@ -1112,7 +1119,7 @@ reduces_protection = false
 name = "updater_prepare"
 class = "update"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -1140,7 +1147,7 @@ reduces_protection = false
 name = "updater_install"
 class = "update"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]
@@ -1182,7 +1189,7 @@ reduces_protection = false
 name = "updater_run_repair"
 class = "update"
 grant = "none"
-confirm = true
+confirm = false
 reduces_protection = false
 
 [[command]]

@@ -226,7 +226,7 @@ fn guard_sync_with(
         let gateway = require_gateway(app)?;
         gateway
             .confirmer()
-            .confirm(&prepared.command, &prepared.confirm_message)
+            .confirm(&prepared.confirm_action, &prepared.confirm_detail)
     } else {
         true
     };
@@ -258,9 +258,9 @@ async fn guard_with(
     let confirmed = if prepared.needs_confirm {
         let gateway = require_gateway(app)?;
         let confirmer = gateway.confirmer();
-        let command_name = prepared.command.clone();
-        let message = prepared.confirm_message.clone();
-        tokio::task::spawn_blocking(move || confirmer.confirm(&command_name, &message))
+        let action = prepared.confirm_action.clone();
+        let detail = prepared.confirm_detail.clone();
+        tokio::task::spawn_blocking(move || confirmer.confirm(&action, &detail))
             .await
             .unwrap_or(false)
     } else {
@@ -279,7 +279,8 @@ struct Prepared {
     session: SessionState,
     session_id: u64,
     needs_confirm: bool,
-    confirm_message: String,
+    confirm_action: String,
+    confirm_detail: String,
     resource: Option<String>,
     grant_note: String,
 }
@@ -452,7 +453,7 @@ fn prepare(
         }
     }
 
-    let (needs_confirm, confirm_message) = confirm_required(
+    let (needs_confirm, confirm_action, confirm_detail) = confirm_required(
         policy,
         command,
         session,
@@ -467,7 +468,8 @@ fn prepare(
         session,
         session_id,
         needs_confirm,
-        confirm_message,
+        confirm_action,
+        confirm_detail,
         resource: input.path.map(str::to_string),
         grant_note,
     })
@@ -538,30 +540,17 @@ fn confirm_required(
     trigger: bool,
     path: Option<&Path>,
     skip_confirm: bool,
-) -> (bool, String) {
+) -> (bool, String, String) {
     let mut needs_confirm = policy.confirm;
-    let mut confirm_message = confirm_hint(policy);
+    let (confirm_action, confirm_detail) = confirm_text(policy);
     if skip_confirm {
-        needs_confirm = false;
-        return (needs_confirm, confirm_message);
+        return (false, confirm_action, confirm_detail);
     }
     if !needs_confirm {
-        if let Some(trigger_name) = policy.confirm_when.as_deref() {
-            match trigger_name {
-                "recovery_or_rebind" if trigger => {
-                    needs_confirm = true;
-                    confirm_message = String::from(
-                        "该操作使用恢复码或更换设备绑定，会改变容器的逃生通道。继续吗？",
-                    );
-                }
-                "overwrite" if path.is_some_and(Path::exists) => {
-                    needs_confirm = true;
-                    confirm_message = String::from(
-                        "目标文件已存在，继续将覆盖原容器。该操作不可撤销。",
-                    );
-                }
-                _ => {}
-            }
+        match policy.confirm_when.as_deref() {
+            Some("recovery_or_rebind") if trigger => needs_confirm = true,
+            Some("overwrite") if path.is_some_and(Path::exists) => needs_confirm = true,
+            _ => {}
         }
     }
 
@@ -571,17 +560,26 @@ fn confirm_required(
         needs_confirm = false;
     }
 
-    (needs_confirm, confirm_message)
+    (needs_confirm, confirm_action, confirm_detail)
 }
 
-fn confirm_hint(policy: &CommandPolicy) -> String {
-    let hint = match policy.class {
-        CommandClass::Sensitive => "该操作会改变密钥、设备绑定或安全策略。",
+fn confirm_text(policy: &CommandPolicy) -> (String, String) {
+    if let (Some(action), Some(detail)) = (&policy.confirm_action, &policy.confirm_detail) {
+        return (action.clone(), detail.clone());
+    }
+    let action = match policy.class {
+        CommandClass::Sensitive => "继续此敏感操作？",
+        CommandClass::File => "继续写入文件？",
+        CommandClass::Update => "继续更新操作？",
+        _ => "继续此操作？",
+    };
+    let detail = match policy.class {
+        CommandClass::Sensitive => "该操作会改变密钥、设备绑定或安全策略，且可能无法撤销。",
         CommandClass::File => "该操作会写入或修改用户选择的文件。",
         CommandClass::Update => "该操作会影响应用程序更新或安装。",
         _ => "该操作需要用户明确确认。",
     };
-    format!("{hint}操作不会向页面暴露口令或文件内容。")
+    (action.to_string(), detail.to_string())
 }
 
 /* ====================================================================== *
@@ -802,7 +800,7 @@ pub fn record_hardening_degraded(app: &AppHandle, detail: String) {
 
 /// 会话读配额扣减：handler 返回 records_returned 后调用。
 ///
-/// 超限时请求原生确认重置；取消则返回 E_GATEWAY_QUOTA，调用方不得返回数据。
+/// 超限直接拒绝；配额随新解锁会话重置，不弹原生确认打断阅读。
 pub async fn charge_records(
     app: &AppHandle,
     command: &str,
@@ -827,24 +825,6 @@ pub async fn charge_records(
         return Ok(());
     }
 
-    let confirmer = gateway.confirmer();
-    let message = format!(
-        "本次会话读取记录数已达到 {} 条上限。是否重置配额并继续？",
-        quota.amount
-    );
-    let confirmed = tokio::task::spawn_blocking(move || {
-        confirmer.confirm("verthys_session_read_quota", &message)
-    })
-    .await
-    .unwrap_or(false);
-    if confirmed {
-        gateway
-            .quota()
-            .reset_session_kind(session_id, QuotaKind::SessionReadRecords);
-        if gateway.quota().charge(&quota, session_id, records_returned).is_ok() {
-            return Ok(());
-        }
-    }
     audit_quota(
         app,
         command,
@@ -926,7 +906,7 @@ mod tests {
     struct Fixed(bool);
 
     impl Confirmer for Fixed {
-        fn confirm(&self, _command: &str, _message: &str) -> bool {
+        fn confirm(&self, _action: &str, _detail: &str) -> bool {
             self.0
         }
     }
@@ -1060,9 +1040,9 @@ mod tests {
     }
 
     #[test]
-    fn session_stop_requires_confirm_only_while_unlocked() {
+    fn session_stop_never_requires_native_confirm() {
         let policy = policy("security_session_stop");
-        let (unlocked, _) = confirm_required(
+        let (unlocked, _, _) = confirm_required(
             policy,
             "security_session_stop",
             SessionState::Unlocked,
@@ -1070,8 +1050,8 @@ mod tests {
             None,
             false,
         );
-        assert!(unlocked);
-        let (locked, _) = confirm_required(
+        assert!(!unlocked);
+        let (locked, _, _) = confirm_required(
             policy,
             "security_session_stop",
             SessionState::Locked,
@@ -1084,19 +1064,19 @@ mod tests {
 
     #[test]
     fn idempotent_restore_can_skip_confirm() {
-        let policy = policy("security_apply_preset");
-        let (normal, _) = confirm_required(
+        let policy = policy("security_secure_delete");
+        let (normal, _, _) = confirm_required(
             policy,
-            "security_apply_preset",
+            "security_secure_delete",
             SessionState::Unlocked,
             false,
             None,
             false,
         );
         assert!(normal);
-        let (restored, _) = confirm_required(
+        let (restored, _, _) = confirm_required(
             policy,
-            "security_apply_preset",
+            "security_secure_delete",
             SessionState::Unlocked,
             false,
             None,
@@ -1106,9 +1086,9 @@ mod tests {
     }
 
     #[test]
-    fn unlock_confirm_follows_recovery_or_rebind_trigger() {
+    fn unlock_never_requires_native_confirm() {
         let policy = policy("verthys_unlock");
-        let (quiet, _) = confirm_required(
+        let (quiet, _, _) = confirm_required(
             policy,
             "verthys_unlock",
             SessionState::Locked,
@@ -1117,7 +1097,7 @@ mod tests {
             false,
         );
         assert!(!quiet);
-        let (confirmed, message) = confirm_required(
+        let (confirmed, _, _) = confirm_required(
             policy,
             "verthys_unlock",
             SessionState::Locked,
@@ -1125,17 +1105,16 @@ mod tests {
             None,
             false,
         );
-        assert!(confirmed);
-        assert!(message.contains("恢复码"));
+        assert!(!confirmed);
     }
 
     #[test]
-    fn create_confirm_follows_existing_target() {
+    fn create_never_requires_native_confirm_even_if_target_exists() {
         let policy = policy("verthys_create");
         let dir = std::env::temp_dir();
         let existing = dir.join("verthys-gateway-create-test.verthys");
         std::fs::write(&existing, b"x").unwrap();
-        let (needs, _) = confirm_required(
+        let (needs, _, _) = confirm_required(
             policy,
             "verthys_create",
             SessionState::Locked,
@@ -1143,16 +1122,7 @@ mod tests {
             Some(existing.as_path()),
             false,
         );
-        assert!(needs);
+        assert!(!needs);
         let _ = std::fs::remove_file(&existing);
-        let (skip, _) = confirm_required(
-            policy,
-            "verthys_create",
-            SessionState::Locked,
-            false,
-            Some(dir.join("verthys-gateway-missing.verthys").as_path()),
-            false,
-        );
-        assert!(!skip);
     }
 }

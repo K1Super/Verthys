@@ -22,7 +22,7 @@ use super::quota::QuotaTracker;
 /// 避免测试进程弹出窗口或依赖桌面会话。
 pub trait Confirmer: Send + Sync {
     /// 返回 true 表示用户明确选择继续。
-    fn confirm(&self, command: &str, message: &str) -> bool;
+    fn confirm(&self, action: &str, detail: &str) -> bool;
 }
 
 /// 生产确认实现：Win32 TaskDialogIndirect（失败回退 MessageBoxW）。
@@ -30,8 +30,8 @@ pub trait Confirmer: Send + Sync {
 pub struct SystemConfirmer;
 
 impl Confirmer for SystemConfirmer {
-    fn confirm(&self, command: &str, message: &str) -> bool {
-        super::confirm::native_confirm(command, message)
+    fn confirm(&self, action: &str, detail: &str) -> bool {
+        super::confirm::native_confirm(action, detail)
     }
 }
 
@@ -63,7 +63,7 @@ struct E2eTestConfirmer;
     debug_assertions
 ))]
 impl Confirmer for E2eTestConfirmer {
-    fn confirm(&self, _command: &str, _message: &str) -> bool {
+    fn confirm(&self, _action: &str, _detail: &str) -> bool {
         true
     }
 }

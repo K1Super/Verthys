@@ -133,14 +133,6 @@ impl<C: Clock> QuotaTracker<C> {
         self.lock().session.retain(|(_, id), _| *id != session_id);
     }
 
-    /// 只清空指定会话的单一配额类型。
-    ///
-    /// 读取配额经用户确认后重置时使用：不能连带清空同会话的写入计数，
-    /// 否则确认一次读取超限即可获得新的写入额度。
-    pub fn reset_session_kind(&self, session_id: u64, kind: QuotaKind) {
-        self.lock().session.remove(&(kind, session_id));
-    }
-
     /// 会话切换时清空全部会话级计数，避免旧会话条目长期驻留。
     pub fn reset_all_sessions(&self) {
         self.lock().session.clear();
@@ -218,19 +210,6 @@ mod tests {
         tracker.reset_session(7);
         assert_eq!(tracker.used_in_session(QuotaKind::SessionReadRecords, 7), 0);
         tracker.charge(&quota, 7, 3).unwrap();
-    }
-
-    #[test]
-    fn reset_session_kind_keeps_other_kinds() {
-        let (_, tracker) = tracker();
-        let read = spec(QuotaKind::SessionReadRecords, 10, QuotaScope::Session);
-        let write = spec(QuotaKind::FileWriteOps, 2, QuotaScope::Session);
-        tracker.charge(&read, 7, 10).unwrap();
-        tracker.charge(&write, 7, 2).unwrap();
-        tracker.reset_session_kind(7, QuotaKind::SessionReadRecords);
-        assert_eq!(tracker.used_in_session(QuotaKind::SessionReadRecords, 7), 0);
-        assert_eq!(tracker.used_in_session(QuotaKind::FileWriteOps, 7), 2);
-        assert_eq!(tracker.charge(&write, 7, 1), Err(QuotaError::Exceeded));
     }
 
     #[test]
