@@ -273,4 +273,4 @@ $env:WDKContentRoot = 'D:\Windows Kits\10\'
 - [BUILD.md](../BUILD.md)：现有 C/Rust/Tauri 构建链
 - [RELEASE.md](../RELEASE.md)：现有发布与回滚流程
 - [TESTING.md](../TESTING.md)：现有测试入口
-- [P2_SECURITY_SERVICE_PLAN.md](../P2_SECURITY_SERVICE_PLAN.md)：服务安装/卸载模式
+- [05-service-boundary.md](../vault-boundary/05-service-boundary.md)：服务安装/卸载与 Setup 拆分

@@ -1,6 +1,6 @@
 # docs — 文档导航与治理
 
-> 状态：现行 · 最后核验：2026-12-01 · 维护人：K1Super
+> 状态：现行 · 最后核验：2026-12-08 · 维护人：K1Super
 >
 > 本目录只索引仓库中实际存在的文档；被索引的每份文档都必须是现行契约、操作规程或仍在生效的规范。
 
@@ -31,8 +31,6 @@
 - 注释禁用语表：[references/comment-vocabulary.md](references/comment-vocabulary.md)
 - 代码审查维度附录：[references/review-standards.md](references/review-standards.md)
 - 版本号与命名契约：[references/versioning.md](references/versioning.md)
-- 拾光照片分类随备份迁移（定稿待实施）：[PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md)
-- 拾光视频能力生产执行方案（评审中）：[VIDEO_MEDIA_PRODUCTION_PLAN.md](VIDEO_MEDIA_PRODUCTION_PLAN.md)
 - 测试分层与跑法：[TESTING.md](TESTING.md)
 - 密钥与解锁数据流：[DATA_FLOW.md](DATA_FLOW.md)
 - 配置项与环境变量：[CONFIGURATION.md](CONFIGURATION.md)
@@ -51,7 +49,7 @@
 
 - 安全设计与信任模型：[SECURITY_DESIGN.md](SECURITY_DESIGN.md)
 - 回退锚点生命周期与淘汰治理：[ROLLBACK_ANCHOR_LIFECYCLE.md](ROLLBACK_ANCHOR_LIFECYCLE.md)
-- P2 SYSTEM 安全服务：[P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md)
+- 保险库边界收敛：[vault-boundary/README.md](vault-boundary/README.md)
 - 内核加固方案（评审中）：[kernel-guard/README.md](kernel-guard/README.md)
 - 依赖与供应链：[THIRD_PARTY.md](THIRD_PARTY.md)
 
@@ -67,23 +65,19 @@
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 分支、提交、评审与文档同步义务 | 现行 |
 | [../CHANGELOG.md](../CHANGELOG.md) | 可发布变更记录 | 现行 |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 需求规格（SRS/PRD），可验收 | 现行 |
-| [PHOTO_CATALOG_BACKUP_PLAN.md](PHOTO_CATALOG_BACKUP_PLAN.md) | 拾光照片分类随加密备份迁移、导出链路加固、冲突策略与结构落点 | 定稿（待实施） |
-| [VIDEO_MEDIA_PRODUCTION_PLAN.md](VIDEO_MEDIA_PRODUCTION_PLAN.md) | 拾光视频导入、播放、导出、VENC 备份、删除与结构治理的执行方案与门禁 | 评审中 |
-| [photo_export_performance_plan.md](photo_export_performance_plan.md) | 照片导出数据面性能根治：临时文件直写、去 base64、流式批次与原子落盘 | P0 已实施 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 总体设计与模块职责 | 现行 |
 | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) | ADR 索引与历史决策 | 现行（含历史条目） |
 | [SECURITY_DESIGN.md](SECURITY_DESIGN.md) | 信任模型、密钥链路、威胁建模 | 现行 |
 | [ROLLBACK_ANCHOR_LIFECYCLE.md](ROLLBACK_ANCHOR_LIFECYCLE.md) | 回退锚点生命周期、淘汰策略、容量错误与运维规程 | 现行（已实施） |
-| [P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md) | P2 机器级安全服务设计与实施状态 | 已被 05–09 取代（历史方案，不得作为实施依据） |
-| [vault-boundary/README.md](vault-boundary/README.md) | 保险库边界收敛方案总览、R4 裁决与批次门禁 | 现行（Batch 1 实施中） |
+| [vault-boundary/README.md](vault-boundary/README.md) | 保险库边界收敛方案总览、R4 裁决与批次门禁 | 现行（Batch 1–2 已实施，P6 收口完成；Batch 3 延期） |
 | [vault-boundary/00-decisions.md](vault-boundary/00-decisions.md) | ADR-01 至 ADR-19、批次裁决与接口冻结 | 现行 |
 | [vault-boundary/01-threat-model.md](vault-boundary/01-threat-model.md) | 资产、A1/A2 攻击者分级、信任边界与残余风险 | 现行 |
 | [vault-boundary/02-worker-identity-and-core.md](vault-boundary/02-worker-identity-and-core.md) | worker 父进程校验、静态核心与 `.vsec/.rhat` 连续性 | 现行 |
 | [vault-boundary/03-command-gateway.md](vault-boundary/03-command-gateway.md) | 命令网关、参数级 grant、策略表与配额语义 | 现行 |
 | [vault-boundary/04-process-hardening.md](vault-boundary/04-process-hardening.md) | 三进程 mitigation 分层与 host 受限模式 | 现行 |
-| [vault-boundary/05-service-boundary.md](vault-boundary/05-service-boundary.md) | 常驻服务能力收敛与 Setup 拆分 | Batch 2 条件实施 |
-| [vault-boundary/06-key-lifecycle-audit-quota.md](vault-boundary/06-key-lifecycle-audit-quota.md) | 密钥生命周期、服务请求日志与配额范围 | Batch 2 条件实施 |
-| [vault-boundary/07-build-gates.md](vault-boundary/07-build-gates.md) | GATE-01 至 GATE-12 门禁规则与实现 | 现行 |
+| [vault-boundary/05-service-boundary.md](vault-boundary/05-service-boundary.md) | 常驻服务能力收敛与 Setup 拆分 | 现行（已实施） |
+| [vault-boundary/06-key-lifecycle-audit-quota.md](vault-boundary/06-key-lifecycle-audit-quota.md) | 密钥生命周期、服务请求日志与配额范围 | 现行（已实施） |
+| [vault-boundary/07-build-gates.md](vault-boundary/07-build-gates.md) | GATE-01 至 GATE-13 门禁规则与实现 | 现行 |
 | [vault-boundary/08-implementation-acceptance.md](vault-boundary/08-implementation-acceptance.md) | 批次任务、阶段门禁、验收矩阵与完成定义 | 现行 |
 | [vault-boundary/09-review-record.md](vault-boundary/09-review-record.md) | R1–R5 与 P0 实施复审记录 | 现行 |
 | [kernel-guard/README.md](kernel-guard/README.md) | 内核加固总览、范围、冻结决策与审核门禁 | 评审中 |
@@ -99,8 +93,6 @@
 | [kernel-guard/10-execution-rounds.md](kernel-guard/10-execution-rounds.md) | 分轮执行、回归证据与产品断裂防护 | 执行中 |
 | [kernel-guard/specs/round-8/spec.md](kernel-guard/specs/round-8/spec.md) | Round 8 宿主预创建 ARM 与运行中丢失自动锁定规格 | 已批准（运行期门禁待验证） |
 | [kernel-guard/specs/round-8/tasks.md](kernel-guard/specs/round-8/tasks.md) | Round 8 文件级任务、验收与证据清单 | 已批准（T1–T7 完成） |
-| [security-testing/00-spec.md](security-testing/00-spec.md) | 非内核安全测试治理规格与统一门禁 | 已交付 |
-| [security-testing/01-tasks.md](security-testing/01-tasks.md) | 非内核安全测试治理任务清单 | 已交付 |
 | [CORE_API.md](CORE_API.md) | C core 对外接口规范 | 现行 |
 | [DATA_FLOW.md](DATA_FLOW.md) | 关键数据流时序 | 现行 |
 | [GETTING_STARTED.md](GETTING_STARTED.md) | 首次构建与运行 | 现行 |

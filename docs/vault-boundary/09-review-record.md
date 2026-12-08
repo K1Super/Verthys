@@ -131,7 +131,7 @@ R4 范围裁决：
 | 生产构建对 DLL 注入 `.vsec`，注释明确全零等于失去防线 | `build_production.ps1` |
 | worker 与 DLL 有构建期配对记录 | `worker.artifacts.json`（构建目录）、`build_production.ps1` |
 | `security_session_stop`/`set_hardening` 可停守卫/关监控 | `src-tauri/src/security_commands/commands/session.rs` |
-| 服务安装逻辑当前在服务二进制内 | `security-service/CMakeLists.txt`、`docs/P2_SECURITY_SERVICE_PLAN.md` |
+| 服务安装逻辑当前在服务二进制内 | `security-service/CMakeLists.txt` |
 
 未核对或不作为事实依据的内容：
 
@@ -1638,8 +1638,9 @@ P4-3 与 P4-4 的原子性：服务目标移除 setup 源后，`service_main.c` 
 
 P4-7 实现：
 
-- `docs/P2_SECURITY_SERVICE_PLAN.md` 顶部标注：安装能力迁移至 `VerthysSetup.exe`、
-  运行时协议不变，被 vault-boundary 05–09 与 ADR-06/ADR-15 取代，仅保留历史追溯。
+- P2 历史方案顶部标注：安装能力迁移至 `VerthysSetup.exe`、运行时协议不变，
+  被 vault-boundary 05–09 与 ADR-06/ADR-15 取代；该文档随后按文档治理删除，
+  IPC 契约以 `security-service/include/vty_svc_protocol.h` 为准。
 - `docs/ARCHITECTURE_DECISIONS.md` ADR-003 标注 superseded by vault-boundary ADR-01；
   `docs/README.md` 索引与 `docs/ARCHITECTURE.md` 架构图同步，不再把 P2 动态加载
   列为现行。

@@ -11,7 +11,7 @@ on:
       - "tests/security/**"
       - "ci/**"
       - "ci/check_version_naming.ps1"
-      - "docs/P2_SECURITY_SERVICE_PLAN.md"
+      - "docs/SECURITY_DESIGN.md"
       - ".github/workflows/security-service.yml"
   pull_request:
     paths:
@@ -22,7 +22,7 @@ on:
       - "tests/security/**"
       - "ci/**"
       - "ci/check_version_naming.ps1"
-      - "docs/P2_SECURITY_SERVICE_PLAN.md"
+      - "docs/SECURITY_DESIGN.md"
       - ".github/workflows/security-service.yml"
 
 jobs:

@@ -1,7 +1,7 @@
 # 00 — 架构决策记录
 
 > 本文件是方案的最高约束层。下游文档与本文件冲突时，以本文件为准；本文件与代码行为冲突时，以代码为事实来源并按变更控制流程修订
-> Last updated: 2026-12-06 · 维护人：K1Super
+> Last updated: 2026-12-08 · 维护人：K1Super
 >
 > 状态：R4 独立评审修订通过；Batch 1 可实施，Batch 2 条件实施，Batch 3 延期
 
@@ -450,12 +450,12 @@ ADR-03 只按命令名授权。`read_user_file`、`write_user_file`、`photo_ful
 
 ### 背景
 
-仓库既有 `docs/ARCHITECTURE_DECISIONS.md` 的 ADR-003 明确选择 `libloading` 动态加载；`docs/P2_SECURITY_SERVICE_PLAN.md` 明确把安装并入服务且不交付独立 Setup。本方案 ADR-01 与 ADR-06 分别反向。若不记录取代关系，实施会出现两套事实来源。
+仓库既有 `docs/ARCHITECTURE_DECISIONS.md` 的 ADR-003 明确选择 `libloading` 动态加载；早期 P2 历史方案明确把安装并入服务且不交付独立 Setup。本方案 ADR-01 与 ADR-06 分别反向。若不记录取代关系，实施会出现两套事实来源。
 
 ### 决策
 
 - ADR-01 取代 ADR-003；实施完成后在 `docs/ARCHITECTURE_DECISIONS.md` 标注“superseded by vault-boundary ADR-01”，并保留历史理由
-- ADR-06 取代 P2 方案第 24 条“安装并入服务、不交付独立 Setup”；在 P2 文档标注“安装能力已迁移至 VerthysSetup，运行时协议不变”
+- ADR-06 取代 P2 历史方案第 24 条“安装并入服务、不交付独立 Setup”；取代标注已在原文档完成，该文档随后按文档治理删除
 - ADR-16 修订 ADR-05 的 host 失败动作；worker/service 的 fail-closed 不变
 - ADR-17 修订 ADR-08 的服务链命名与密钥存储
 - 任何下游文档引用旧决策时必须同时写明取代关系；禁止双轨实现

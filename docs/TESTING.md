@@ -2,7 +2,7 @@
 
 > 测试分层、全量/单项跑法、覆盖率现状与要求、关键场景用例与 Rust 侧测试。
 >
-> Last updated: 2026-11-17 · 维护人：K1Super
+> Last updated: 2026-12-08 · 维护人：K1Super
 
 C 核心测试为单一聚合可执行文件 `verthys_tests`（`core/tests/CMakeLists.txt` 的 `add_executable` 汇总当前测试源文件），与两个独立进程的 ACG 专项共注册为 3 个 ctest 测试项（主测试 + `verthys_scd_acg` + `verthys_scd_dll_acg`）。用例数量随代码变化，以实际运行输出为准，不在文档中抄录固定值。
 
@@ -201,3 +201,9 @@ pwsh -NoProfile -File tests/service/e2e-install.ps1 -Artifacts build_security_se
 
 - `run_ci.ps1` 先执行 `python ci\regex_scan.py --self-test`，自检失败按 CI 失败处理。
 - 扫描结果仍只告警、不阻断；依赖方向由第二级 AST 统一判定，第一级不重复实现。
+
+## 13. 媒体（视频）测试
+
+- worker 媒体模块自带单元测试，随 `cargo test --manifest-path verthys-tauri/verthys-worker/Cargo.toml` 执行，覆盖容器嗅探与媒体类型判定、Media Foundation 解码探测、媒体索引与分块边界、VENC 分类帧/媒体清单、视频导入/还原与导出路径。
+- 前端视频组件冒烟与缓存域行为由 `npx vitest run` 覆盖（如 `src/components/modules/media/video_components_smoke.spec.ts`）。
+- 视频播放的 Range/206/416、令牌会话与失焦暂停属于宿主与播放器集成路径，需在桌面环境实际播放验证，自动化测试不替代该项。

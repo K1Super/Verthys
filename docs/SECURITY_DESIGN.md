@@ -2,7 +2,7 @@
 
 > 定义四层信任边界、密钥派生链路、哈希校验机制与威胁建模，供安全审计与应急处置参考。
 >
-> Last updated: 2026-11-19 · 维护人：K1Super
+> Last updated: 2026-12-08 · 维护人：K1Super
 
 ---
 
@@ -343,7 +343,7 @@ flowchart TB
 
 ## 9. P2 机器级安全服务
 
-P2 以独立 SYSTEM 服务提供机器级失败预算；服务是强制依赖，未安装、不可达、状态损坏或验签失败一律 fail-closed，不保留仅本地熔断的兼容路径。本节是 P2 的威胁模型与安全契约；IPC 字段布局、状态二进制布局与测试矩阵见 [P2_SECURITY_SERVICE_PLAN.md](P2_SECURITY_SERVICE_PLAN.md)。
+P2 以独立 SYSTEM 服务提供机器级失败预算；服务是强制依赖，未安装、不可达、状态损坏或验签失败一律 fail-closed，不保留仅本地熔断的兼容路径。本节是 P2 的威胁模型与安全契约；IPC 字段布局与命令白名单以 `security-service/include/vty_svc_protocol.h` 为准，服务安装/升级契约见 [vault-boundary/05-service-boundary.md](vault-boundary/05-service-boundary.md)，验收用例见 `tests/service/` 与 `tests/security/`。
 
 ### 9.1 防护对象与信任边界
 

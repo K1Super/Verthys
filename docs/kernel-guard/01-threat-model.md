@@ -14,7 +14,7 @@
 
 本文定义 Kernel Guard 的防护对象、信任边界、攻击者能力、攻击路径与残余风险，作为后续设计、测试与安全声明的唯一威胁模型基线。
 
-本文不重复 [SECURITY_DESIGN.md](../SECURITY_DESIGN.md) 的完整威胁模型，只补充内核层新增的边界与不承诺项。两者冲突时，以更严格的一方为准；涉及 P2 服务语义时，以 [P2_SECURITY_SERVICE_PLAN.md](../P2_SECURITY_SERVICE_PLAN.md) 为准。
+本文不重复 [SECURITY_DESIGN.md](../SECURITY_DESIGN.md) 的完整威胁模型，只补充内核层新增的边界与不承诺项。两者冲突时，以更严格的一方为准；涉及 P2 服务语义时，以 [05-service-boundary.md](../vault-boundary/05-service-boundary.md) 与 [SECURITY_DESIGN.md](../SECURITY_DESIGN.md) 第 9 节为准。
 
 ---
 
@@ -257,7 +257,7 @@ flowchart TB
 ## 10. 关联文档
 
 - [SECURITY_DESIGN.md](../SECURITY_DESIGN.md)：现有威胁模型与七路径防御
-- [P2_SECURITY_SERVICE_PLAN.md](../P2_SECURITY_SERVICE_PLAN.md)：SYSTEM 服务与机器级节流
+- [05-service-boundary.md](../vault-boundary/05-service-boundary.md)：SYSTEM 服务边界、安装与运行时协议
 - [02-architecture.md](02-architecture.md)：组件与信任边界落地
 - [03-driver-design.md](03-driver-design.md)：句柄闸门与受保护进程登记
 - [05-test-and-verification.md](05-test-and-verification.md)：攻击回归与验收

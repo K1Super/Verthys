@@ -131,7 +131,13 @@ $forbidden = @(
     'vault-create-failure',
     'vault-rotate-content-rekey',
     'p2-service-single-installer-plan',
-    'UPDATER_LOCAL_VERIFICATION'
+    'UPDATER_LOCAL_VERIFICATION',
+    'P2_SECURITY_SERVICE_PLAN',
+    'VIDEO_MEDIA_PRODUCTION_PLAN',
+    'PHOTO_CATALOG_BACKUP_PLAN',
+    'photo_export_performance_plan',
+    'security-testing/00-spec',
+    'security-testing/01-tasks'
 )
 foreach ($file in $docFiles) {
     $text = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8

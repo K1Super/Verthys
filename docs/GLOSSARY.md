@@ -2,7 +2,7 @@
 
 > 统一 Verthys 全项目专有名词与标识符的中英文对照与定义，术语均来自真实代码标识符并附出处。
 >
-> Last updated: 2026-11-17 · 维护人：K1Super
+> Last updated: 2026-12-08 · 维护人：K1Super
 
 约定：本表术语以代码真实命名为准；「主要出处」以 `core/`、`verthys-tauri/` 为相对根。已废弃旧名（`.vault`、`valt://`、`VALTCORE_*`、`Vault_*`、valtcore.dll）仅允许出现在历史/迁移语境，见 [MIGRATION.md](MIGRATION.md)。
 
@@ -22,6 +22,8 @@
 | 仓库 | repo / store | 记录读写、类型盲索引与数据区存储 | `core/src/index/repo/vty_repo_*.c`、`core/src/index/store/vty_store_*.c` |
 | 交换信封 | exchange envelope | 导出/导入用的独立加密文件包（不继承应用胡椒） | `core/src/container/format/verthys_format.c` |
 | 导入 WAL | import.wal | 导入断点续传日志（Rust 仓储层，附属目录内） | `verthys-tauri/src-tauri/src/repository/verthys_wal.rs` |
+| 媒体索引 | media index / `chunkSetId` | 视频数据块与媒体元数据的独立记录集合；meta 只保留 `chunkSetId`、`chunkCount` 等聚合引用，索引体积与媒体大小解耦 | `verthys-tauri/verthys-worker/src/runtime/media/import/index.rs`、`verthys-tauri/verthys-worker/src/runtime/media/restore/index.rs` |
+| 媒体版本 | `.venc` v5 / media manifest | 备份容器的媒体清单版本，可同时包含图片与视频；读取侧接受 v3/v4/v5，旧版本遇到 v5 必须明确拒绝 | `verthys-tauri/verthys-worker/src/runtime/media/venc/format.rs`、`verthys-tauri/verthys-worker/src/runtime/media/venc/manifest.rs` |
 
 ## 2. 密码与密钥
 
